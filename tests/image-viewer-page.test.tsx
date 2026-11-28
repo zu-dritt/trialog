@@ -50,3 +50,9 @@ test('the thumbnails of a message do not open the view until one is pressed', ()
   assert.ok(!html.includes('role="dialog"'));
   assert.equal((html.match(/aria-label="Image,/g) ?? []).length, 2);
 });
+
+test('Pop out is disabled while the image is still loading, and does not say the pop-up was blocked', () => {
+  const html = renderToStaticMarkup(<Lightbox viewed={{ url: '', size: image('att_aaaaaaaaaaaaaaaaaaaaaaaa'), bytes: 1200, saveAs: 'x.png' }} onClose={() => {}} />);
+  assert.match(html, /title="Open the image in its own window, next to the hub" disabled=""/);
+  assert.doesNotMatch(html, /Pop-up blocked/);
+});

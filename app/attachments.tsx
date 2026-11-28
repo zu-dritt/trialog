@@ -265,8 +265,9 @@ export function Lightbox({
         {current.saveAs && current.url && <a href={current.url} download={current.saveAs}>Save</a>}
         <button
           type="button" title="Open the image in its own window, next to the hub"
+          disabled={!current.url}
           onClick={() => { if (current.url && popOut({ url: current.url, size })) onClose(); else setBlocked(true); }}
-          className="cursor-pointer rounded-md border border-line bg-transparent px-3 py-[5px] text-fg hover:bg-[#343a47] max-sm:hidden"
+          className="cursor-pointer rounded-md border border-line bg-transparent px-3 py-[5px] text-fg hover:bg-[#343a47] max-sm:hidden disabled:cursor-default disabled:opacity-30"
         >Pop out ↗</button>
         <button ref={closeRef} type="button" onClick={onClose} className="cursor-pointer rounded-md border border-line bg-[#2a2f3a] px-3 py-[5px] text-fg hover:bg-[#343a47]">Close</button>
       </div>
