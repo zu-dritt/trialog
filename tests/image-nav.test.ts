@@ -1,6 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { imageNav, imageStep, lightboxKey, swipeStep } from '../lib/image-nav';
+import { imageNav, imageStep, lightboxKey, navFocus, swipeStep } from '../lib/image-nav';
 
 test('imageStep stops at the ends and does not move a single image', () => {
   assert.equal(imageStep(0, 1, 1), 0);
@@ -40,4 +40,15 @@ test('lightboxKey: Escape closes, arrows page, Tab stays in the dialog', () => {
   assert.deepEqual(lightboxKey({ key: 'Tab', shiftKey: true }, { ...many, focusIndex: 0 }), { type: 'focus', index: 3 });
   assert.equal(lightboxKey({ key: 'Tab' }, many), null, 'in the middle the browser moves focus');
   assert.deepEqual(lightboxKey({ key: 'Tab' }, { ...many, focusIndex: -1 }), { type: 'focus', index: 0 });
+});
+
+test('focus stays on → after stepping, and moves to ← when → becomes disabled', () => {
+  // 2/4 → 3/4: → is still enabled, so focus stays on it.
+  assert.equal(navFocus('next', { prev: true, next: true }), 'next');
+  // 3/4 → 4/4: → becomes disabled, so focus moves to ←.
+  assert.equal(navFocus('next', { prev: true, next: false }), 'prev');
+  // The other end is the same, the other way.
+  assert.equal(navFocus('prev', { prev: true, next: true }), 'prev');
+  assert.equal(navFocus('prev', { prev: false, next: true }), 'next');
+  assert.equal(navFocus('other', { prev: true, next: false }), 'other');
 });

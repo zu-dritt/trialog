@@ -56,3 +56,12 @@ test('Pop out is disabled while the image is still loading, and does not say the
   assert.match(html, /title="Open the image in its own window, next to the hub" disabled=""/);
   assert.doesNotMatch(html, /Pop-up blocked/);
 });
+
+test('Close is focused only when the viewer opens, not after a step', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../app/attachments.tsx', import.meta.url), 'utf8');
+  assert.match(src, /useEffect\(\(\) => \{\s*closeRef\.current\?\.focus\(\);\s*\}, \[\]\);/);
+  const withoutOpen = src.replace(/useEffect\(\(\) => \{\s*closeRef\.current\?\.focus\(\);\s*\}, \[\]\);/, '');
+  assert.doesNotMatch(withoutOpen, /closeRef\.current\?\.focus\(/);
+});
+

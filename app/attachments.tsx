@@ -18,7 +18,7 @@ import {
   downsizePlan, fitWithin, ownSize, pngDensity, scaleFromDensity, validScale, type Attachment,
 } from '../lib/shared';
 import { Chip } from './chips';
-import { imageNav, imageStep, lightboxKey, swipeStep } from '../lib/image-nav';
+import { imageNav, imageStep, lightboxKey, navFocus, swipeStep } from '../lib/image-nav';
 
 export const ACCEPT = IMAGE_TYPES.join(',');
 const THUMB_MAX = { width: 320, height: 240 };
@@ -204,6 +204,8 @@ export function Lightbox({
   const bar = imageNav(index, count);
   const rootRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const prevRef = useRef<HTMLButtonElement>(null);
+  const nextRef = useRef<HTMLButtonElement>(null);
   const startX = useRef<number | null>(null);
   const [realSize, setRealSize] = useState(false);
   // The browser refused the pop-out window: say so, and keep the view open.
@@ -219,8 +221,12 @@ export function Lightbox({
     if (next !== index) onIndex(next);
   }, [nav, onIndex, index, count]);
 
+  // Focus Close only when the viewer opens, not after every step (PR 142).
   useEffect(() => {
     closeRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const focusable = () => {
       const root = rootRef.current;
       if (!root) return [] as HTMLElement[];
@@ -240,6 +246,19 @@ export function Lightbox({
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose, onIndex, index, count]);
+
+  // At either end the focused arrow becomes disabled; move to the other one.
+  useEffect(() => {
+    const focused = document.activeElement;
+    const prev = prevRef.current;
+    const next = nextRef.current;
+    const which = focused === next ? 'next' : focused === prev ? 'prev' : 'other';
+    const target = navFocus(which, bar);
+    if (target !== which) {
+      if (target === 'prev') prev?.focus();
+      if (target === 'next') next?.focus();
+    }
+  }, [bar.prev, bar.next]);
 
   if (!current) return null;
   const size = current.size ?? (measured ? { ...measured, scale: current.scale } : undefined);
@@ -283,10 +302,10 @@ export function Lightbox({
           : <p className="m-0 grid h-full place-items-center text-sm text-muted">image…</p>}
         {nav && (
           <div data-image-nav="" className="pointer-events-none absolute bottom-6 left-1/2 flex -translate-x-1/2 items-center justify-center gap-3" onClick={(e) => e.stopPropagation()}>
-            <button type="button" data-image-prev="" aria-label="Previous image" disabled={!bar.prev} onClick={() => go(-1)}
+            <button ref={prevRef} type="button" data-image-prev="" aria-label="Previous image" disabled={!bar.prev} onClick={() => go(-1)}
               className="pointer-events-auto flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border border-line bg-[#2a2f3a] text-lg text-fg hover:bg-[#343a47] disabled:cursor-default disabled:opacity-30">←</button>
             <span data-image-counter="" aria-live="polite" className="min-w-[3.5rem] text-center text-sm font-semibold tabular-nums text-fg">{bar.at}</span>
-            <button type="button" data-image-next="" aria-label="Next image" disabled={!bar.next} onClick={() => go(1)}
+            <button ref={nextRef} type="button" data-image-next="" aria-label="Next image" disabled={!bar.next} onClick={() => go(1)}
               className="pointer-events-auto flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border border-line bg-[#2a2f3a] text-lg text-fg hover:bg-[#343a47] disabled:cursor-default disabled:opacity-30">→</button>
           </div>
         )}

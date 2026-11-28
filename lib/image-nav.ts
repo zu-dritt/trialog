@@ -14,6 +14,20 @@ export function imageNav(index: number, count: number): { at: string; prev: bool
 }
 
 /**
+ * Where focus should go after a step. It stays on the same arrow while that
+ * arrow is still enabled, and moves to the other one when a step disables it
+ * (the start or the end). Anything else (Close, Pop out) is left alone.
+ */
+export function navFocus(
+  focused: 'prev' | 'next' | 'other',
+  bar: { prev: boolean; next: boolean },
+): 'prev' | 'next' | 'other' {
+  if (focused === 'next' && !bar.next) return bar.prev ? 'prev' : 'other';
+  if (focused === 'prev' && !bar.prev) return bar.next ? 'next' : 'other';
+  return focused;
+}
+
+/**
  * A swipe: right (positive dx) goes to the previous image, left to the next.
  * Below the threshold, nothing happens. The ends are the caller's to stop.
  */
