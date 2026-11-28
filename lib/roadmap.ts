@@ -178,7 +178,8 @@ export interface TodayLine {
 }
 
 export const DAY_START_HOUR = 8;
-export const DAY_END_HOUR = 19;
+/** The working day counts until 23:00: the orchestrator works evenings too (playground #1674, #1676). */
+export const DAY_END_HOUR = 23;
 
 /**
  * The «likely today» line: today's pace (cards done per hour so far) times the hours left, less
