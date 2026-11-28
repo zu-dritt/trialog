@@ -344,6 +344,7 @@ export default function Page() {
           heading={me ? <>Signed in as <span className="font-semibold text-accent">{shown(me)}</span></> : undefined}
           items={[
             { label: 'Roadmap', href: '/roadmap', target: 'trialog-roadmap', className: 'sm:hidden' },
+            { label: 'Connect your agent', href: '/connect', target: 'trialog-connect' },
             ...(DEMO_LINK ? [{ label: 'Demo hub', href: DEMO_LINK }] : []),
             ...(wakeText ? [{ label: wakeText, info: true as const }] : []),
             { label: 'Export .md', onPick: () => { void exportTranscript(); } },
