@@ -60,29 +60,30 @@ test('the roadmap tab is named «Trialog Roadmap»', async () => {
 test('the «likely today» line: today’s pace times the hours left, less the cards in Now', () => {
   const at = (h: number, m = 0) => { const d = new Date(2026, 10, 27, h, m); return d; };
   const iso = (h: number, m = 0) => at(h, m).toISOString();
-  // Four cards done between 08:00 and 12:00: one an hour. 12:00 → 19:00 leaves 7 h, so 7 cards;
-  // one is still in Now, so 6 from Next.
+  // Four cards done between 08:00 and 12:00: one an hour. 12:00 → 23:00 leaves 11 h, so 11 cards;
+  // one is still in Now, so 10 from Next.
   const done = [9, 10, 11, 12].map((h, n) => card(`rm_done000${n}`, 'done', n, { updated_at: iso(h) }));
   const yesterday = card('rm_old00000', 'done', 9, { updated_at: new Date(2026, 10, 26, 15).toISOString() });
-  const next = Array.from({ length: 9 }, (_, n) => card(`rm_next000${n}`, 'next', n));
+  const next = Array.from({ length: 12 }, (_, n) => card(`rm_next${String(n).padStart(4, '0')}`, 'next', n));
   const items = [...done, yesterday, card('rm_now00000', 'now', 0), ...next];
-  assert.deepEqual(todayLine(items, at(12)), { fits: 6, done: 4, hours: 4, left: 7 });
+  assert.deepEqual(todayLine(items, at(12)), { fits: 10, done: 4, hours: 4, left: 11 });
   assert.equal(todayLine([yesterday, ...next], at(12)), null, 'no pace before the first card done today');
-  assert.equal(todayLine(items, at(19, 30))?.fits, 0, 'after 19:00 nothing more');
+  assert.equal(todayLine(items, at(20))?.left, 3, 'the evening counts: until 23:00 (#1676)');
+  assert.equal(todayLine(items, at(23, 30))?.fits, 0, 'after 23:00 nothing more');
   assert.equal(todayLine(items, at(12), 13)?.fits, 0, 'one hour left, one card in Now: nothing from Next');
 
   const view = renderToStaticMarkup(<RoadmapBoard items={items} now={at(12)} actions={{ place: () => {} }} />);
   const nextColumn = view.slice(view.indexOf('data-column="next"'), view.indexOf('data-column="later"'));
   const order = [...nextColumn.matchAll(/data-card-id="([a-z0-9_]+)"|data-today-line="(\d+)"/g)].map((m) => m[1] ?? 'LINE');
-  assert.deepEqual(order.slice(5, 8), ['rm_next0005', 'LINE', 'rm_next0006'], 'the line after the sixth card');
-  assert.match(nextColumn, /▲ likely today: the 6 above · 4 done in 4 h, 7 h left/);
+  assert.deepEqual(order.slice(9, 12), ['rm_next0009', 'LINE', 'rm_next0010'], 'the line after the tenth card');
+  assert.match(nextColumn, /▲ likely today: the 10 above · 4 done in 4 h, 11 h left/);
   assert.ok(!view.slice(0, view.indexOf('data-column="next"')).includes('data-today-line'), 'only in Next');
 
-  // Reordered: the line stays after six cards, whichever they are.
+  // Reordered: the line stays after ten cards, whichever they are.
   const moved = items.map((i) => (i.id === 'rm_next0008' ? { ...i, position: -1 } : i));
   const after = renderToStaticMarkup(<RoadmapBoard items={moved} now={at(12)} />);
   const ids = [...after.slice(after.indexOf('data-column="next"')).matchAll(/data-card-id="([a-z0-9_]+)"|data-today-line="(\d+)"/g)].map((m) => m[1] ?? 'LINE');
-  assert.deepEqual(ids.slice(0, 7), ['rm_next0008', 'rm_next0000', 'rm_next0001', 'rm_next0002', 'rm_next0003', 'rm_next0004', 'LINE']);
+  assert.deepEqual(ids.slice(0, 11), ['rm_next0008', 'rm_next0000', 'rm_next0001', 'rm_next0002', 'rm_next0003', 'rm_next0004', 'rm_next0005', 'rm_next0006', 'rm_next0007', 'rm_next0009', 'LINE']);
 
   const few = renderToStaticMarkup(<RoadmapBoard items={[...done, ...next.slice(0, 2)]} now={at(12)} />);
   assert.match(few, /▲ all of Next likely today/, 'when everything fits, the line sits at the end');
