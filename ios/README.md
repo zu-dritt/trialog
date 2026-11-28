@@ -6,8 +6,9 @@ comes along; the app adds what a page can't do:
 - **Sign-in once:** on first start you enter your hub's address and paste your token (a whole
   settings line like `DAVID_TOKEN=…` works too). Both go into the iPhone's Keychain, on this device
   only, and nowhere else. The setup fields start empty (no leftover token).
-- **Switch hub:** the ••• button at the top right of the hub screen (a native overlay, not part of
-  the page) has «Switch hub…». After you confirm, the app asks the old hub to stop sending pushes to
+- **Switch hub:** a small ⇄ button in the bottom-left corner of the hub screen (a native overlay,
+  under the composer and left of the page's version line, not part of the page) has «Switch hub…».
+  After you confirm, the app asks the old hub to stop sending pushes to
   this phone (`DELETE /api/push/devices`, best effort), forgets the address and token, and shows the
   setup screen again, empty. The hub page's own «Change token» only swaps the token for the same hub.
   After you sign in to the new hub, push registers with it the same way as on first start

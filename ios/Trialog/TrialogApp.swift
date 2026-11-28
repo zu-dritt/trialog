@@ -42,15 +42,16 @@ struct TrialogApp: App {
     }
 }
 
-/// The hub page, with a small native menu that does not live in the web UI. «Switch hub…» asks
-/// first, then returns to Setup.
+/// The hub page, with a small native switch-hub control that does not live in the web UI.
+/// It sits in the bottom-leading safe-area band (under the composer, left of the page's version
+/// line), so it never covers the header's ⋯, the demo banner, or the composer's Poll button.
 struct HubScreen: View {
     let account: HubAccount
     var onSwitchHub: () -> Void
     @State private var confirmSwitch = false
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: .bottomLeading) {
             HubView(account: account)
                 .ignoresSafeArea(edges: .bottom)
                 .background(Color(red: 0.06, green: 0.07, blue: 0.08))
@@ -60,20 +61,29 @@ struct HubScreen: View {
                     confirmSwitch = true
                 }
             } label: {
-                Image(systemName: "ellipsis.circle.fill")
-                    .font(.system(size: 22))
+                Image(systemName: "arrow.left.arrow.right.circle.fill")
+                    .font(.system(size: 20))
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white.opacity(0.95), Color.black.opacity(0.4))
-                    .padding(12)
+                    .foregroundStyle(.white.opacity(0.95), Color.black.opacity(0.45))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityIdentifier("hub-menu")
             .accessibilityLabel("Hub menu")
+            .padding(.leading, 6)
+            .padding(.bottom, 8)
+            .ignoresSafeArea(edges: .bottom)
         }
-        .confirmationDialog("Switch hub?", isPresented: $confirmSwitch, titleVisibility: .visible) {
+        .confirmationDialog(leaveTitle, isPresented: $confirmSwitch, titleVisibility: .visible) {
             Button("Switch hub", role: .destructive, action: onSwitchHub)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This phone will forget this hub and its token. You'll enter a new address and token.")
         }
+    }
+
+    /// The host only, e.g. «Leave trialog-demo.vercel.app?», so it's clear which hub this phone leaves.
+    private var leaveTitle: String {
+        "Leave \(account.hubURL.host ?? account.hubURL.absoluteString)?"
     }
 }
