@@ -9,6 +9,7 @@ import { RoomTabs, addressForRoom, roomFromSearch, readSeen, tabTitle, withSeenA
 import { SearchBox } from './search';
 import { DemoBanner, DemoSignIn } from './demo';
 import { DEMO_BUILD, demoLink } from '../lib/demo';
+import { EnvBadge } from './env-badge';
 import { TokenForm } from './token';
 import { SoundToggle, useRoomsElsewhere, useSoundMode } from './sound';
 import { StatusBar } from './status';
@@ -313,6 +314,7 @@ export default function Page() {
       {/* On a narrow screen the row has no room for the pill, so the header grows by a line for it. */}
       <header className={`relative flex min-w-0 items-center gap-3 border-b border-line px-4 py-2.5 ${newVersion ? 'max-md:pb-9' : ''}`}>
         <h1 className="m-0 flex-none text-[17px] font-bold">Trialog</h1>
+        {!DEMO_BUILD && <EnvBadge />}
         <span className={`min-w-0 truncate text-[13px] ${status.startsWith('live') ? 'text-ok' : 'text-bad'}`}>● {status}</span>
         <SoundToggle on={sound.on} onToggle={sound.toggle} />
         {/* The "New version available" pill comes directly after the status, so the state of the
