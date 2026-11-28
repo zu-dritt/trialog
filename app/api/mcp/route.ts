@@ -1,4 +1,5 @@
 import * as decisionRoute from '../decisions/[id]/route';
+import * as decisionsRoute from '../decisions/route';
 import * as flightRoute from '../flight/route';
 import * as forYouRoute from '../for-you/route';
 import * as messagesRoute from '../messages/route';
@@ -23,6 +24,7 @@ function routeFor(method: string, path: string): { handler: Handler; params?: Re
     '/api/for-you': forYouRoute as never,
     '/api/roadmap': roadmapRoute as never,
     '/api/flight': flightRoute as never,
+    '/api/decisions': decisionsRoute as never,
   };
   const direct = table[pathname]?.[method];
   if (direct) return { handler: direct };

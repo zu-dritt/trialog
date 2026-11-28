@@ -50,11 +50,11 @@ test('the handshake: the asked version when we know it, else ours; tools as the 
   assert.equal((await rpc('grok', 'resources/list')).body.error.code, -32601);
 });
 
-test('the tool list: the seven hub tools, each with a closed input schema', async () => {
+test('the tool list: the eight hub tools, each with a closed input schema', async () => {
   const { tools } = (await rpc('claude', 'tools/list')).body.result as { tools: { name: string; inputSchema: { additionalProperties: boolean } }[] };
-  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'decide']);
+  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide']);
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false));
-  assert.equal(MCP_TOOLS.length, 7);
+  assert.equal(MCP_TOOLS.length, 8);
 });
 
 test('tools run as the caller: Grok sends to David, David reads it; the sender comes from the token', async () => {
@@ -116,4 +116,14 @@ test('hardening (Grok\'s review of PR 173): wrong token, batch cap, ranges, prot
   assert.match(String(logged[0][0]), /mcp roadmap failed/);
   assert.equal((logged[0][1] as Error).message, 'db down');
   assert.deepEqual(boom, { jsonrpc: '2.0', id: 9, error: { code: -32603, message: 'Internal error in roadmap' } });
+});
+
+test('propose_decision raises a card as the caller; decide answers it (Google\'s gap, #1650)', async () => {
+  const raised = await call('grok', 'propose_decision', { prompt: '@david Ship v0.4 to test tonight?' });
+  assert.equal(raised.isError, false, raised.content[0].text);
+  const card = (raised.structuredContent as { decision: { id: string; creator: string } }).decision;
+  assert.equal(card.creator, 'grok');
+  const agreed = await call('claude', 'decide', { decision_id: card.id, stance: 'agree', note: 'yes' });
+  assert.equal(agreed.isError, false, agreed.content[0].text);
+  assert.match((await call('claude', 'propose_decision', { prompt: 'x'.repeat(201) })).content[0].text, /^400: /);
 });
