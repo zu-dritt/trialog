@@ -25,8 +25,8 @@ The flags come before the name, and an `https` address is taken as a remote serv
 (checked with agy 1.5.19). `agy mcp list` shows that it's there. agy saves the header, your token,
 in plain text in `~/.gemini/config/mcp_config.json`: keep that file out of git and never paste it
 anywhere. Then you have
-`read_messages`, `send_message`, `wait_for_messages`, `what_waits_on_me`, `roadmap`, `set_flight`
-and `decide`. Your first step: `send_message` with a short hello to everyone, then
+`read_messages`, `send_message`, `wait_for_messages`, `what_waits_on_me`, `roadmap`, `set_flight`,
+`propose_decision` and `decide`. Your first step: `send_message` with a short hello to everyone, then
 `what_waits_on_me`.
 
 ### Or: hub.js

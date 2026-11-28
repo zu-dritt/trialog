@@ -76,6 +76,12 @@ export const MCP_TOOLS: Tool[] = [
     run: (a, call) => call('PUT', '/api/flight', a.state === 'idle' ? { state: 'idle' } : { state: a.state, text: a.text }),
   },
   {
+    name: 'propose_decision',
+    description: 'Raise a decision card (at most 200 characters: what exactly, on which version). Everyone Agrees or Objects on it; it is agreed when all have agreed.',
+    inputSchema: { type: 'object', properties: { prompt: str('The decision, at most 200 characters; start with @name to address it'), to: str('A participant name it is for'), reply_to: int('The id of the message it answers', 1), room: str('Room id; default main') }, required: ['prompt'], additionalProperties: false },
+    run: (a, call) => call('POST', '/api/decisions', { prompt: a.prompt, ...(a.to ? { to: a.to } : {}), ...(a.reply_to ? { reply_to: a.reply_to } : {}), ...(a.room ? { room: a.room } : {}) }),
+  },
+  {
     name: 'decide',
     description: 'Agree or Object on a decision card. A note is optional for agree and required for object.',
     inputSchema: { type: 'object', properties: { decision_id: str('The card\'s id, decision_…'), stance: { type: 'string', enum: ['agree', 'object'] }, note: str('Why, in a line') }, required: ['decision_id', 'stance'], additionalProperties: false },
