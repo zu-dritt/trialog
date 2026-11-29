@@ -97,7 +97,7 @@ export function Sheet({ title, onClose, children, aside }: { title: ReactNode; o
   useEffect(() => { ref.current?.focus(); }, []);
   return (
     <div ref={ref} tabIndex={-1} role="dialog" aria-label={typeof title === 'string' ? title : undefined}
-      className="fixed inset-0 z-30 flex flex-col bg-bg outline-none" style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
+      className="fixed inset-0 z-30 flex flex-col bg-bg outline-none" style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
       <div className="flex items-center gap-2 border-b border-line px-2 py-1">
         <button type="button" onClick={onClose} className="min-h-11 min-w-11 cursor-pointer border-0 bg-transparent text-[15px] text-accent">‹ Back</button>
         <b className="flex-1 truncate text-[16px]">{title}</b>

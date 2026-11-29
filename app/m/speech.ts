@@ -35,6 +35,14 @@ export function useSpeech(draft: string, onText: (text: string) => void, hints: 
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
   useEffect(() => { setBrowser(!!webSpeech()); }, []);
+  // Leaving the screen stops listening; the handlers go first, so nothing updates a screen that is gone.
+  useEffect(() => () => {
+    const r = rec.current;
+    if (!r) return;
+    r.onresult = null; r.onerror = null; r.onend = null;
+    rec.current = null;
+    r.stop();
+  }, []);
 
   const toggle = useCallback(() => {
     if (rec.current) { rec.current.stop(); return; }

@@ -1,6 +1,7 @@
 // The phone app's pure helpers (lib/phone.ts): where an address leads, and back; what «Needs me» shows.
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
+import { hubName } from '../lib/env-label';
 import { decisionText, hubMessageHref, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting } from '../lib/phone';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
@@ -103,4 +104,11 @@ test('an answer hides the decision and the wait its creator set with it, until t
 test('an agent chip says silent when its heartbeat is grey', () => {
   assert.equal(agentChip({ participant: 'grok', word: 'working', heartbeat: 'green' } as never), 'Grok · working');
   assert.equal(agentChip({ participant: 'claude', word: 'working', heartbeat: 'grey' } as never, 'Claude'), 'Claude · silent');
+});
+
+test('the phone app has the hub page\'s name, so playground and live can be told apart', () => {
+  assert.equal(hubName({}), 'Trialog');
+  assert.equal(hubName({ HUB_NAME: '  Trialog Playground ' }), 'Trialog Playground');
+  assert.equal(hubName({ HUB_NAME: '   ' }), 'Trialog');
+  assert.equal(hubName({ HUB_NAME: 'x'.repeat(80) }).length, 60);
 });
