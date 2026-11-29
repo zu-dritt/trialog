@@ -20,7 +20,7 @@ export function makeApi(token: string, onUnauthorized: () => void): ApiFn {
   };
 }
 
-/** GET a JSON path every `everyMs` while the page is visible. `reload` asks again now. */
+/** GET a JSON path every `everyMs` while the page is visible, and at once when it comes back into view. `reload` asks again now. A null path pauses it and keeps the last data. */
 export function usePoll<T>(api: ApiFn, path: string | null, everyMs = 15_000): { data: T | null; error: string; reload: () => void } {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
@@ -41,7 +41,9 @@ export function usePoll<T>(api: ApiFn, path: string | null, everyMs = 15_000): {
     };
     void run();
     const timer = setInterval(run, everyMs);
-    return () => { alive = false; clearInterval(timer); };
+    const onVisible = () => { if (document.visibilityState === 'visible') void run(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { alive = false; clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [api, path, everyMs, tick]);
   return { data, error, reload };
 }

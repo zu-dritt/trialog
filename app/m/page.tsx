@@ -170,7 +170,7 @@ export default function PhonePage() {
     <div className="flex h-dvh flex-col bg-bg text-fg" style={{ paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
       <main className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-3 pb-4">
         {tab === 'needs' ? (
-          <NeedsMe api={api} me={me} participants={participants} answered={answered} onAnswered={onAnswered}
+          <NeedsMe api={api} me={me} participants={participants} answered={answered} onAnswered={onAnswered} paused={!!screen}
             onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
         ) : <Title>{current.label}</Title>}
         {tab === 'needs' ? null : tab === 'chat' && msg ? (
@@ -190,7 +190,8 @@ export default function PhonePage() {
       </nav>
 
       {screen?.kind === 'decision' ? (
-        <DecisionScreen api={api} me={me} participants={participants} id={screen.id} onClose={close} onAnswered={onAnswered}
+        // A key per decision: what was typed or sent on one card never carries over to the next.
+        <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} onClose={close} onAnswered={onAnswered}
           onOpenMessage={openMessage} onOpenDecision={openDecision} />
       ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>

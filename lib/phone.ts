@@ -109,19 +109,19 @@ export function stillWaiting<T extends Pick<ForYouItem, 'key' | 'since'>>(items:
   return items.filter((i) => !answered.some((a) => a.key === i.key && a.since === i.since));
 }
 
-/** How long before a decision its creator's wait may have started and still be about it. */
+/** How far apart a decision and its creator's wait may start and still be about the same thing. */
 export const WAIT_WITH_DECISION_MS = 10 * 60_000;
 
 /**
  * What answering a decision settles on «Needs me»: the decision itself, and the wait of the agent
- * who raised it, when that wait started with the decision or after it. An agent that raises a card
+ * who raised it, when that wait started within ten minutes of the decision, before or after. An agent that raises a card
  * usually also sets its flight to «waiting "<human>: …"», and that wait stayed on the list after the
- * answer until the agent changed its flight. A wait set long before the decision is about something
- * else and stays. Either comes back as soon as the agent sets a new flight.
+ * answer until the agent changed its flight. A wait set long before or long after the decision (an
+ * old decision answered today) is about something else and stays. Either comes back as soon as the agent sets a new flight.
  */
 export function settledBy(items: readonly ForYouItem[], decision: ForYouItem, creator: string | null): Answered[] {
   const settled: Answered[] = [{ key: decision.key, since: decision.since }];
   const wait = creator ? items.find((i) => i.kind === 'flight' && i.key === `flight-${creator}`) : undefined;
-  if (wait && Date.parse(wait.since) >= Date.parse(decision.since) - WAIT_WITH_DECISION_MS) settled.push({ key: wait.key, since: wait.since });
+  if (wait && Math.abs(Date.parse(wait.since) - Date.parse(decision.since)) <= WAIT_WITH_DECISION_MS) settled.push({ key: wait.key, since: wait.since });
   return settled;
 }

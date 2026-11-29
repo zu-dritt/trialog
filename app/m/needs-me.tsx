@@ -5,7 +5,7 @@
 // GET /api/for-you (decisions, red cards, agents waiting), /api/messages?polls=1&room=all,
 // /api/decisions, /api/health, /api/prs-today and /api/roadmap. Agree and Object use the same PUT as
 // the hub's own list (app/for-you.tsx).
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ForYouItem } from '../../lib/for-you';
 import type { HealthReport } from '../../lib/health';
@@ -26,8 +26,10 @@ export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' 
 
 const HEARTBEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
 
-export function NeedsMe({ api, me, participants, answered, onAnswered, onOpenDecision, onOpenMessage, onOpenTab }: {
+export function NeedsMe({ api, me, participants, answered, onAnswered, paused = false, onOpenDecision, onOpenMessage, onOpenTab }: {
   api: ApiFn; me: string; participants: readonly Participant[];
+  /** A screen is open over the tab: stop asking (the decision screen asks for the same), go on when it closes. */
+  paused?: boolean;
   /** What was answered on the phone (here or on the decision screen), hidden until the hub lists it anew. */
   answered: readonly Answered[];
   onAnswered: (settled: Answered[]) => void;
@@ -35,18 +37,21 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, onOpenDec
   onOpenMessage: (id: number) => void;
   onOpenTab: (tab: 'roadmap' | 'activity') => void;
 }) {
-  const forYou = usePoll<{ items: ForYouItem[] }>(api, '/api/for-you', 20_000);
-  const decisions = usePoll<{ decisions: DecisionListing[] }>(api, '/api/decisions?room=all', 30_000);
+  const when = (path: string) => (paused ? null : path);
+  const forYou = usePoll<{ items: ForYouItem[] }>(api, when('/api/for-you'), 20_000);
+  const decisions = usePoll<{ decisions: DecisionListing[] }>(api, when('/api/decisions?room=all'), 30_000);
   // Polls aren't part of /api/for-you; every room's, the messages themselves left out (limit=1).
-  const polls = usePoll<{ polls?: Poll[] }>(api, '/api/messages?polls=1&limit=1&room=all', 60_000);
-  const health = usePoll<HealthReport>(api, '/api/health', 20_000);
-  const prs = usePoll<PrsTodayReport>(api, '/api/prs-today', 60_000);
-  const roadmap = usePoll<{ items: RoadmapItem[] }>(api, '/api/roadmap', 60_000);
+  const polls = usePoll<{ polls?: Poll[] }>(api, when('/api/messages?polls=1&limit=1&room=all'), 60_000);
+  const health = usePoll<HealthReport>(api, when('/api/health'), 20_000);
+  const prs = usePoll<PrsTodayReport>(api, when('/api/prs-today'), 60_000);
+  const roadmap = usePoll<{ items: RoadmapItem[] }>(api, when('/api/roadmap'), 60_000);
   const [objecting, setObjecting] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState('');
   const [failed, setFailed] = useState('');
   const reasonField = useRef<HTMLInputElement>(null);
+  // A failed answer is shown until the next answer or the next fresh list, whichever comes first.
+  useEffect(() => { setFailed(''); }, [forYou.data]);
   const vote = castVote(api);
 
   const all = forYou.data?.items ?? [];
