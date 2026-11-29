@@ -26,10 +26,33 @@ export function phoneRoute(search: string): { tab: PhoneTab; screen: PhoneScreen
 
 export function parseScreen(value: string | null): PhoneScreen | null {
   if (!value) return null;
-  const [kind, arg = ''] = value.split(':', 2);
-  if (kind === 'decision' && /^[a-z0-9_]{3,64}$/i.test(arg)) return { kind, id: arg };
-  if (kind === 'voice' || kind === 'search' || kind === 'paging') return { kind };
+  // Every part counts: «voice:extra» and «decision:dc_1:junk» are not screens.
+  const parts = value.split(':');
+  const [kind, arg = ''] = parts;
+  if (kind === 'decision' && parts.length === 2 && /^[a-z0-9_]{3,64}$/i.test(arg)) return { kind, id: arg };
+  if ((kind === 'voice' || kind === 'search' || kind === 'paging') && parts.length === 1) return { kind };
   return null;
+}
+
+/** Marks a history entry this page pushed to open a screen, so closing it can step back instead of leaving a twin entry. */
+export const SCREEN_ENTRY = { phoneScreen: true } as const;
+export type HistoryEntry = typeof SCREEN_ENTRY | null;
+
+const pushedScreen = (state: unknown): boolean => !!(state as { phoneScreen?: unknown } | null)?.phoneScreen;
+
+/**
+ * How a move adds to the history. Opening a screen pushes an entry marked as ours. A screen opened
+ * from a screen takes the current entry and keeps its mark: a screen that came by a link (no mark)
+ * must not later be closed by stepping back, which would leave /m.
+ */
+export function historyStep(from: PhoneScreen | null, to: PhoneScreen | null, state: unknown): { how: 'push' | 'replace'; state: HistoryEntry } {
+  if (from && to) return { how: 'replace', state: pushedScreen(state) ? SCREEN_ENTRY : null };
+  return { how: 'push', state: to ? SCREEN_ENTRY : null };
+}
+
+/** How a screen closes: back over the entry this page pushed for it, or (opened by a link) in place. */
+export function closeStep(state: unknown): 'back' | 'replace' {
+  return pushedScreen(state) ? 'back' : 'replace';
 }
 
 export function screenParam(screen: PhoneScreen | null): string | null {

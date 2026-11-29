@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
-import { hubMessageHref, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
+import { closeStep, historyStep, hubMessageHref, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { Notice, Sheet, Title, makeApi } from './ui';
 import { NeedsMe } from './needs-me';
 import { DecisionScreen } from './decision';
@@ -25,8 +25,6 @@ const TABS: { id: PhoneTab; icon: string; label: string; hub: string }[] = [
   { id: 'activity', icon: '◔', label: 'Activity', hub: '/' },
 ];
 
-/** Marks a history entry this page pushed to open a screen, so closing it can step back instead of leaving a twin entry. */
-const SCREEN_ENTRY = { phoneScreen: true } as const;
 /** How long a close waits for the browser's popstate before it lets queued taps through anyway. */
 const BACK_TIMEOUT_MS = 600;
 
@@ -86,7 +84,11 @@ export default function PhonePage() {
   const show = useCallback((p: Place) => { place.current = p; setTab(p.tab); setScreen(p.screen); setMsg(p.msg); }, []);
   // While a close waits for its popstate, the taps made meanwhile wait here and run after it.
   const backing = useRef<(() => void)[] | null>(null);
-  const flushBacking = useCallback(() => { const queued = backing.current; backing.current = null; queued?.forEach((f) => f()); }, []);
+  const backTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushBacking = useCallback(() => {
+    if (backTimer.current) { clearTimeout(backTimer.current); backTimer.current = null; }
+    const queued = backing.current; backing.current = null; queued?.forEach((f) => f());
+  }, []);
 
   useEffect(() => {
     setToken(localStorage.getItem(TOKEN_KEY) || '');
@@ -102,10 +104,12 @@ export default function PhonePage() {
     const s = next.screen === undefined ? cur.screen : next.screen;
     const m = next.msg === undefined ? (t === 'chat' ? cur.msg : null) : next.msg;
     const href = phoneHref(t, s, m);
-    // The same place again (a tab tapped twice) adds no entry. A screen opened from a screen takes its entry, so one close is enough.
+    // The same place again (a tab tapped twice) adds no entry. A screen opened from a screen takes its
+    // entry and keeps its mark, so one close is enough and a linked screen still closes in place.
     if (href !== window.location.pathname + window.location.search) {
-      if (cur.screen && s) window.history.replaceState(SCREEN_ENTRY, '', href);
-      else window.history.pushState(s ? SCREEN_ENTRY : null, '', href);
+      const step = historyStep(cur.screen, s, window.history.state);
+      if (step.how === 'replace') window.history.replaceState(step.state, '', href);
+      else window.history.pushState(step.state, '', href);
     }
     show({ tab: t, screen: s, msg: m });
   }, [show]);
@@ -119,11 +123,11 @@ export default function PhonePage() {
   const close = useCallback(() => {
     const cur = place.current;
     if (backing.current || !cur.screen) return;
-    if ((window.history.state as typeof SCREEN_ENTRY | null)?.phoneScreen) {
+    if (closeStep(window.history.state) === 'back') {
       backing.current = [];
       show({ ...cur, screen: null });
       window.history.back();
-      setTimeout(flushBacking, BACK_TIMEOUT_MS);
+      backTimer.current = setTimeout(flushBacking, BACK_TIMEOUT_MS);
     } else {
       window.history.replaceState(null, '', phoneHref(cur.tab, null, cur.msg));
       show({ ...cur, screen: null });
