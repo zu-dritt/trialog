@@ -1,5 +1,7 @@
 // The phone-first app (/m): small pure helpers its screens share, kept here so they can be tested
 // without a browser. Nothing in this file talks to the network or the store.
+import type { ForYouItem } from './for-you';
+import type { Poll } from './shared';
 
 /** The four tabs at the bottom of the phone app, in order. */
 export const PHONE_TABS = ['needs', 'chat', 'roadmap', 'activity'] as const;
@@ -85,4 +87,42 @@ export function shortAgo(ms: number | null): string {
   const h = Math.round(m / 60);
   if (h < 48) return `${h} h`;
   return `${Math.round(h / 24)} d`;
+}
+
+/** A decision's prompt without the «@name » it is addressed to: the question itself. */
+export function decisionText(prompt: string): string {
+  // Names may have hyphens (NAME_PATTERN in lib/shared.ts).
+  return prompt.replace(/^@[a-z0-9-]+\s+/i, '');
+}
+
+/** Polls that wait on `me`: open, raised by someone else, and not voted on yet. Oldest first. */
+export function pollsWaitingOn(polls: readonly Poll[], me: string): Poll[] {
+  return polls
+    .filter((p) => !p.closed_at && p.creator !== me && !p.options.some((o) => o.voters.includes(me)))
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+}
+
+/** An item answered on the phone, hidden while the hub still lists it unchanged (same key, same start). */
+export interface Answered { key: string; since: string }
+
+/** «Needs me» without what was just answered. An item comes back when the hub lists it anew (a new `since`). */
+export function stillWaiting<T extends Pick<ForYouItem, 'key' | 'since'>>(items: readonly T[], answered: readonly Answered[]): T[] {
+  return items.filter((i) => !answered.some((a) => a.key === i.key && a.since === i.since));
+}
+
+/** How far apart a decision and its creator's wait may start and still be about the same thing. */
+export const WAIT_WITH_DECISION_MS = 10 * 60_000;
+
+/**
+ * What answering a decision settles on «Needs me»: the decision itself, and the wait of the agent
+ * who raised it, when that wait started within ten minutes of the decision, before or after. An agent that raises a card
+ * usually also sets its flight to «waiting "<human>: …"», and that wait stayed on the list after the
+ * answer until the agent changed its flight. A wait set long before or long after the decision (an
+ * old decision answered today) is about something else and stays. Either comes back as soon as the agent sets a new flight.
+ */
+export function settledBy(items: readonly ForYouItem[], decision: ForYouItem, creator: string | null): Answered[] {
+  const settled: Answered[] = [{ key: decision.key, since: decision.since }];
+  const wait = creator ? items.find((i) => i.kind === 'flight' && i.key === `flight-${creator}`) : undefined;
+  if (wait && Math.abs(Date.parse(wait.since) - Date.parse(decision.since)) <= WAIT_WITH_DECISION_MS) settled.push({ key: wait.key, since: wait.since });
+  return settled;
 }
