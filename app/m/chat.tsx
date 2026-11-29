@@ -22,6 +22,9 @@ const POLL_MS = 4000;
 /** Within this many pixels of the end counts as «at the end»: new messages then keep the view there. */
 const AT_END_PX = 80;
 
+/** An image picked for the next message: an object URL until sent, and its id once uploaded (so a retry doesn't upload it again). */
+export interface PickedImage { file: File; url: string; id?: string }
+
 /** An image in a bubble, whole (a screenshot isn't cropped); a tap opens it large, as on the hub page. */
 function Img({ load, a, onLoad, onOpen }: { load: (id: string) => Promise<string>; a: Attachment; onLoad?: () => void; onOpen: () => void }) {
   const [url, setUrl] = useState<string | null>(null);
@@ -36,13 +39,15 @@ function Img({ load, a, onLoad, onOpen }: { load: (id: string) => Promise<string
     : <span className="block w-full rounded-xl border border-line bg-panel" style={{ aspectRatio: `1/${Math.min(1.5, ratio)}` }} />;
 }
 
-export function Chat({ api, token, me, participants, focus, onUnauthorized, draft, setDraft, to, setTo, onVoice, onSearch, onOpenDecision }: {
+export function Chat({ api, token, me, participants, focus, onUnauthorized, draft, setDraft, to, setTo, picked, setPicked, onVoice, onSearch, onOpenDecision }: {
   api: ApiFn; token: string; me: string; participants: readonly Participant[];
   /** A message to scroll to and mark (a link like /m?msg=1839). */
   focus: number | null;
   onUnauthorized: () => void;
   draft: string; setDraft: (t: string) => void;
   to: string | null; setTo: (t: string | null) => void;
+  /** Picked images, kept by the page like the draft, so they survive a switch of tab. */
+  picked: readonly PickedImage[]; setPicked: (update: (list: PickedImage[]) => PickedImage[]) => void;
   /** The voice screen. Without it, the bar has no microphone. */
   onVoice?: () => void;
   /** The search screen. Without it, there is no search button. */
@@ -56,8 +61,6 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
   const [pollError, setPollError] = useState('');
   const [actionError, setActionError] = useState('');
   const [sheet, setSheet] = useState(false);
-  // Picked images; `id` once uploaded, so a retry after a failed send doesn't upload them again.
-  const [picked, setPicked] = useState<{ file: File; url: string; id?: string }[]>([]);
   const [sending, setSending] = useState(false);
   // Long messages opened in full («More»), by id.
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
@@ -114,10 +117,6 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
     } else if (atEnd.current) toEnd();
   }, [newest, focus, where, toEnd]);
 
-  // Picked images are object URLs until sent; free them when the chat goes away.
-  const pickedRef = useRef(picked);
-  pickedRef.current = picked;
-  useEffect(() => () => { pickedRef.current.forEach((p) => URL.revokeObjectURL(p.url)); }, []);
 
   // The text field grows with its text, up to its max height.
   useEffect(() => {
@@ -183,7 +182,7 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
       setMessages((list) => mergeMessages(list, [message]));
       setDraft('');
       picked.forEach((p) => URL.revokeObjectURL(p.url));
-      setPicked([]);
+      setPicked(() => []);
       haptic('success');
     } catch (e) { setActionError(e instanceof Error ? e.message : String(e)); } finally { setSending(false); }
   };

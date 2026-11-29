@@ -203,7 +203,7 @@ export function mergeMessages<T extends Pick<Message, 'id'>>(list: readonly T[],
   return [...byId.values()].sort((a, b) => a.id - b.id).slice(-keep);
 }
 
-/** Longer messages are cut on a phone, with «…»; the full text is on the hub page. */
+/** Longer messages are cut on a phone, with «…» and a «More» that opens the rest in place. */
 export const BUBBLE_MAX_CHARS = 600;
 
 /** What a chat bubble says: a decision without its «@name », long text cut unless `full`, nothing for an image alone. */

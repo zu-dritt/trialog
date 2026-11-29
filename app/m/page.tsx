@@ -16,7 +16,7 @@ import { REPO } from '../links';
 import { Notice, Sheet, makeApi } from './ui';
 import { NeedsMe } from './needs-me';
 import { DecisionScreen } from './decision';
-import { Chat } from './chat';
+import { Chat, type PickedImage } from './chat';
 import { RoadmapTab } from './roadmap';
 import { ActivityTab } from './activity';
 
@@ -85,6 +85,12 @@ export default function PhonePage() {
   // The message being written and who it is for: kept here, so they survive a switch of tab.
   const [draft, setDraft] = useState('');
   const [to, setTo] = useState<string | null>(null);
+  // Images picked for the next message, kept here with the draft: leaving the Chat tab doesn't drop them.
+  const [picked, setPicked] = useState<PickedImage[]>([]);
+  const pickedRef = useRef(picked);
+  pickedRef.current = picked;
+  // Their object URLs are freed when the phone app itself goes away.
+  useEffect(() => () => { pickedRef.current.forEach((p) => URL.revokeObjectURL(p.url)); }, []);
 
   // Where the page is, also as a ref, so a navigation queued behind a close starts from the right place.
   const place = useRef<Place>({ tab: 'needs', screen: null, msg: null });
@@ -181,7 +187,7 @@ export default function PhonePage() {
             onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
         ) : tab === 'chat' ? (
           <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
-            draft={draft} setDraft={setDraft} to={to} setTo={setTo} onOpenDecision={openDecision} />
+            draft={draft} setDraft={setDraft} to={to} setTo={setTo} picked={picked} setPicked={setPicked} onOpenDecision={openDecision} />
         ) : tab === 'roadmap' ? (
           <RoadmapTab api={api} repo={REPO} onVoice={() => go({ tab: 'chat', screen: { kind: 'voice' } })} />
         ) : (
