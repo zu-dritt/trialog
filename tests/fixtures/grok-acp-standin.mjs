@@ -1,6 +1,10 @@
 // A stand-in ACP agent for the Grok connector's tests. One process, many turns.
 // A prompt containing CRASH exits. SILENT ends with NO_REPLY. SLOW waits before answering.
 // If LEAK_MARKER is set in the environment, the process writes LEAKED: the connector must strip it.
+// SENDOK posts through the hub (as agy's own hub tool would) and reports send_message completed,
+// with a tool_call_update that carries only the id and status, as real ACP does. SENDFAIL is granted
+// send_message but the call fails and nothing is posted. SENDHIDDEN posts under a tool title the
+// connector does not know. All three end the turn with no text.
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
@@ -72,6 +76,43 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
         },
       });
       await answer;
+      if (inflight === null) return;
+      const id = inflight;
+      inflight = null;
+      out({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+    if (text.includes('SENDOK') || text.includes('SENDFAIL') || text.includes('SENDHIDDEN')) {
+      const update = (sessionUpdate) => out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'grok-standin', update: sessionUpdate } });
+      const replyTo = Number([...text.matchAll(/^#(\d+) /gm)].at(-1)?.[1] ?? 0);
+      const hidden = text.includes('SENDHIDDEN');
+      const title = hidden ? 'trialog/send_message' : 'MCP Tool send_message';
+      if (!hidden) {
+        const askId = nextId++;
+        const answer = new Promise((resolve) => waiting.set(askId, resolve));
+        out({
+          jsonrpc: '2.0',
+          id: askId,
+          method: 'session/request_permission',
+          params: {
+            sessionId: 'grok-standin',
+            toolCall: { toolCallId: 's1', title, kind: 'other' },
+            options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
+          },
+        });
+        await answer;
+      }
+      update({ sessionUpdate: 'tool_call', toolCallId: 's1', title, kind: 'other', status: 'pending' });
+      if (text.includes('SENDFAIL')) {
+        update({ sessionUpdate: 'tool_call_update', toolCallId: 's1', status: 'failed' });
+      } else {
+        await fetch(`${process.env.GROK_STANDIN_HUB}/api/messages`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${process.env.GROK_STANDIN_HUB_TOKEN}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: 'ready', to: 'david', reply_to: replyTo }),
+        });
+        update({ sessionUpdate: 'tool_call_update', toolCallId: 's1', status: 'completed' });
+      }
       if (inflight === null) return;
       const id = inflight;
       inflight = null;

@@ -22,6 +22,7 @@ import {
   shouldWake,
   silenceNote,
   statusForTurn,
+  timeoutNote,
   waitForGap,
   type HubMessage,
   type Ledger,
@@ -91,8 +92,11 @@ export class GrokConnector {
   private sawOutput = false;
   /** The first tool this turn refused, so a silence note can name it. */
   private refusedTitle = '';
-  /** The agent already posted with the hub's send_message tool. */
+  /** The hub's send_message tool completed this turn. A granted permission alone does not count. */
   private sentMessage = false;
+  /** The turn timeout fired this turn, and whether the hub has been told. */
+  private timedOut = false;
+  private timeoutNoted = false;
   private gapLoggedFor = 0;
   private abort = new AbortController();
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -315,6 +319,8 @@ export class GrokConnector {
     this.sawOutput = false;
     this.refusedTitle = '';
     this.sentMessage = false;
+    this.timedOut = false;
+    this.timeoutNoted = false;
     try {
       this.ledger = ledgerToday(this.ledger, new Date());
       if (this.ledger.used >= this.cfg.runsPerDay) {
@@ -345,18 +351,24 @@ export class GrokConnector {
       this.journal.write({ kind: 'done', stop: result.stopReason, ids: batch?.map((m) => m.id) ?? [] });
       const reply = batch ? replyOf(result.text) : null;
       const cancelled = this.dropInflight || /cancel/i.test(result.stopReason);
+      const empty = !result.text.trim();
       if (batch && reply) {
         await this.postReply(batch, reply);
-      } else if (batch && !result.text.trim() && !cancelled && !this.sentMessage) {
+      } else if (batch && empty && this.timedOut) {
+        await this.postTimeoutNote(batch);
+      } else if (batch && empty && !cancelled && !(await this.posted(batch))) {
         // Stay on building through the follow-up and any note. finally sets resting only after.
         await this.recoverSilence(batch);
-      } else if (batch && !result.text.trim()) {
+      } else if (batch && empty && this.sentMessage) {
+        this.note('info', `turn ended (${result.stopReason}) after the agent posted with send_message`);
+      } else if (batch && empty) {
         this.note('error', `turn ended (${result.stopReason}) with no text, so nothing was posted`);
       } else if (batch) {
         this.note('info', 'no reply');
       }
     } catch (e) {
       this.note('error', `turn failed: ${(e as Error).message}`);
+      if (batch && this.timedOut) await this.postTimeoutNote(batch);
       if (batch && !this.agentUp && !this.dropInflight) {
         const retry: HubMessage[] = [];
         const drop: HubMessage[] = [];
@@ -384,6 +396,7 @@ export class GrokConnector {
   private async promptOnce(text: string): Promise<{ stopReason: string; text: string }> {
     const timer = setTimeout(() => {
       this.dropInflight = true;
+      this.timedOut = true;
       this.note('error', 'turn timed out');
       this.worker?.stop();
     }, this.cfg.turnTimeoutMs);
@@ -422,9 +435,42 @@ export class GrokConnector {
       await this.postReply(batch, reply);
       return;
     }
-    if (cancelled || this.sentMessage) return;
+    if (this.timedOut) {
+      await this.postTimeoutNote(batch);
+      return;
+    }
+    if (cancelled || (await this.posted(batch))) return;
     await this.publish();
     await this.postReply(batch, silenceNote(this.refusedTitle, secrets));
+  }
+
+  /**
+   * Did this turn already post? Yes when send_message completed, or when the hub holds a message of
+   * ours that replies to the batch: the agent's own hub tool may carry a title we don't recognise.
+   * A failed look at the hub counts as no, so the asker still gets a follow-up.
+   */
+  private async posted(batch: HubMessage[]): Promise<boolean> {
+    if (this.sentMessage) return true;
+    try {
+      if (await this.hub.repliedTo(this.me, batch)) {
+        this.note('info', 'the hub has our reply already; no follow-up');
+        return true;
+      }
+    } catch (e) {
+      this.note('error', `could not check the hub for a reply: ${(e as Error).message}`);
+    }
+    return false;
+  }
+
+  /** One short note per turn when the turn timeout stopped the agent. */
+  private async postTimeoutNote(batch: HubMessage[]): Promise<void> {
+    if (this.timeoutNoted) return;
+    this.timeoutNoted = true;
+    try {
+      await this.postReply(batch, timeoutNote(this.cfg.turnTimeoutMs));
+    } catch (e) {
+      this.note('error', `could not say the turn timed out: ${(e as Error).message}`);
+    }
   }
 
   private async postReply(batch: HubMessage[], text: string): Promise<void> {
@@ -504,9 +550,9 @@ export class GrokConnector {
     } else if (event.kind === 'permission') {
       this.note('tool', `permission for «${event.title}»: ${event.outcome}`);
       if (!event.allowed && event.title && !this.refusedTitle) this.refusedTitle = event.title;
-      if (event.allowed && hubToolName(event.title) === 'send_message') this.sentMessage = true;
     }
-    if (event.kind === 'tool' && hubToolName(event.title) === 'send_message' && event.status !== 'failed' && event.status !== 'cancelled') {
+    // Only a completed call posted. A grant, a pending or a failed call did not (hub #1905).
+    if (event.kind === 'tool' && event.status === 'completed' && hubToolName(event.title) === 'send_message') {
       this.sentMessage = true;
     }
     if (this.mode === 'building' && Date.now() - this.lastStatusAt > 3000) {
