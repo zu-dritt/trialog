@@ -2,7 +2,8 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { SCREEN_ENTRY, closeStep, historyStep, hubMessageHref, parseScreen, phoneHref, phoneRoute, screenParam, shortAgo } from '../lib/phone';
+import { SCREEN_ENTRY, brainOf, closeStep, historyStep, hubMessageHref, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, prOf, screenParam, shortAgo } from '../lib/phone';
+import type { RoadmapItem } from '../lib/roadmap';
 
 test('the address picks the tab and the screen; a message link opens the chat', () => {
   assert.deepEqual(phoneRoute(''), { tab: 'needs', screen: null, msg: null });
@@ -85,4 +86,23 @@ test('history: a screen pushes a marked entry; screen to screen keeps the mark; 
   assert.equal(closeStep(null), 'replace');
   assert.equal(closeStep({ other: true }), 'replace');
   assert.equal(closeStep(historyStep(decision, search, null).state), 'replace');
+});
+
+test('a card note gives its brain and its pull request', () => {
+  assert.equal(brainOf('Brain: Opus 5.5 · High'), 'Opus 5.5 · High');
+  assert.equal(brainOf('PR 190, in review | Brain: Sonnet 5.5 · Medium'), 'Sonnet 5.5 · Medium');
+  assert.equal(brainOf('no brain here'), null);
+  assert.equal(prOf('PR 190, in review'), 190);
+  assert.equal(prOf('live (PR #77)'), 77);
+  assert.equal(prOf('mock 3'), null);
+  assert.equal(noteWithoutBrain('PR 190, in review | Brain: Opus 5.5 · High'), 'PR 190, in review');
+});
+
+test('the roadmap on a phone: Now and Next in board order, Done newest first', () => {
+  const card = (id: string, column: RoadmapItem['column'], position: number, moved_at: string | null = null) =>
+    ({ id, column, position, title: id, note: '', owner: null, updated_by: 'grok', updated_at: '2026-11-01T00:00:00Z', moved_at } as unknown as RoadmapItem);
+  const cols = phoneColumns([card('b', 'now', 2), card('a', 'now', 1), card('old', 'done', 0, '2026-11-01T00:00:00Z'), card('new', 'done', 1, '2026-11-29T00:00:00Z'), card('n', 'next', 0)]);
+  assert.deepEqual(cols.now.map((c) => c.id), ['a', 'b']);
+  assert.deepEqual(cols.done.map((c) => c.id), ['new', 'old']);
+  assert.deepEqual(cols.next.map((c) => c.id), ['n']);
 });
