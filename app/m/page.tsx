@@ -9,11 +9,14 @@
 // All four tabs and the decision screen are built; the other screens (voice, search, paging) arrive
 // in their own pull requests and until then show a plain «coming» note with a way to the full hub page.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Participant } from '../../lib/shared';
+import type { Message } from '../../lib/core';
+import { labelOf, type Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { closeStep, historyStep, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { REPO } from '../links';
 import { Notice, Sheet, makeApi } from './ui';
+import { VoiceScreen } from './voice';
+import { SearchScreen } from './search';
 import { NeedsMe } from './needs-me';
 import { DecisionScreen } from './decision';
 import { Chat, type PickedImage } from './chat';
@@ -84,6 +87,8 @@ export default function PhonePage() {
   const [msg, setMsg] = useState<number | null>(null);
   // The message being written and who it is for: kept here, so they survive a switch of tab.
   const [draft, setDraft] = useState('');
+  // Counts up to make the chat load again at once (after a voice message was sent).
+  const [reload, setReload] = useState(0);
   const [to, setTo] = useState<string | null>(null);
   // Images picked for the next message, kept here with the draft: leaving the Chat tab doesn't drop them.
   const [picked, setPicked] = useState<PickedImage[]>([]);
@@ -176,6 +181,8 @@ export default function PhonePage() {
 
   const openMessage = (id: number) => go({ tab: 'chat', screen: null, msg: id });
   const openDecision = (id: string) => go({ screen: { kind: 'decision', id } });
+  const toLabel = to ? labelOf(to, participants) : 'everyone';
+  const hints = participants.flatMap((pt) => [pt.name, labelOf(pt.name, participants)]);
   const onAnswered = (settled: Answered[]) => setAnswered((a) => [...a, ...settled]);
 
   return (
@@ -187,7 +194,8 @@ export default function PhonePage() {
             onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
         ) : tab === 'chat' ? (
           <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
-            draft={draft} setDraft={setDraft} to={to} setTo={setTo} picked={picked} setPicked={setPicked} onOpenDecision={openDecision} />
+            draft={draft} setDraft={setDraft} to={to} setTo={setTo} picked={picked} setPicked={setPicked} onOpenDecision={openDecision} reload={reload}
+            onVoice={() => go({ screen: { kind: 'voice' } })} onSearch={() => go({ screen: { kind: 'search' } })} />
         ) : tab === 'roadmap' ? (
           <RoadmapTab api={api} repo={REPO} onVoice={() => go({ tab: 'chat', screen: { kind: 'voice' } })} />
         ) : (
@@ -208,6 +216,14 @@ export default function PhonePage() {
         // A key per decision: what was typed or sent on one card never carries over to the next.
         <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} answered={answered} onClose={close} onAnswered={onAnswered}
           onOpenMessage={openMessage} onOpenDecision={openDecision} />
+      ) : screen?.kind === 'voice' ? (
+        <VoiceScreen api={api} to={to} toLabel={toLabel} hints={hints} start={draft} onClose={close}
+          onLeave={setDraft}
+          // Close first (steps back over the voice entry), so Back after sending doesn't reopen it. No
+          // message to jump to: the chat may not have it yet, so it reloads at once and ends at the newest.
+          onSent={() => { setDraft(''); setReload((n) => n + 1); close(); go({ tab: 'chat', screen: null, msg: null }); }} />
+      ) : screen?.kind === 'search' ? (
+        <SearchScreen api={api} participants={participants} onClose={close} onOpenMessage={openMessage} />
       ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
           <Coming what={SCREEN_TITLE[screen.kind]} hub="/" hubLabel="Open the full hub" />
