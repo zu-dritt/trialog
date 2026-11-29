@@ -6,6 +6,11 @@ import WebKit
 /// it, and push. Links to other sites open in Safari.
 struct HubView: UIViewRepresentable {
     let account: HubAccount
+    /// Where an App Intent asked to go (Siri, Shortcuts, the Action button).
+    @ObservedObject var route: AppRoute = .shared
+
+    /// The phone-first page (app/m). The desktop page stays at the hub's root.
+    static let phonePath = "m"
 
     /// The key the hub page keeps its token under (app/page.tsx, TOKEN_KEY).
     static let tokenKey = "collabHubToken"
@@ -28,15 +33,33 @@ struct HubView: UIViewRepresentable {
         view.allowsBackForwardNavigationGestures = true
         view.isOpaque = false
         view.backgroundColor = UIColor(red: 0.06, green: 0.07, blue: 0.08, alpha: 1)
-        view.scrollView.contentInsetAdjustmentBehavior = .automatic
+        // The page pads itself by the safe-area insets (viewport-fit=cover), so the web view adds none.
+        view.scrollView.contentInsetAdjustmentBehavior = .never
         #if DEBUG
         view.isInspectable = true
         #endif
-        view.load(URLRequest(url: account.hubURL))
+        let start = route.pending ?? Self.phonePath
+        route.pending = nil
+        view.load(URLRequest(url: Self.address(account.hubURL, start)))
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        guard let path = route.pending else { return }
+        DispatchQueue.main.async { route.pending = nil }
+        view.load(URLRequest(url: Self.address(account.hubURL, path)))
+    }
+
+    /// The hub's address with a path such as "m?tab=chat" (path and query kept apart, so the «?» isn't escaped).
+    static func address(_ hub: URL, _ path: String) -> URL {
+        let parts = path.split(separator: "?", maxSplits: 1).map(String.init)
+        var url = hub.appending(path: parts[0])
+        if parts.count > 1, var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            c.percentEncodedQuery = parts[1]
+            url = c.url ?? url
+        }
+        return url
+    }
 
     /// Before the hub's own scripts run: put the token where the page looks for it, on the hub's own
     /// origin only. When you give the page another token (its own form, after «Switch token» or a
@@ -81,6 +104,16 @@ struct HubView: UIViewRepresentable {
                 let cleaned = HubAccount.cleanToken(token)
                 if !cleaned.isEmpty { AccountStore.save(HubAccount(hubURL: account.hubURL, token: cleaned)) }
             }
+            if type == "switchHub" {
+                NotificationCenter.default.post(name: .trialogSwitchHub, object: nil)
+            }
+            if type == "haptic" {
+                switch body["style"] as? String {
+                case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
+                case "warning": UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                default: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+            }
             if type == "dictate", let action = body["action"] as? String {
                 if action == "stop" { return dictation.stop() }
                 guard action == "start" else { return }
@@ -117,4 +150,9 @@ struct HubView: UIViewRepresentable {
             origin.protocol == account.hubURL.scheme && origin.host == account.hubURL.host
         }
     }
+}
+
+extension Notification.Name {
+    /// The page's own «Switch hub…» (app/m), which asks the app to confirm and forget this hub.
+    static let trialogSwitchHub = Notification.Name("trialogSwitchHub")
 }
