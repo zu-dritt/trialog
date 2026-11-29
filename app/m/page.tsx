@@ -13,8 +13,10 @@ import type { Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { hubMessageHref, phoneHref, phoneRoute, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { Notice, Sheet, Title, makeApi } from './ui';
+import { RoadmapTab } from './roadmap';
 
 const TOKEN_KEY = 'collabHubToken';
+const REPO = process.env.TRIALOG_REPO || null;
 
 const TABS: { id: PhoneTab; icon: string; label: string; hub: string }[] = [
   { id: 'needs', icon: '◉', label: 'Needs me', hub: '/' },
@@ -159,11 +161,15 @@ export default function PhonePage() {
   return (
     <div className="flex h-dvh flex-col bg-bg text-fg" style={{ paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
       <main className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-3 pb-4">
+        {tab === 'roadmap' ? <RoadmapTab api={api} repo={REPO} onVoice={() => go({ tab: 'chat', screen: { kind: 'voice' } })} /> : (
+          <>
         <Title>{current.label}</Title>
         {tab === 'chat' && msg ? (
           <Coming what={`The chat, opened at message #${msg},`} hub={hubMessageHref(msg)} hubLabel={`Open #${msg} on the full hub`} />
         ) : (
           <Coming what={current.label === 'Needs me' ? '«Needs me»' : `The ${current.label.toLowerCase()}`} hub={current.hub} hubLabel="Open the full hub" />
+        )}
+          </>
         )}
       </main>
 

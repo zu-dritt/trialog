@@ -1,5 +1,6 @@
 // The phone-first app (/m): small pure helpers its screens share, kept here so they can be tested
 // without a browser. Nothing in this file talks to the network or the store.
+import type { RoadmapItem } from './roadmap';
 
 /** The four tabs at the bottom of the phone app, in order. */
 export const PHONE_TABS = ['needs', 'chat', 'roadmap', 'activity'] as const;
@@ -62,4 +63,28 @@ export function shortAgo(ms: number | null): string {
   const h = Math.round(m / 60);
   if (h < 48) return `${h} h`;
   return `${Math.round(h / 24)} d`;
+}
+
+/** «Brain: Opus 5.5 · High» from a card's note, or null. The roadmap keeps the brain in the note (no column yet). */
+export function brainOf(note: string): string | null {
+  const m = /Brain:\s*([^|;\n]+?)(?:\s*[|;]|$)/i.exec(note);
+  return m ? m[1].trim() : null;
+}
+
+/** The pull request a card's note names («PR 190, in review»), or null. */
+export function prOf(note: string): number | null {
+  const m = /\bPR\s*#?(\d{1,6})\b/i.exec(note);
+  return m ? Number(m[1]) : null;
+}
+
+/** A card's note without the «Brain: …» part, for the line under the title. */
+export function noteWithoutBrain(note: string): string {
+  return note.replace(/Brain:\s*[^|;\n]+/i, '').replace(/^[\s|;·,]+|[\s|;·,]+$/g, '').trim();
+}
+
+/** The roadmap on a phone: Now, Next, Done (newest first), Later. Each in its board order. */
+export function phoneColumns(items: readonly RoadmapItem[]): Record<'now' | 'next' | 'done' | 'later', RoadmapItem[]> {
+  const by = (column: RoadmapItem['column']) => items.filter((i) => i.column === column).sort((a, b) => a.position - b.position);
+  const done = items.filter((i) => i.column === 'done').sort((a, b) => (b.moved_at ?? b.updated_at).localeCompare(a.moved_at ?? a.updated_at));
+  return { now: by('now'), next: by('next'), done, later: by('later') };
 }
