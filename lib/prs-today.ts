@@ -31,6 +31,8 @@ export interface PrsTodayReport {
   repo: string | null;
   /** Why the count could not be read, or null. A last good list still yields a count. */
   problem: string | null;
+  /** When each of today's merges happened, oldest first (for the phone's «PRs today» line). Empty when unknown. */
+  merged_at: string[];
 }
 
 /** One minute with a token, five minutes without. */
@@ -99,7 +101,7 @@ export async function loadPrsToday(
   const day = dayInZone(now);
   const repo = repoOf(env.TRIALOG_REPO);
   if (!repo) {
-    return { count: null, goal, day, repo: null, problem: 'No repository is set (TRIALOG_REPO), so today\'s merges cannot be counted.' };
+    return { count: null, goal, day, repo: null, problem: 'No repository is set (TRIALOG_REPO), so today\'s merges cannot be counted.', merged_at: [] };
   }
   const maxAge = prsTodayCacheMs(env);
   const hit = cache.get(repo);
@@ -114,10 +116,16 @@ export async function loadPrsToday(
     } catch (e) {
       const why = e instanceof Error ? e.message : 'unknown error';
       problem = `Could not read merges from GitHub (${why}).${hit ? ' Showing the last list.' : ''}`;
-      if (!hit) return { count: null, goal, day, repo, problem };
+      if (!hit) return { count: null, goal, day, repo, problem, merged_at: [] };
       merges = hit.merges;
     }
   }
-  if (problem && merges.length === 0) return { count: null, goal, day, repo, problem };
-  return { count: countMergesOnDay(merges, now), goal, day, repo, problem };
+  if (problem && merges.length === 0) return { count: null, goal, day, repo, problem, merged_at: [] };
+  return { count: countMergesOnDay(merges, now), goal, day, repo, problem, merged_at: mergeTimesOnDay(merges, now) };
+}
+
+/** The `merged_at` of each merge on the same calendar day as `now`, oldest first. */
+export function mergeTimesOnDay(merges: readonly Merge[], now: Date | number, timeZone: string = PRS_TODAY_TZ): string[] {
+  const day = dayInZone(now, timeZone);
+  return merges.map((m) => m.merged_at).filter((t) => Number.isFinite(Date.parse(t)) && dayInZone(t, timeZone) === day).sort();
 }

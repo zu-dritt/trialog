@@ -161,7 +161,7 @@ test('GET /api/prs-today needs a token, and answers today\'s count', async () =>
     const res = await getRoute(new Request('http://hub.test/api/prs-today', { headers: { Authorization: `Bearer ${TOKENS.ana}` } }));
     assert.equal(res.status, 200);
     const body = (await res.json()) as PrsTodayReport;
-    assert.deepEqual(body, { count: 2, goal: 100, day: '2026-11-28', repo: 'owner/repo', problem: null });
+    assert.deepEqual(body, { count: 2, goal: 100, day: '2026-11-28', repo: 'owner/repo', problem: null, merged_at: ['2026-11-28T07:00:00Z', '2026-11-28T08:00:00Z'] });
     assert.ok(githubCalls.some((u) => u === recentMergesUrl('owner/repo')));
   } finally {
     vi.useRealTimers();
