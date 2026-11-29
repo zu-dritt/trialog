@@ -30,6 +30,7 @@ import {
 } from './decide.ts';
 import { HubClient } from './hubclient.ts';
 import { Journal } from './journal.ts';
+import { reviewDiffNote } from './review-diff.ts';
 import { AcpWorker, type WorkerEvent } from './worker.ts';
 
 export interface GrokConfig {
@@ -98,6 +99,8 @@ export class GrokConnector {
   /** The turn timeout fired this turn, and whether the hub has been told. */
   private timedOut = false;
   private timeoutNoted = false;
+  /** Public diffs saved for this turn. The follow-up repeats the paths and does not fetch again. */
+  private reviewNote = '';
   private gapLoggedFor = 0;
   private abort = new AbortController();
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -322,6 +325,7 @@ export class GrokConnector {
     this.sentMessage = false;
     this.timedOut = false;
     this.timeoutNoted = false;
+    this.reviewNote = '';
     try {
       this.ledger = ledgerToday(this.ledger, new Date());
       if (this.ledger.used >= this.cfg.runsPerDay) {
@@ -335,8 +339,16 @@ export class GrokConnector {
       this.save(batch ?? []);
       const runsLeft = this.cfg.runsPerDay - this.ledger.used;
       const parents = batch ? await loadReplyParents(batch, (id, room) => this.hub.messageById(id, room)) : undefined;
+      if (batch) {
+        try {
+          this.reviewNote = await reviewDiffNote(batch, { cwd: this.cfg.agentCwd });
+        } catch {
+          this.reviewNote = '\n\nA public diff was not saved: the fetch failed.';
+        }
+        if (this.reviewNote) this.journal.write({ kind: 'review-diff' });
+      }
       const prompt = batch
-        ? promptFor(batch, this.me, this.humans, runsLeft, parents)
+        ? promptFor(batch, this.me, this.humans, runsLeft, parents) + this.reviewNote
         : [
             'The orchestrator checks in from your console. This is not a hub message.',
             'Answer here. This answer is not posted to the hub.',
@@ -391,6 +403,7 @@ export class GrokConnector {
       this.save([]);
       await this.publish();
       this.busy = false;
+      this.reviewNote = '';
       this.console.pushState();
     }
   }
@@ -424,7 +437,7 @@ export class GrokConnector {
       await this.publish();
       this.journal.write({ kind: 'turn', ids: batch.map((m) => m.id), run: this.ledger.used, followUp: true });
       try {
-        const second = await this.promptOnce(followUpPrompt(this.refusedTitle, secrets));
+        const second = await this.promptOnce(followUpPrompt(this.refusedTitle, secrets) + this.reviewNote);
         secondText = second.text;
         secondStop = second.stopReason;
       } catch (e) {
