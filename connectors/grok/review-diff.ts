@@ -6,7 +6,7 @@ import type { HubMessage } from './decide.ts';
 
 /** A diff larger than this is not saved. Two mebibytes covers a review and keeps a turn short. */
 export const REVIEW_DIFF_MAX_BYTES = 2 * 1024 * 1024;
-/** The fetch, including one allowed redirect, stops after this. */
+/** Every diff in one turn shares this, including one allowed redirect. */
 export const REVIEW_DIFF_TIMEOUT_MS = 15_000;
 /** How many diffs one turn fetches. The rest are named and left. */
 export const REVIEW_DIFF_MAX_PER_TURN = 4;
