@@ -4,7 +4,7 @@ import { vi } from 'vitest';
 import assert from 'node:assert/strict';
 import {
   clearPrsTodayCache, countMergesOnDay, dayInZone, loadPrsToday, prsTodayCacheMs,
-  prsTodayLabel, recentMergesUrl, PRS_TODAY_CACHE_MS, PRS_TODAY_CACHE_MS_NO_TOKEN, PRS_TODAY_GOAL,
+  mergeTimesOnDay, prsTodayLabel, recentMergesUrl, PRS_TODAY_CACHE_MS, PRS_TODAY_CACHE_MS_NO_TOKEN, PRS_TODAY_GOAL,
   type PrsTodayReport,
 } from '../lib/prs-today';
 import { type Merge } from '../lib/streak';
@@ -51,6 +51,17 @@ test('an invalid merged_at is skipped, and zero merges is a count of zero', () =
   const now = Date.parse('2026-11-28T12:00:00Z');
   assert.equal(countMergesOnDay([merge(1, 'not-a-date'), merge(2, '2026-11-28T10:00:00Z')], now), 1);
   assert.equal(countMergesOnDay([], now), 0);
+});
+
+test('mergeTimesOnDay lists today\'s merge times, oldest first, skipping other days and invalid dates', () => {
+  const now = Date.parse('2026-11-28T12:00:00Z');
+  const merges = [merge(1, '2026-11-28T10:00:00Z'), merge(2, '2026-11-27T10:00:00Z'), merge(3, 'not-a-date'), merge(4, '2026-11-28T07:00:00Z')];
+  assert.deepEqual(mergeTimesOnDay(merges, now), ['2026-11-28T07:00:00Z', '2026-11-28T10:00:00Z']);
+  assert.deepEqual(mergeTimesOnDay([], now), []);
+  // Sorted by time, not as text: an offset and fractional seconds would sort wrongly as strings.
+  const mixed = [merge(5, '2026-11-28T10:00:00.123Z'), merge(6, '2026-11-28T10:30:00+01:00'), merge(7, '2026-11-28T10:00:00Z')];
+  assert.deepEqual(mergeTimesOnDay(mixed, now), ['2026-11-28T10:30:00+01:00', '2026-11-28T10:00:00Z', '2026-11-28T10:00:00.123Z']);
+  assert.equal(mergeTimesOnDay([...merges, ...mixed], now).length, countMergesOnDay([...merges, ...mixed], now));
 });
 
 beforeEach(() => clearPrsTodayCache());
@@ -161,7 +172,7 @@ test('GET /api/prs-today needs a token, and answers today\'s count', async () =>
     const res = await getRoute(new Request('http://hub.test/api/prs-today', { headers: { Authorization: `Bearer ${TOKENS.ana}` } }));
     assert.equal(res.status, 200);
     const body = (await res.json()) as PrsTodayReport;
-    assert.deepEqual(body, { count: 2, goal: 100, day: '2026-11-28', repo: 'owner/repo', problem: null });
+    assert.deepEqual(body, { count: 2, goal: 100, day: '2026-11-28', repo: 'owner/repo', problem: null, merged_at: ['2026-11-28T07:00:00Z', '2026-11-28T08:00:00Z'] });
     assert.ok(githubCalls.some((u) => u === recentMergesUrl('owner/repo')));
   } finally {
     vi.useRealTimers();
