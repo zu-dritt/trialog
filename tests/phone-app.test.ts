@@ -2,7 +2,8 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { brainOf, hubMessageHref, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, prOf, screenParam, shortAgo } from '../lib/phone';
+import { brainOf, hubMessageHref, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, prOf, screenParam, shortAgo, sparkPoints } from '../lib/phone';
+import { mergeTimesOnDay } from '../lib/prs-today';
 import type { RoadmapItem } from '../lib/roadmap';
 
 test('the address picks the tab and the screen; a message link opens the chat', () => {
@@ -84,4 +85,11 @@ test('the roadmap on a phone: Now and Next in board order, Done newest first', (
   assert.deepEqual(cols.now.map((c) => c.id), ['a', 'b']);
   assert.deepEqual(cols.done.map((c) => c.id), ['new', 'old']);
   assert.deepEqual(cols.next.map((c) => c.id), ['n']);
+});
+
+test('the PRs-today line', () => {
+  const start = Date.parse('2026-11-29T00:00:00Z');
+  assert.equal(sparkPoints([], start, start + 1000, 4), '0,32.0');
+  assert.equal(sparkPoints(['2026-11-29T12:00:00Z'], start, start + 86_400_000, 2).split(' ').length, 2);
+  assert.deepEqual(mergeTimesOnDay([{ number: 1, title: '', merged_at: '2026-11-29T09:00:00Z' }, { number: 2, title: '', merged_at: '2026-11-28T09:00:00Z' }], Date.parse('2026-11-29T12:00:00Z')), ['2026-11-29T09:00:00Z']);
 });
