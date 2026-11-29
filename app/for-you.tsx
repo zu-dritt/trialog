@@ -155,11 +155,12 @@ export function ForYouButton({ api, onMessage, onNew }: { api: ApiFn | null; onM
   }, [open]);
   if (!items.length) return null;
   return (
-    <div ref={box} className="relative flex-none">
+    // On a phone the box is static, so the list hangs from the header (app/page.tsx) at its full width.
+    <div ref={box} className="relative flex-none max-sm:static">
       <button type="button" data-for-you="" aria-expanded={open} onClick={() => setOpen((v) => !v)} title="What waits on you: decisions, cards and agents' requests"
         className="cursor-pointer rounded-md border border-bad bg-[#2a1618] px-3 py-[5px] text-sm font-semibold text-[#ff7b72] hover:bg-[#3a1d20]">{forYouLabel(items.length)}</button>
       {open && (
-        <div role="dialog" aria-label="What waits on you" className="absolute right-0 top-full z-40 mt-1 w-[26rem] max-w-[90vw] rounded-lg border border-line bg-panel p-2 shadow-2xl max-sm:fixed max-sm:inset-x-0 max-sm:top-12 max-sm:mt-0 max-sm:max-h-[calc(100dvh-4rem)] max-sm:w-auto max-sm:max-w-none max-sm:overflow-y-auto max-sm:rounded-none max-sm:border-x-0">
+        <div role="dialog" aria-label="What waits on you" className="absolute right-0 top-full z-40 mt-1 w-[26rem] max-w-[90vw] rounded-lg border border-line bg-panel p-2 shadow-2xl max-sm:inset-x-0 max-sm:mt-0 max-sm:max-h-[calc(100dvh_-_8rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] max-sm:w-auto max-sm:max-w-none max-sm:overflow-y-auto max-sm:rounded-none max-sm:border-x-0">
           <div className="px-2 pb-1 text-xs font-semibold text-muted">What waits on you, oldest first</div>
           <ForYouList items={items} onMessage={(room, id) => { setOpen(false); onMessage(room, id); }}
             onVote={api ? async (id, stance, note) => {
