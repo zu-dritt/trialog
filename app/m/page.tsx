@@ -6,15 +6,16 @@
 // the exact message and Back works. The token is the hub page's own (localStorage «collabHubToken»),
 // which the iPhone app hands over from the Keychain.
 //
-// «Needs me» and the decision screen are built; every other tab and screen arrives in its own pull
-// request and until then shows a plain «coming» note with a way to the same place on the full hub page.
+// «Needs me», the chat and the decision screen are built; every other tab and screen arrives in its own
+// pull request and until then shows a plain «coming» note with a way to the same place on the full hub page.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
-import { closeStep, historyStep, hubMessageHref, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
+import { closeStep, historyStep, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { Notice, Sheet, Title, makeApi } from './ui';
 import { NeedsMe } from './needs-me';
 import { DecisionScreen } from './decision';
+import { Chat } from './chat';
 
 const TOKEN_KEY = 'collabHubToken';
 
@@ -78,6 +79,9 @@ export default function PhonePage() {
   const [tab, setTab] = useState<PhoneTab>('needs');
   const [screen, setScreen] = useState<PhoneScreen | null>(null);
   const [msg, setMsg] = useState<number | null>(null);
+  // The message being written and who it is for: kept here, so they survive a switch of tab.
+  const [draft, setDraft] = useState('');
+  const [to, setTo] = useState<string | null>(null);
 
   // Where the page is, also as a ref, so a navigation queued behind a close starts from the right place.
   const place = useRef<Place>({ tab: 'needs', screen: null, msg: null });
@@ -168,15 +172,19 @@ export default function PhonePage() {
 
   return (
     <div className="flex h-dvh flex-col bg-bg text-fg" style={{ paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
-      <main className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-3 pb-4">
+      {/* The chat scrolls its own list and keeps its message bar at the bottom; the other tabs scroll as a page. */}
+      <main className={`min-h-0 flex-1 ${tab === 'chat' ? '' : 'grid content-start gap-3 overflow-y-auto px-3 pb-4'}`}>
         {tab === 'needs' ? (
           <NeedsMe api={api} me={me} participants={participants} answered={answered} onAnswered={onAnswered} paused={!!screen}
             onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
-        ) : <Title>{current.label}</Title>}
-        {tab === 'needs' ? null : tab === 'chat' && msg ? (
-          <Coming what={`The chat, opened at message #${msg},`} hub={hubMessageHref(msg)} hubLabel={`Open #${msg} on the full hub`} />
+        ) : tab === 'chat' ? (
+          <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
+            draft={draft} setDraft={setDraft} to={to} setTo={setTo} onOpenDecision={openDecision} />
         ) : (
-          <Coming what={`The ${current.label.toLowerCase()}`} hub={current.hub} hubLabel="Open the full hub" />
+          <>
+            <Title>{current.label}</Title>
+            <Coming what={`The ${current.label.toLowerCase()}`} hub={current.hub} hubLabel="Open the full hub" />
+          </>
         )}
       </main>
 
@@ -191,7 +199,7 @@ export default function PhonePage() {
 
       {screen?.kind === 'decision' ? (
         // A key per decision: what was typed or sent on one card never carries over to the next.
-        <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} onClose={close} onAnswered={onAnswered}
+        <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} answered={answered} onClose={close} onAnswered={onAnswered}
           onOpenMessage={openMessage} onOpenDecision={openDecision} />
       ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>

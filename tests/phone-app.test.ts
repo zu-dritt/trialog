@@ -1,8 +1,8 @@
-// The phone app's pure helpers (lib/phone.ts): where an address leads, and back; what «Needs me» shows.
+// The phone app's pure helpers (lib/phone.ts): where an address leads, and back; what «Needs me» and the chat show.
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { SCREEN_ENTRY, closeStep, decisionText, historyStep, hubMessageHref, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, bubbleIsCut, bubbleText, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, uploadFailed } from '../lib/phone';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
 import type { Poll } from '../lib/shared';
@@ -129,6 +129,30 @@ test('the phone app has the hub page\'s name, so playground and live can be told
   assert.equal(hubName({ HUB_NAME: 'x'.repeat(80) }).length, 60);
 });
 
+test('the chat merges each poll by id, oldest first, and keeps the latest', () => {
+  const m = (id: number, text = `m${id}`) => ({ id, text });
+  assert.deepEqual(mergeMessages([m(1), m(3)], [m(2), m(4)]).map((x) => x.id), [1, 2, 3, 4]);
+  // A newer copy wins (a poll's tally, an edit).
+  assert.equal(mergeMessages([m(1, 'old')], [m(1, 'new')])[0].text, 'new');
+  assert.deepEqual(mergeMessages([m(1), m(2), m(3)], [m(4)], 2).map((x) => x.id), [3, 4]);
+});
+
+test('a chat bubble shows a decision without its @name and cuts long text', () => {
+  assert.equal(bubbleText({ text: '@david Ship v0.3 build 52?', decision: { id: 'dc_1' } as never }), 'Ship v0.3 build 52?');
+  assert.equal(bubbleText({ text: '@grok have a look', decision: null }), '@grok have a look');
+  assert.equal(bubbleText({ text: 'x'.repeat(10), decision: null }, 4), 'xxxx…');
+  assert.equal(bubbleText({ text: '😀😀😀', decision: null }, 2), '😀😀…');
+  assert.equal(bubbleText({ text: '', decision: null }), '');
+});
+
+test('a linked message is shown, elsewhere (older or another room), or still loading', () => {
+  const list = [{ id: 40 }, { id: 41 }];
+  assert.equal(focusIn(list, null, true), 'none');
+  assert.equal(focusIn(list, 41, true), 'shown');
+  assert.equal(focusIn(list, 3, true), 'elsewhere');
+  assert.equal(focusIn([], 3, false), 'loading');
+});
+
 test('history: a screen pushes a marked entry; screen to screen keeps the mark; only a marked entry closes by going back', () => {
   const search = { kind: 'search' } as const;
   const decision = { kind: 'decision', id: 'dc_1x2' } as const;
@@ -143,4 +167,35 @@ test('history: a screen pushes a marked entry; screen to screen keeps the mark; 
   assert.equal(closeStep(null), 'replace');
   assert.equal(closeStep({ other: true }), 'replace');
   assert.equal(closeStep(historyStep(decision, search, null).state), 'replace');
+});
+
+test('at the chat\'s limit the count stays put but the newest id moves: the scroll follows the id', () => {
+  const full = Array.from({ length: CHAT_KEEP }, (_, i) => ({ id: i + 1 }));
+  const next = mergeMessages(full, [{ id: CHAT_KEEP + 1 }]);
+  assert.equal(next.length, full.length);
+  assert.notEqual(next[next.length - 1].id, full[full.length - 1].id);
+});
+
+test('an image the hub won\'t take is named before it is uploaded; a refused upload says which one', () => {
+  assert.equal(imageProblem({ name: 'a.png', type: 'image/png' }), null);
+  assert.equal(imageProblem({ name: 'b.webp', type: 'image/webp' }), null);
+  assert.equal(imageProblem({ name: 'unknown', type: '' }), null);
+  assert.match(imageProblem({ name: 'IMG_1.HEIC', type: 'image/heic' }) ?? '', /«IMG_1\.HEIC» can't be sent: only PNG, JPEG and WebP/);
+  assert.match(imageProblem({ name: '', type: 'application/pdf' }) ?? '', /^«This file»/);
+  assert.equal(uploadFailed('big.jpg', 'The image has more than 40 million pixels.'), '«big.jpg» wasn\'t sent: The image has more than 40 million pixels.');
+  assert.equal(uploadFailed('', 'x'), '«The image» wasn\'t sent: x');
+});
+
+test('a long bubble is cut with «More», and opened in full; a short one is never cut', () => {
+  const long = { text: 'word '.repeat(200).trim(), decision: null };
+  assert.equal(bubbleIsCut(long), true);
+  assert.equal([...bubbleText(long)].length, 601);
+  assert.equal(bubbleText(long, undefined, true), long.text);
+  const short = { text: 'Ship it?', decision: null };
+  assert.equal(bubbleIsCut(short), false);
+  assert.equal(bubbleText(short, undefined, true), 'Ship it?');
+  // Counted in characters, not code units, and after the «@name » of a decision is gone.
+  assert.equal(bubbleIsCut({ text: '😀😀😀', decision: null }, 3), false);
+  assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: { id: 'dc_1' } as never }, 3), false);
+  assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: null }, 3), true);
 });

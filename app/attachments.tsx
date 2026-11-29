@@ -315,7 +315,7 @@ export function Lightbox({
 }
 
 /** The images of one message: thumbnails, and the full-size view of the one that was clicked. */
-function viewedAttachment(a: Attachment, url: string): Viewed {
+export function viewedAttachment(a: Attachment, url: string): Viewed {
   return { url, size: a, bytes: a.bytes, saveAs: `${a.id}.${EXTENSION[a.content_type] ?? 'img'}` };
 }
 
