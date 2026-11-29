@@ -142,7 +142,9 @@ export interface SendAlertInput {
   bundleId: string;
   alert: string;
   /** 'time-sensitive' for a wait on a human (it comes through Focus), else the normal 'active'. */
-  interruptionLevel?: 'active' | 'time-sensitive';
+  interruptionLevel?: 'active' | 'time-sensitive' | 'passive';
+  /** The chime: a sound file in the app («alarm.caf»), 'default', or null for none (a quiet fyi). */
+  sound?: string | null;
   payload?: Record<string, unknown>;
 }
 
@@ -162,7 +164,7 @@ export async function sendApnsAlert(input: SendAlertInput, env: Env = process.en
   if (!config) return { ok: false, skipped: 'not configured' };
   const host = APNS_HOST[input.env];
   const body = JSON.stringify({
-    aps: { alert: input.alert, sound: 'default', ...(input.interruptionLevel ? { 'interruption-level': input.interruptionLevel } : {}) },
+    aps: { alert: input.alert, ...(input.sound === null ? {} : { sound: input.sound ?? 'default' }), ...(input.interruptionLevel ? { 'interruption-level': input.interruptionLevel } : {}) },
     ...input.payload,
   });
   let res: ApnsResponse;
