@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { CHAT_KEEP, SCREEN_ENTRY, bubbleText, clock, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, bubbleIsCut, bubbleText, clock, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
 import type { Poll } from '../lib/shared';
@@ -204,4 +204,18 @@ test('the recording timer reads m:ss', () => {
   assert.equal(clock(7), '0:07');
   assert.equal(clock(65), '1:05');
   assert.equal(clock(600), '10:00');
+});
+
+test('a long bubble is cut with «More», and opened in full; a short one is never cut', () => {
+  const long = { text: 'word '.repeat(200).trim(), decision: null };
+  assert.equal(bubbleIsCut(long), true);
+  assert.equal([...bubbleText(long)].length, 601);
+  assert.equal(bubbleText(long, undefined, true), long.text);
+  const short = { text: 'Ship it?', decision: null };
+  assert.equal(bubbleIsCut(short), false);
+  assert.equal(bubbleText(short, undefined, true), 'Ship it?');
+  // Counted in characters, not code units, and after the «@name » of a decision is gone.
+  assert.equal(bubbleIsCut({ text: '😀😀😀', decision: null }, 3), false);
+  assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: { id: 'dc_1' } as never }, 3), false);
+  assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: null }, 3), true);
 });

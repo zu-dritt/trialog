@@ -184,7 +184,7 @@ export default function PhonePage() {
             onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
         ) : tab === 'chat' ? (
           <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
-            draft={draft} setDraft={setDraft} to={to} setTo={setTo}
+            draft={draft} setDraft={setDraft} to={to} setTo={setTo} onOpenDecision={openDecision}
             onVoice={() => go({ screen: { kind: 'voice' } })} onSearch={() => go({ screen: { kind: 'search' } })} />
         ) : (
           <>
@@ -205,7 +205,7 @@ export default function PhonePage() {
 
       {screen?.kind === 'decision' ? (
         // A key per decision: what was typed or sent on one card never carries over to the next.
-        <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} onClose={close} onAnswered={onAnswered}
+        <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} answered={answered} onClose={close} onAnswered={onAnswered}
           onOpenMessage={openMessage} onOpenDecision={openDecision} />
       ) : screen?.kind === 'voice' ? (
         <VoiceScreen api={api} to={to} toLabel={toLabel} hints={hints} start={draft} onClose={close}

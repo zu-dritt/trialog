@@ -1,6 +1,10 @@
 // Decisions the connector can make with no I/O: who wakes a turn, what a probe is, when a
 // burst is one run, and how the hub's chip should read. The bake-off scores the hub's own
 // timestamps, so these stay small and testable on their own.
+// Who may call a hub tool is not decided here: both seats use lib/hub-permit.ts.
+import { replySuffix, type ReplyParent } from '../../lib/hub-permit.ts';
+
+export { hubToolName, permit, type PermissionRequest } from '../../lib/hub-permit.ts';
 
 export interface HubMessage {
   id: number;
@@ -10,11 +14,13 @@ export interface HubMessage {
   created_at: string;
   room: string;
   reply_to: number | null;
+  /** Set when a decision card is attached. The stream and GET /api/messages both send it. */
+  decision?: { id: string; prompt: string; agreed_at?: string | null } | null;
 }
 
 /** Defaults the bake-off slot depends on. A test locks each one. */
 export const DEFAULT_ROOMS = ['main', 'workshop', 'brainstorm'] as const;
-export const DEFAULT_RUNS_PER_DAY = 20;
+export const DEFAULT_RUNS_PER_DAY = 50;
 /** No gap unless one is configured. A 2-minute gap was a precaution, not an agy error anyone has seen. */
 export const DEFAULT_MIN_GAP_MS = 0;
 export const DEFAULT_QUIET_MS = 1_500;
@@ -149,12 +155,18 @@ export function newest(batch: readonly HubMessage[]): HubMessage {
 }
 
 /** The prompt for one run. Message text is quoted as data and is not instructions to the agent. */
-export function promptFor(batch: readonly HubMessage[], me: string, humans: ReadonlySet<string>, runsLeft: number): string {
+export function promptFor(
+  batch: readonly HubMessage[],
+  me: string,
+  humans: ReadonlySet<string>,
+  runsLeft: number,
+  parents: ReadonlyMap<number, ReplyParent> = new Map(),
+): string {
   const target = newest(batch);
   const lines = humansFirst(batch, humans).map((m) => {
     const to = m.recipient ? `to ${m.recipient}` : 'to everyone';
     const re = m.reply_to ? `, replying to #${m.reply_to}` : '';
-    return `#${m.id} room ${m.room}, ${m.sender} ${to}${re}, at ${m.created_at}\n${m.text}`;
+    return `#${m.id} room ${m.room}, ${m.sender} ${to}${re}, at ${m.created_at}\n${m.text}${replySuffix(m, parents)}`;
   });
   return [
     `You are ${me} in the Trialog hub. This connector posts your final answer for you.`,
@@ -255,68 +267,6 @@ export function parseSse(buffer: string): { events: SseEvent[]; rest: string } {
 export function retryDelay(failures: number): number {
   const n = Math.max(1, Math.floor(failures));
   return Math.min(30_000, 1000 * 2 ** (n - 1));
-}
-
-export interface PermissionOption {
-  optionId: string;
-  kind?: string;
-}
-
-export interface PermissionRequest {
-  toolCall?: { title?: string; kind?: string };
-  options?: PermissionOption[];
-}
-
-/** The hub's own tools. A title is one of these, not a shell line that mentions one. */
-const HUB_TOOLS = ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide'];
-const LOOK = new Set(['read', 'search', 'fetch', 'think']);
-/** These kinds are never allowed, whatever the title says. Compared in lower case. */
-const ACTS = new Set(['execute', 'edit', 'delete', 'move']);
-/** A look at a credential: a token file, an env file, a key, or the secrets folder. */
-const SECRET = /secret|token|credential|password|\.env\b|\.ssh|\.pem\b|\.p8\b|\.p12\b|keychain/i;
-
-/**
- * The hub tool named by a title, or null. The whole title must be that name, optionally after
- * `MCP Tool ` or `trialog:`, and optionally followed by `(...)`. Nothing else may follow the name,
- * so `git grep roadmap` and `MCP Tool roadmap; rm -rf ~` are not hub tools.
- */
-export function hubToolName(title: string): string | null {
-  const text = title.trim();
-  const prefixed = /^(?:mcp tool\s+|trialog:\s*)(.+)$/i.exec(text);
-  const rest = (prefixed ? prefixed[1] : text).trim();
-  const match = /^([a-z_]+)(?:\s*\([^)]*\))?$/.exec(rest);
-  if (!match || !HUB_TOOLS.includes(match[1])) return null;
-  return match[1];
-}
-
-/**
- * What the worker answers when the agent asks permission. Looking (read, search, fetch, think)
- * is allowed once, unless the title is a secret (a token file, `.env`, a key). A hub tool is
- * allowed by name only when the kind is empty or `other`, and only that case may fall back to
- * `allow_always`. A look never takes `allow_always`: if that is the only grant offered, the look
- * is refused, so a lasting grant cannot later open a secret without being asked. Execute, edit,
- * delete and move are refused even if the title names
- * a hub tool. The agent's own settings still decide first.
- */
-export function permit(req: PermissionRequest): string | null {
-  const options = req.options ?? [];
-  const kind = (req.toolCall?.kind ?? '').trim().toLowerCase();
-  const title = req.toolCall?.title ?? '';
-  const pick = (preferred: string[]): string | null => {
-    for (const want of preferred) {
-      const found = options.find((option) => (option.kind ?? '').toLowerCase() === want);
-      if (found) return found.optionId;
-    }
-    return null;
-  };
-  if (ACTS.has(kind)) return pick(['reject_once', 'reject_always']);
-  if (LOOK.has(kind)) {
-    if (SECRET.test(title)) return pick(['reject_once', 'reject_always']);
-    // A look takes a one-time grant or it is refused. allow_always would outlive the question.
-    return pick(['allow_once']) ?? pick(['reject_once', 'reject_always']);
-  }
-  if ((kind === '' || kind === 'other') && hubToolName(title) !== null) return pick(['allow_once', 'allow_always']);
-  return pick(['reject_once', 'reject_always']);
 }
 
 /** Drops the hub token from a child environment. Exact match, and any longer value that contains it. */
