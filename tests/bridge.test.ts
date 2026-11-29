@@ -145,6 +145,7 @@ describe('ACP', () => {
     expect(defaultPolicy({ toolCall: { title: 'x', kind: 'read' }, options: [{ optionId: 'a', kind: 'allow_always' }, { optionId: 'o', kind: 'allow_once' }] })).toBe('o');
     expect(defaultPolicy({ toolCall: { title: 'x', kind: 'read' }, options: [{ optionId: 'a', kind: 'allow_always' }] })).toBeNull();
     expect(defaultPolicy({ toolCall: { title: 'MCP Tool roadmap' }, options: [{ optionId: 'a', kind: 'allow_always' }] })).toBe('a'); // that one tool only
+    expect(defaultPolicy({ toolCall: { title: 'x', kind: 'read' }, options: [{ optionId: 'A', kind: 'Allow_Once' }] })).toBe('A'); // option kinds in any case
     expect(defaultPolicy({ toolCall: { title: 'rm', kind: 'execute' }, options: [] })).toBeNull();
   });
 

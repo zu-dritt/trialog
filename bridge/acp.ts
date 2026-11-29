@@ -51,7 +51,7 @@ export function defaultPolicy(req: PermissionRequest): string | null {
   // In order of preference: the first kind listed that the agent offers.
   const pick = (kinds: string[]) => {
     for (const k of kinds) {
-      const o = options.find((x) => x.kind === k);
+      const o = options.find((x) => (x.kind ?? '').toLowerCase() === k);
       if (o) return o.optionId;
     }
     return null;
