@@ -45,7 +45,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'trialog: roadmap', status: 'in_progress' });
     update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', title: 'trialog: roadmap', status: 'completed' });
     const ids = [...text.matchAll(/^#(\d+) /gm)].map((x) => x[1]);
-    const reply = text.includes('SILENT') ? 'NO_REPLY' : `Got ${ids.length ? ids.map((i) => `#${i}`).join(', ') : 'your check-in'} (turn ${prompts}, permission ${outcome.outcome.optionId ?? outcome.outcome.outcome}).`;
+    const parent = text.match(/Replying to #(\d+)/);
+    const card = text.match(/Decision card (decision_[a-z0-9]+)/);
+    const heard = [parent ? `parent #${parent[1]}` : '', card ? `card ${card[1]}` : ''].filter(Boolean).join(' ');
+    const reply = text.includes('SILENT') ? 'NO_REPLY' : `Got ${ids.length ? ids.map((i) => `#${i}`).join(', ') : 'your check-in'} (turn ${prompts}, permission ${outcome.outcome.optionId ?? outcome.outcome.outcome})${heard ? ` ${heard}` : ''}.`;
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(0, 5) } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(5) } });
     return out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
