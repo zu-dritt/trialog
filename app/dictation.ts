@@ -31,6 +31,11 @@ export function withSpoken(before: string, spoken: string): string {
   return /\s$/.test(before) ? before + said : `${before} ${said}`;
 }
 
+/** Tells the app to stop listening (the mic must not stay on when the screen that asked is gone). */
+export function stopDictation(bridge: NativeBridge | null): void {
+  bridge?.postMessage({ type: 'dictate', action: 'stop' });
+}
+
 /**
  * `available` only inside the app. `toggle` starts or stops listening; while listening, every update
  * of the words calls `onText` with the whole draft (what was there + what was said so far).
@@ -40,6 +45,9 @@ export function useDictation(draft: string, onText: (draft: string) => void, hin
   const [listening, setListening] = useState(false);
   const [error, setError] = useState('');
   const before = useRef('');
+  // Read by the cleanup below, which outlives the render it was made in.
+  const listeningRef = useRef(false);
+  listeningRef.current = listening;
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const onTextRef = useRef(onText);
@@ -56,7 +64,11 @@ export function useDictation(draft: string, onText: (draft: string) => void, hin
       onTextRef.current(withSpoken(before.current, text));
       if (final) setListening(false);
     };
-    return () => { delete w.trialogDictation; };
+    return () => {
+      delete w.trialogDictation;
+      // Closing the screen while listening must switch the phone's mic off too.
+      if (listeningRef.current) stopDictation(nativeBridge());
+    };
   }, []);
 
   const toggle = useCallback(() => {
@@ -64,7 +76,7 @@ export function useDictation(draft: string, onText: (draft: string) => void, hin
     if (!bridge) return;
     setError('');
     if (listening) {
-      bridge.postMessage({ type: 'dictate', action: 'stop' });
+      stopDictation(bridge);
       setListening(false);
     } else {
       before.current = draftRef.current;

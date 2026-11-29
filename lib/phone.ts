@@ -190,3 +190,8 @@ export function tidyMarks(raw: string, tidied: string): { text: string; changed:
   }
   return runs;
 }
+
+/** Seconds as m:ss («0:07», «1:05»). */
+export function clock(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}

@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { CHAT_KEEP, SCREEN_ENTRY, bubbleText, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, bubbleText, clock, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
 import type { Poll } from '../lib/shared';
@@ -193,4 +193,11 @@ test('a spoken search loses its filler and finds the agent named', async () => {
   const names = [{ name: 'grok', label: 'Grok' }, { name: 'claude', label: 'Claude' }];
   assert.deepEqual(spokenQuery('What did Grok say about the probes?', names), { words: 'probes', from: 'grok' });
   assert.deepEqual(spokenQuery('migration snapshot', names), { words: 'migration snapshot', from: null });
+});
+
+test('the recording timer reads m:ss', () => {
+  assert.equal(clock(0), '0:00');
+  assert.equal(clock(7), '0:07');
+  assert.equal(clock(65), '1:05');
+  assert.equal(clock(600), '10:00');
 });
