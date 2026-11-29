@@ -187,3 +187,10 @@ test('tidying marks only the words it added or changed', () => {
   assert.deepEqual(runs.filter((r) => r.changed).map((r) => r.text.trim()), ['2', 'at 09:00.']);
   assert.equal(runs.map((r) => r.text).join(''), 'Grok, start round 2 tomorrow at 09:00.');
 });
+
+test('a spoken search loses its filler and finds the agent named', async () => {
+  const { spokenQuery } = await import('../app/m/search');
+  const names = [{ name: 'grok', label: 'Grok' }, { name: 'claude', label: 'Claude' }];
+  assert.deepEqual(spokenQuery('What did Grok say about the probes?', names), { words: 'probes', from: 'grok' });
+  assert.deepEqual(spokenQuery('migration snapshot', names), { words: 'migration snapshot', from: null });
+});

@@ -15,6 +15,7 @@ import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { closeStep, historyStep, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { Notice, Sheet, Title, makeApi } from './ui';
 import { VoiceScreen } from './voice';
+import { SearchScreen } from './search';
 import { NeedsMe } from './needs-me';
 import { DecisionScreen } from './decision';
 import { Chat } from './chat';
@@ -184,7 +185,7 @@ export default function PhonePage() {
         ) : tab === 'chat' ? (
           <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
             draft={draft} setDraft={setDraft} to={to} setTo={setTo}
-            onVoice={() => go({ screen: { kind: 'voice' } })} />
+            onVoice={() => go({ screen: { kind: 'voice' } })} onSearch={() => go({ screen: { kind: 'search' } })} />
         ) : (
           <>
             <Title>{current.label}</Title>
@@ -209,6 +210,8 @@ export default function PhonePage() {
       ) : screen?.kind === 'voice' ? (
         <VoiceScreen api={api} to={to} toLabel={toLabel} hints={hints} start={draft} onClose={close}
           onSent={(m: Message) => { setDraft(''); go({ tab: 'chat', screen: null, msg: m.id }); }} />
+      ) : screen?.kind === 'search' ? (
+        <SearchScreen api={api} participants={participants} onClose={close} onOpenMessage={openMessage} />
       ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
           <Coming what={SCREEN_TITLE[screen.kind]} hub="/" hubLabel="Open the full hub" />
