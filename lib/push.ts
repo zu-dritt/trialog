@@ -2,13 +2,14 @@
 // participant's registered devices. Hooks sit next to agent wake-ups. The topic
 // on each send is the bundle id stored on the device.
 
+import { apnsForLevel, levelFor, pageLevel, type PageLevel } from './paging';
 import { waitUntil } from '@vercel/functions';
 import type { Flight, Message, Participant, Sender } from './core';
 import { labelOf } from './shared';
 import { unquoted, type RoadmapItem } from './roadmap';
 import { loadRoster } from './participants';
 import { messagePreview } from './webhook';
-import { sendApnsAlert } from './apns';
+import { apnsConfig, sendApnsAlert } from './apns';
 import type { PushDevice, PushEnv, PushPlatform, Store } from './store';
 
 export const DEFAULT_BUNDLE_ID = 'dev.trialog.app';
@@ -148,21 +149,29 @@ export function schedulePush(job: Promise<unknown>): void {
   }));
 }
 
-async function deliverTo(store: Store, humans: readonly Sender[], alert: string, payload?: Record<string, unknown>, interruptionLevel: 'active' | 'time-sensitive' = 'active'): Promise<number> {
+/** Who caused a push and how loud it asks to be (lib/paging.ts); the hub may turn it down. */
+interface PageCause { level: PageLevel; agent: string }
+
+async function deliverTo(store: Store, humans: readonly Sender[], alert: string, payload: Record<string, unknown> | undefined, cause: PageCause): Promise<number> {
   let delivered = 0;
   if (!humans.length) return delivered;
   for (const name of humans) {
     const devices = await store.listPushDevices(name);
     // Why a push did or didn't go out, in the function log (playground #1147): never the device token, the key or the team id.
     if (!devices.length) console.warn(`[trialog] push: no device registered for ${name}`);
+    if (!devices.length) continue;
+    // Only a push that can go out spends a page of the agent's hourly budget.
+    const level = pageLevel({ asked: cause.level, agent: cause.agent, human: name, record: apnsConfig() !== null });
+    const { interruptionLevel, sound } = apnsForLevel(level);
     for (const device of devices) {
       const result = await sendApnsAlert({
         token: device.token,
         env: device.env,
         bundleId: device.bundle_id,
         alert,
-        payload,
+        payload: { ...payload, level },
         interruptionLevel,
+        sound,
       });
       if (result.ok) delivered += 1;
       if (!result.ok) console.warn(`[trialog] push to ${name} not delivered: ${pushOutcome(result)} (${device.env}, ${device.bundle_id})`);
@@ -181,7 +190,7 @@ export async function notifyPushForMessage(store: Store, message: Message): Prom
   await deliverTo(store, humans, pushAlertForMessage(message, roster), {
     message_id: message.id,
     room: message.room,
-  });
+  }, { level: levelFor({ kind: 'message', toHuman: !!message.recipient && humans.includes(message.recipient) }), agent: message.sender });
 }
 
 /** Only when the wait is new or the text changed (`since` moves). An identical PUT does not notify again. */
@@ -196,7 +205,7 @@ export async function notifyPushForFlight(store: Store, flight: Flight, before: 
   const targets = flight.since !== before?.since ? [...after] : added;
   if (!targets.length) return;
   // A wait on a human is a blocker: time-sensitive, so it comes through Focus (playground #1036).
-  await deliverTo(store, targets, pushAlertForFlight(flight, roster), undefined, 'time-sensitive');
+  await deliverTo(store, targets, pushAlertForFlight(flight, roster), undefined, { level: levelFor({ kind: 'flight', text: flight.text }), agent: flight.participant });
 }
 
 /** Only humans newly waiting on the card, so an unrelated edit does not notify again. */
@@ -206,12 +215,13 @@ export async function notifyPushForRoadmap(store: Store, item: RoadmapItem, befo
   const previous = new Set(before ? humansForCard(before, roster) : []);
   const added = [...after].filter((n) => !previous.has(n));
   if (!added.length) return;
-  await deliverTo(store, added, pushAlertForCard(item), { roadmap_item_id: item.id }, 'time-sensitive');
+  await deliverTo(store, added, pushAlertForCard(item), { roadmap_item_id: item.id }, { level: 'needs-you', agent: item.updated_by });
 }
 
 /** The morning list (POST /api/for-you/notify): one push to that human's devices. Returns how many took it. */
 export async function notifyForYou(store: Store, human: Sender, alert: string, count: number): Promise<number> {
-  return deliverTo(store, [human], alert, { for_you: count });
+  // The morning list keeps the ordinary push with the default chime it had before paging.
+  return deliverTo(store, [human], alert, { for_you: count }, { level: levelFor({ kind: 'for-you' }), agent: 'hub' });
 }
 
 /** A failed send, in a few words for the log: why it didn't go out. No token, key or team id in it. */

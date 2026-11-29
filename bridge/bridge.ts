@@ -2,6 +2,7 @@
 // set from what really happens. See bridge/README.md.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { loadReplyParents } from '../lib/hub-permit.ts';
 import { AcpAgent, agentEnv, type AgentEvent } from './acp.ts';
 import { ConsoleServer } from './console.ts';
 import { Batch, backoffMs, budgetFor, emptyRetryPrompt, flightText, safeTitle, silentNote, probeReply, promptFor, replyOf, statusLine, wakes, type HubMessage, type RunBudget } from './core.ts';
@@ -240,8 +241,9 @@ export class Bridge {
       this.budget.used += 1;
       this.save();
       const runsLeft = this.cfg.runsPerDay - this.budget.used;
+      const parents = batch ? await loadReplyParents(batch, (id, room) => this.hub.messageById(id, room)) : undefined;
       const prompt = batch
-        ? promptFor(batch, this.me, runsLeft)
+        ? promptFor(batch, this.me, runsLeft, parents)
         : `The orchestrator checks in with you directly from your console (not through the hub):\n\n${checkIns.join('\n\n')}\n\nAnswer here; this answer is not posted to the hub. Runs left today after this one: ${runsLeft}.`;
       this.doing = 'thinking';
       await this.hub.flight('working', batch ? flightText(batch) : 'answering a check-in from the console').catch(() => {});
