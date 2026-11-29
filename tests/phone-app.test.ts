@@ -102,6 +102,13 @@ test('an answer hides the decision and the wait its creator set with it, until t
   // A wait set long before the decision is about something else: it stays.
   const oldWait = item('flight', 'flight-google', '2026-11-29T09:00:00Z');
   assert.deepEqual(settledBy([decision, oldWait], decision, 'google').map((s) => s.key), ['decision-dc_8']);
+  // An old decision answered today: the agent's current wait, set hours later, is about something else.
+  const todaysWait = item('flight', 'flight-google', '2026-11-29T16:00:00Z');
+  assert.deepEqual(settledBy([decision, todaysWait], decision, 'google').map((s) => s.key), ['decision-dc_8']);
+  // Within ten minutes either side counts; just over does not.
+  assert.equal(settledBy([decision, item('flight', 'flight-google', '2026-11-29T09:50:00Z')], decision, 'google').length, 2);
+  assert.equal(settledBy([decision, item('flight', 'flight-google', '2026-11-29T10:10:00Z')], decision, 'google').length, 2);
+  assert.equal(settledBy([decision, item('flight', 'flight-google', '2026-11-29T10:10:01Z')], decision, 'google').length, 1);
   // Unknown creator: only the decision.
   assert.deepEqual(settledBy(items, decision, null).map((s) => s.key), ['decision-dc_8']);
 });

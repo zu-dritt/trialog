@@ -41,7 +41,9 @@ export function DecisionScreen({ api, me, participants, id, onClose, onAnswered,
       await castVote(api)(id, stance, stance === 'object' ? objectReason(reason) : null);
       haptic(stance === 'agree' ? 'success' : 'warning');
       setDone(stance);
-      const item = items.find((i) => i.decision?.id === id);
+      // Also before /api/for-you has answered: the decision's own item is known from the card.
+      const item = items.find((i) => i.decision?.id === id)
+        ?? (d ? { kind: 'decision' as const, key: `decision-${id}`, text: '', href: null, since: d.created_at, decision: { id } } : null);
       if (item) onAnswered(settledBy(items, item, d?.creator ?? null));
       list.reload();
     } catch (e) { setFailed(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
