@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { closeStep, historyStep, hubMessageHref, phoneHref, phoneRoute, type PhoneScreen, type PhoneTab } from '../../lib/phone';
+import { PagingScreen } from './paging';
 import { Notice, Sheet, Title, makeApi } from './ui';
 
 const TOKEN_KEY = 'collabHubToken';
@@ -180,7 +181,7 @@ export default function PhonePage() {
         ))}
       </nav>
 
-      {screen ? (
+      {screen?.kind === 'paging' ? <PagingScreen api={api} onClose={close} /> : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
           <Coming what={SCREEN_TITLE[screen.kind]} hub="/" hubLabel="Open the full hub" />
         </Sheet>
