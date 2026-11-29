@@ -2315,7 +2315,7 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       await ensure();
       // The newest rows first, so the cap cuts off the oldest; messages_created_at keeps it to the window.
       const rows = await db.query(
-        `SELECT id, sender, created_at, CASE WHEN sender = 'hub' THEN left(text, ${ACTIVITY_HEAD_CHARS}) END AS head
+        `SELECT id, sender, room, created_at, CASE WHEN sender = 'hub' THEN left(text, ${ACTIVITY_HEAD_CHARS}) END AS head
          FROM messages WHERE created_at >= $1::timestamptz
          ORDER BY id DESC LIMIT ${ACTIVITY_LIMIT}`,
         [new Date(since).toISOString()],
@@ -2323,6 +2323,7 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       return rows.reverse().map((r) => ({
         id: Number(r.id),
         sender: String(r.sender),
+        room: String(r.room),
         created_at: iso(r.created_at) as string,
         head: r.head == null ? null : String(r.head),
       }));
@@ -3114,7 +3115,7 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       return rows
         .filter((m) => Date.parse(m.created_at) >= since)
         .slice(-ACTIVITY_LIMIT)
-        .map((m) => ({ id: m.id, sender: m.sender, created_at: m.created_at, head: m.sender === 'hub' ? m.text.slice(0, ACTIVITY_HEAD_CHARS) : null }));
+        .map((m) => ({ id: m.id, sender: m.sender, room: m.room, created_at: m.created_at, head: m.sender === 'hub' ? m.text.slice(0, ACTIVITY_HEAD_CHARS) : null }));
     },
   };
 }

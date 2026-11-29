@@ -24,13 +24,14 @@ beforeAll(async () => {
   process.env.QUILL_TOKEN = TOKENS.quill;
   process.env.GUARD_IN_A_ROW = '3';
   process.env.GUARD_PER_HOUR = 'not a number';
+  process.env.GUARD_WORKSHOP_PER_HOUR = '4';
   (globalThis as { __collabHubStore?: unknown }).__collabHubStore = undefined;
   resetWakeupForTests();
   ({ POST: messagesPost, GET: messagesGet } = (await import('../app/api/messages/route')) as unknown as { POST: Handler; GET: Handler });
   ({ GET: guardGet } = (await import('../app/api/guard/route')) as unknown as { GET: Handler });
 });
 afterAll(() => {
-  for (const name of ['PARTICIPANTS', 'ANA_TOKEN', 'SCOUT_TOKEN', 'QUILL_TOKEN', 'GUARD_IN_A_ROW', 'GUARD_PER_HOUR']) delete process.env[name];
+  for (const name of ['PARTICIPANTS', 'ANA_TOKEN', 'SCOUT_TOKEN', 'QUILL_TOKEN', 'GUARD_IN_A_ROW', 'GUARD_PER_HOUR', 'GUARD_WORKSHOP_PER_HOUR']) delete process.env[name];
   resetWakeupForTests();
 });
 
@@ -50,6 +51,8 @@ test('three agent messages in a row trip the guard once; the hub says so to the 
   const start = await guard('ana');
   assert.deepEqual(start.limits, { perHour: 60, inARow: 3, perDay: 300 }, 'an unusable setting is the default');
   assert.equal(start.tripped, null);
+  assert.deepEqual(start.workshop?.limits, { perHour: 4, inARow: null, perDay: 1000 }, 'Workshop: its own settings, no in-a-row limit');
+  assert.equal(start.workshop?.room, 'workshop');
   assert.equal(start.hours.length, 24);
   assert.deepEqual(Object.keys(start.hours[23].bySender), ['scout', 'quill']);
 
