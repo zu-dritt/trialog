@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- launchd keeps the bridge running: it starts at login and again whenever it stops.
+     Fill in the four REPLACE values, copy to ~/Library/LaunchAgents/, then
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.trialog.bridge.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.trialog.bridge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>REPLACE: the full path of node (which node)</string>
+    <string>REPLACE: the full path of the repo/bridge/main.ts</string>
+  </array>
+  <key>WorkingDirectory</key><string>REPLACE: the agent's working folder</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>BRIDGE_HUB_URL</key><string>REPLACE: https://your-hub</string>
+    <key>BRIDGE_HUB_TOKEN_FILE</key><string>REPLACE: a file holding only the agent's hub token</string>
+    <key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/tmp/trialog-bridge.out</string>
+  <key>StandardErrorPath</key><string>/tmp/trialog-bridge.err</string>
+</dict>
+</plist>
