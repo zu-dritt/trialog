@@ -110,8 +110,15 @@ test('the roadmap on a phone: Now and Next in board order, Done newest first', (
 
 test('the PRs-today line', () => {
   const start = Date.parse('2026-11-29T00:00:00Z');
-  assert.equal(sparkPoints([], start, start + 1000, 4), '0,32.0');
-  assert.equal(sparkPoints(['2026-11-29T12:00:00Z'], start, start + 86_400_000, 2).split(' ').length, 2);
+  // No merges: a flat baseline across the whole width.
+  assert.equal(sparkPoints([], start, start + 1000, 4), '0,32.0 200,32.0');
+  // One merge at noon of a full day: up a step at the middle, then flat to now.
+  assert.equal(sparkPoints(['2026-11-29T12:00:00Z'], start, start + 86_400_000, 2), '0,32.0 100.0,17.0 200,17.0');
+  // Yesterday's merge is left out; the line still reaches the right edge.
+  assert.equal(sparkPoints(['2026-11-28T23:00:00Z'], start, start + 1000, 2), '0,32.0 200,32.0');
+  // A merge a little after `now` (the hub's clock ahead): kept, and it sets the right edge.
+  const now = start + 3_600_000;
+  assert.equal(sparkPoints([new Date(now + 60_000).toISOString()], start, now, 1), '0,32.0 200.0,2.0 200,2.0');
   assert.deepEqual(mergeTimesOnDay([{ number: 1, title: '', merged_at: '2026-11-29T09:00:00Z' }, { number: 2, title: '', merged_at: '2026-11-28T09:00:00Z' }], Date.parse('2026-11-29T12:00:00Z')), ['2026-11-29T09:00:00Z']);
 });
 

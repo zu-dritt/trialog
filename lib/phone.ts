@@ -113,14 +113,21 @@ export function phoneColumns(items: readonly RoadmapItem[]): Record<'now' | 'nex
   return { now: by('now'), next: by('next'), done, later: by('later') };
 }
 
-/** Points for a small «PRs today» line: one per merge, from midnight to now, rising to the goal line. */
+/**
+ * Points for a small «PRs today» line: one step up per merge, from midnight on, carried on flat to
+ * the right edge (now), so a day without merges still shows its baseline. The right edge is now, or
+ * the latest merge if the hub's clock is a little ahead of the one `now` came from.
+ */
 export function sparkPoints(mergedAt: readonly string[], dayStart: number, now: number, goal: number, width = 200, height = 34): string {
-  const span = Math.max(1, now - dayStart);
-  const top = Math.max(goal, mergedAt.length, 1);
+  const times = mergedAt.map((t) => Date.parse(t)).filter((t) => Number.isFinite(t) && t >= dayStart).sort((p, q) => p - q);
+  const end = Math.max(now, times.at(-1) ?? now);
+  const span = Math.max(1, end - dayStart);
+  const top = Math.max(goal, times.length, 1);
+  const x = (t: number) => (((t - dayStart) / span) * width).toFixed(1);
   const y = (n: number) => (height - 2 - (n / top) * (height - 4)).toFixed(1);
   const pts = [`0,${y(0)}`];
-  [...mergedAt].map((t) => Date.parse(t)).filter((t) => t >= dayStart && t <= now).sort((a, b) => a - b)
-    .forEach((t, i) => pts.push(`${(((t - dayStart) / span) * width).toFixed(1)},${y(i + 1)}`));
+  times.forEach((t, i) => pts.push(`${x(t)},${y(i + 1)}`));
+  pts.push(`${width},${y(times.length)}`);
   return pts.join(' ');
 }
 
