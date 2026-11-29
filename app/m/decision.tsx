@@ -36,7 +36,9 @@ export function DecisionScreen({ api, me, participants, id, onClose, onAnswered,
   const name = (participant: string) => (participant === me ? 'you' : labelOf(participant, participants));
 
   const send = async (stance: 'agree' | 'object') => {
-    setBusy(true); setFailed('');
+    // A spoken reason ends with the tap; what was said so far is in the field.
+    if (speech.listening) speech.toggle();
+    setBusy(true); setFailed(''); setDone(null);
     try {
       await castVote(api)(id, stance, stance === 'object' ? objectReason(reason) : null);
       haptic(stance === 'agree' ? 'success' : 'warning');
