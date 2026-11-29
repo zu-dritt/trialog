@@ -54,6 +54,36 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       return;
     }
     if (text.includes('SLOW')) await new Promise((resolve) => setTimeout(resolve, 400));
+    if (text.includes('TOOLGREP')) {
+      const askId = nextId++;
+      const answer = new Promise((resolve) => waiting.set(askId, resolve));
+      out({
+        jsonrpc: '2.0',
+        id: askId,
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'grok-standin',
+          toolCall: { toolCallId: 'g1', title: 'git grep roadmap', kind: 'execute' },
+          options: [
+            { optionId: 'always', kind: 'allow_always' },
+            { optionId: 'once', kind: 'allow_once' },
+            { optionId: 'no', kind: 'reject_once' },
+          ],
+        },
+      });
+      await answer;
+      if (inflight === null) return;
+      const id = inflight;
+      inflight = null;
+      out({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+    if (process.env.GROK_STANDIN_KEEP_QUIET === '1') {
+      const id = inflight;
+      inflight = null;
+      out({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      return;
+    }
     const update = (sessionUpdate) => out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'grok-standin', update: sessionUpdate } });
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Reading.' } });
     const askId = nextId++;

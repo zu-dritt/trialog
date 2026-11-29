@@ -10,6 +10,8 @@ import {
   FLIGHT_BUILDING,
   STATUS_RESTING,
   agentEnvironment,
+  followUpPrompt,
+  hubToolName,
   ledgerToday,
   newest,
   pongFor,
@@ -18,6 +20,7 @@ import {
   replyOf,
   retryDelay,
   shouldWake,
+  silenceNote,
   statusForTurn,
   waitForGap,
   type HubMessage,
@@ -86,6 +89,10 @@ export class GrokConnector {
   private stopped = false;
   private dropInflight = false;
   private sawOutput = false;
+  /** The first tool this turn refused, so a silence note can name it. */
+  private refusedTitle = '';
+  /** The agent already posted with the hub's send_message tool. */
+  private sentMessage = false;
   private gapLoggedFor = 0;
   private abort = new AbortController();
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -306,6 +313,8 @@ export class GrokConnector {
     this.busy = true;
     this.dropInflight = false;
     this.sawOutput = false;
+    this.refusedTitle = '';
+    this.sentMessage = false;
     try {
       this.ledger = ledgerToday(this.ledger, new Date());
       if (this.ledger.used >= this.cfg.runsPerDay) {
@@ -326,29 +335,21 @@ export class GrokConnector {
             '',
             checkIns.join('\n\n'),
             '',
+            'Shell and execute commands are refused here. Use read and search tools.',
             `Runs left today after this one: ${runsLeft}.`,
           ].join('\n');
       this.journal.write({ kind: 'turn', ids: batch?.map((m) => m.id) ?? [], run: this.ledger.used, checkIn: !batch });
       await this.publish();
       this.console.pushState();
-      const timer = setTimeout(() => {
-        this.dropInflight = true;
-        this.note('error', 'turn timed out');
-        this.worker?.stop();
-      }, this.cfg.turnTimeoutMs);
-      let result: { stopReason: string; text: string };
-      try {
-        result = await this.worker!.prompt(prompt);
-      } finally {
-        clearTimeout(timer);
-      }
+      const result = await this.promptOnce(prompt);
       this.journal.write({ kind: 'done', stop: result.stopReason, ids: batch?.map((m) => m.id) ?? [] });
-      const reply = replyOf(result.text);
+      const reply = batch ? replyOf(result.text) : null;
+      const cancelled = this.dropInflight || /cancel/i.test(result.stopReason);
       if (batch && reply) {
-        const target = newest(batch);
-        const res = await this.hub.postMessage(reply, { to: target.sender, replyTo: target.id, room: target.room });
-        if (res.status >= 400) this.note('error', `reply refused (${res.status})`);
-        else this.note('reply', `↳ #${target.id}: ${reply}`);
+        await this.postReply(batch, reply);
+      } else if (batch && !result.text.trim() && !cancelled && !this.sentMessage) {
+        // Stay on building through the follow-up and any note. finally sets resting only after.
+        await this.recoverSilence(batch);
       } else if (batch && !result.text.trim()) {
         this.note('error', `turn ended (${result.stopReason}) with no text, so nothing was posted`);
       } else if (batch) {
@@ -378,6 +379,59 @@ export class GrokConnector {
       this.busy = false;
       this.console.pushState();
     }
+  }
+
+  private async promptOnce(text: string): Promise<{ stopReason: string; text: string }> {
+    const timer = setTimeout(() => {
+      this.dropInflight = true;
+      this.note('error', 'turn timed out');
+      this.worker?.stop();
+    }, this.cfg.turnTimeoutMs);
+    try {
+      return await this.worker!.prompt(text);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** One more run in the same session when a turn posted no text. Then a short note if that is silent too. */
+  private async recoverSilence(batch: HubMessage[]): Promise<void> {
+    this.mode = 'building';
+    this.activity = 'writing';
+    const secrets = [this.cfg.hubToken];
+    this.ledger = ledgerToday(this.ledger, new Date());
+    let secondText = '';
+    let secondStop = '';
+    if (this.ledger.used < this.cfg.runsPerDay && this.agentUp && !this.dropInflight) {
+      this.ledger.used += 1;
+      this.ledger.lastRunAt = Date.now();
+      this.save(batch);
+      await this.publish();
+      this.journal.write({ kind: 'turn', ids: batch.map((m) => m.id), run: this.ledger.used, followUp: true });
+      try {
+        const second = await this.promptOnce(followUpPrompt(this.refusedTitle, secrets));
+        secondText = second.text;
+        secondStop = second.stopReason;
+      } catch (e) {
+        this.note('error', `follow-up failed: ${(e as Error).message}`);
+      }
+    }
+    const reply = replyOf(secondText);
+    const cancelled = this.dropInflight || /cancel/i.test(secondStop);
+    if (reply) {
+      await this.postReply(batch, reply);
+      return;
+    }
+    if (cancelled || this.sentMessage) return;
+    await this.publish();
+    await this.postReply(batch, silenceNote(this.refusedTitle, secrets));
+  }
+
+  private async postReply(batch: HubMessage[], text: string): Promise<void> {
+    const target = newest(batch);
+    const res = await this.hub.postMessage(text, { to: target.sender, replyTo: target.id, room: target.room });
+    if (res.status >= 400) this.note('error', `reply refused (${res.status})`);
+    else this.note('reply', `↳ #${target.id}: ${text}`);
   }
 
   /** Flight `working` / building while a wake is waiting. `waiting` would make the hub's chip say waiting, which the referee does not count as busy. */
@@ -449,6 +503,11 @@ export class GrokConnector {
       this.note('plan', event.text);
     } else if (event.kind === 'permission') {
       this.note('tool', `permission for «${event.title}»: ${event.outcome}`);
+      if (!event.allowed && event.title && !this.refusedTitle) this.refusedTitle = event.title;
+      if (event.allowed && hubToolName(event.title) === 'send_message') this.sentMessage = true;
+    }
+    if (event.kind === 'tool' && hubToolName(event.title) === 'send_message' && event.status !== 'failed' && event.status !== 'cancelled') {
+      this.sentMessage = true;
     }
     if (this.mode === 'building' && Date.now() - this.lastStatusAt > 3000) {
       this.lastStatusAt = Date.now();

@@ -164,8 +164,31 @@ export function promptFor(batch: readonly HubMessage[], me: string, humans: Read
     '',
     `Your final answer is posted as your reply to #${target.id} in ${target.room}. Keep it short.`,
     `If nothing should be posted, the last line of your answer must be exactly ${NO_REPLY}.`,
+    'Shell and execute commands are refused here. Use read and search tools.',
     `Runs left today after this one: ${runsLeft}.`,
   ].join('\n');
+}
+
+/** One follow-up when a turn posted nothing. It is a new run in the same session. */
+export function followUpPrompt(refusedTitle: string, secrets: readonly string[]): string {
+  const shown = publicToolTitle(refusedTitle, secrets);
+  const named = shown ? ` The tool «${shown}» was refused.` : '';
+  return `Your previous turn posted nothing. Reply in text. Use read and search tools, not the shell.${named} Shell and execute commands are refused here.`;
+}
+
+/** Posted to the asker when the follow-up is silent too. The tool title is shortened and has no secrets. */
+export function silenceNote(refusedTitle: string, secrets: readonly string[]): string {
+  const shown = publicToolTitle(refusedTitle, secrets);
+  const named = shown ? `«${shown}»` : 'a tool';
+  return `I could not answer: ${named} was refused. Shell and execute commands are not run from here.`;
+}
+
+/** A tool title safe to put on the hub: one line, secrets removed, at most 80 characters. */
+export function publicToolTitle(title: string, secrets: readonly string[]): string {
+  const clean = redact(title, secrets).replace(/[\r\n\t]+/g, ' ').replace(/ +/g, ' ').trim();
+  const chars = [...clean];
+  if (chars.length <= 80) return clean;
+  return `${chars.slice(0, 79).join('')}…`;
 }
 
 /** What to post after a run, or null to post nothing. A last line of NO_REPLY posts nothing. */
@@ -238,21 +261,46 @@ export interface PermissionRequest {
   options?: PermissionOption[];
 }
 
-/** The hub's own tools, as the agent titles them (plain or «MCP Tool …»). */
-const HUB_TOOL = /\b(read_messages|send_message|wait_for_messages|what_waits_on_me|roadmap|set_flight|propose_decision|decide)\b/;
+/** The hub's own tools. A title is one of these, not a shell line that mentions one. */
+const HUB_TOOLS = ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide'];
+const LOOK = new Set(['read', 'search', 'fetch', 'think']);
+/** These kinds are never allowed, whatever the title says. Compared in lower case. */
+const ACTS = new Set(['execute', 'edit', 'delete', 'move']);
+
+/**
+ * The hub tool named by a title, or null. The whole title must be that name, optionally after
+ * `MCP Tool ` or `trialog:`, and optionally followed by `(...)`. Nothing else may follow the name,
+ * so `git grep roadmap` and `MCP Tool roadmap; rm -rf ~` are not hub tools.
+ */
+export function hubToolName(title: string): string | null {
+  const text = title.trim();
+  const prefixed = /^(?:mcp tool\s+|trialog:\s*)(.+)$/i.exec(text);
+  const rest = (prefixed ? prefixed[1] : text).trim();
+  const match = /^([a-z_]+)(?:\s*\([^)]*\))?$/.exec(rest);
+  if (!match || !HUB_TOOLS.includes(match[1])) return null;
+  return match[1];
+}
 
 /**
  * What the worker answers when the agent asks permission. Looking (read, search, fetch, think)
- * and the hub's own tools are allowed once. Everything else is refused once. The agent's own
- * settings still decide first; this only answers the questions it asks us.
+ * is allowed. A hub tool is allowed by name only when the kind is empty or `other`. Execute,
+ * edit, delete and move are refused even if the title names a hub tool. `allow_once` is chosen
+ * ahead of `allow_always` when both are offered. The agent's own settings still decide first.
  */
 export function permit(req: PermissionRequest): string | null {
   const options = req.options ?? [];
-  const kind = (req.toolCall?.kind ?? '').toLowerCase();
-  const title = req.toolCall?.title ?? '';
-  const allow = ['read', 'search', 'fetch', 'think'].includes(kind) || /trialog/i.test(title) || HUB_TOOL.test(title);
-  const kinds = allow ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always'];
-  return options.find((o) => o.kind && kinds.includes(o.kind))?.optionId ?? null;
+  const kind = (req.toolCall?.kind ?? '').trim().toLowerCase();
+  const pick = (preferred: string[]): string | null => {
+    for (const want of preferred) {
+      const found = options.find((option) => (option.kind ?? '').toLowerCase() === want);
+      if (found) return found.optionId;
+    }
+    return null;
+  };
+  if (ACTS.has(kind)) return pick(['reject_once', 'reject_always']);
+  const named = (kind === '' || kind === 'other') && hubToolName(req.toolCall?.title ?? '') !== null;
+  if (LOOK.has(kind) || named) return pick(['allow_once', 'allow_always']);
+  return pick(['reject_once', 'reject_always']);
 }
 
 /** Drops the hub token from a child environment. Exact match, and any longer value that contains it. */

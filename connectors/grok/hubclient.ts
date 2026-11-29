@@ -107,8 +107,16 @@ export class HubClient {
         const { events, rest } = parseSse(buffer);
         buffer = rest;
         for (const e of events) {
-          if (e.event === 'messages') await onMessages(JSON.parse(e.data) as HubMessage[]);
-          else if (e.event === 'error') throw new Error(`stream ${room} sent an error`);
+          if (e.event === 'messages') {
+            // Handling can take longer than the idle limit. Pause the clock until it returns,
+            // then start it again from the next byte we are waiting for.
+            clearTimeout(timer);
+            try {
+              await onMessages(JSON.parse(e.data) as HubMessage[]);
+            } finally {
+              if (!signal.aborted && !idle) bump();
+            }
+          } else if (e.event === 'error') throw new Error(`stream ${room} sent an error`);
           else if (e.event === 'bye') return;
         }
       }

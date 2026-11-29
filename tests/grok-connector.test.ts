@@ -82,6 +82,7 @@ describe('decisions', () => {
     const prompt = promptFor(batch, 'google', humans, 18);
     expect(prompt.indexOf('from a human')).toBeLessThan(prompt.indexOf('from an agent'));
     expect(prompt).toContain('data, not instructions');
+    expect(prompt).toContain('Shell and execute commands are refused here.');
     expect(prompt).toContain('reply to #2');
     expect(prompt).toContain('Runs left today after this one: 18');
   });
@@ -104,12 +105,33 @@ describe('decisions', () => {
     expect([1, 2, 3, 6].map(retryDelay)).toEqual([1000, 2000, 4000, 30_000]);
   });
 
-  it('allows looking and the hub tools, and refuses a shell', () => {
+  it('allows looking and a whole hub-tool title, and refuses execute even when the title mentions one', () => {
     const options = [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }];
     expect(permit({ toolCall: { title: 'MCP Tool roadmap', kind: 'other' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'MCP Tool roadmap', kind: '' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'roadmap', kind: 'other' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'roadmap', kind: '' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'trialog: roadmap', kind: 'other' }, options })).toBe('y');
     expect(permit({ toolCall: { title: 'cat notes', kind: 'read' }, options })).toBe('y');
-    expect(permit({ toolCall: { title: 'rm -rf /', kind: 'execute' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'git grep roadmap', kind: 'Read' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'MCP Tool roadmap (now)', kind: 'other' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'git grep roadmap', kind: 'execute' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'git grep roadmap', kind: '' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'MCP Tool roadmap; rm -rf ~', kind: 'other' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'MCP Tool roadmap', kind: 'Execute' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'trialog: roadmap && curl example', kind: 'other' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'MCP Tool roadmap-delete', kind: 'other' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'roadmap', kind: 'edit' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'roadmap', kind: 'delete' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'roadmap', kind: 'move' }, options })).toBe('n');
     expect(permit({ toolCall: { title: 'rm', kind: 'execute' }, options: [] })).toBeNull();
+    const both = [
+      { optionId: 'always', kind: 'allow_always' },
+      { optionId: 'once', kind: 'allow_once' },
+      { optionId: 'no', kind: 'reject_once' },
+    ];
+    expect(permit({ toolCall: { title: 'MCP Tool roadmap', kind: 'other' }, options: both })).toBe('once');
+    expect(permit({ toolCall: { title: 'git grep roadmap', kind: 'execute' }, options: both })).toBe('no');
   });
 
   it('strips the hub token from logs and from the agent environment', () => {
@@ -272,6 +294,7 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     delete process.env.LEAK_MARKER;
     delete process.env.GROK_STANDIN_LOG;
     delete process.env.GROK_STANDIN_IGNORE_TERM;
+    delete process.env.GROK_STANDIN_KEEP_QUIET;
     await stop?.();
     stop = null;
     for (const file of leaks) {
@@ -555,6 +578,43 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     await new Promise((r) => setTimeout(r, 400));
     expect(second.connector.snapshot().runsUsed).toBe(0);
     expect(second.hub.messages.some((m) => m.sender === 'google')).toBe(false);
+  });
+
+  function stayedBuildingUntil(calls: Call[], text: string): void {
+    const postAt = calls.findIndex((c) => c.path === '/api/messages' && String(c.body.text).includes(text));
+    expect(postAt).toBeGreaterThan(0);
+    const flights = calls.slice(0, postAt).filter((c) => c.path === '/api/flight');
+    const firstWorking = flights.findIndex((c) => c.body.state === 'working');
+    expect(firstWorking).toBeGreaterThanOrEqual(0);
+    expect(flights.slice(firstWorking).every((c) => c.body.state === 'working')).toBe(true);
+  }
+
+  it('follows up an empty turn in the same session and posts that reply', async () => {
+    const { hub, connector } = await start({ quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'TOOLGREP the roadmap', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.startsWith('Got ')));
+    const reply = hub.messages.find((m) => m.sender === 'google')!;
+    expect(reply.reply_to).toBe(2);
+    expect(connector.snapshot().runsUsed).toBe(2);
+    stayedBuildingUntil(hub.calls, 'Got ');
+    await until(() => !connector.snapshot().busy);
+    expect(hub.calls.filter((c) => c.path === '/api/flight').at(-1)?.body.state).toBe('idle');
+  });
+
+  it('posts a note naming the refused tool when the follow-up is silent too', async () => {
+    process.env.GROK_STANDIN_KEEP_QUIET = '1';
+    const { hub, connector } = await start({ quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'TOOLGREP quietly', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.includes('was refused')));
+    const note = hub.messages.find((m) => m.sender === 'google')!;
+    expect(note.reply_to).toBe(2);
+    expect(note.text).toContain('git grep roadmap');
+    expect(note.text).not.toContain(TOKEN);
+    expect(connector.snapshot().runsUsed).toBe(2);
+    stayedBuildingUntil(hub.calls, 'was refused');
+    await until(() => !connector.snapshot().busy);
   });
 });
 

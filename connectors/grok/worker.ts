@@ -11,7 +11,7 @@ export type WorkerEvent =
   | { kind: 'thought'; text: string }
   | { kind: 'tool'; title: string; status: string }
   | { kind: 'plan'; text: string }
-  | { kind: 'permission'; title: string; outcome: string };
+  | { kind: 'permission'; title: string; outcome: string; allowed: boolean };
 
 export interface WorkerOptions {
   command: string;
@@ -210,7 +210,9 @@ export class AcpWorker {
     if (method === 'session/request_permission') {
       const req = params as PermissionRequest;
       const optionId = permit(req);
-      this.opts.onEvent?.({ kind: 'permission', title: req.toolCall?.title ?? '', outcome: optionId ?? 'cancelled' });
+      const chosen = req.options?.find((option) => option.optionId === optionId);
+      const allowed = (chosen?.kind ?? '').toLowerCase().startsWith('allow');
+      this.opts.onEvent?.({ kind: 'permission', title: req.toolCall?.title ?? '', outcome: optionId ?? 'cancelled', allowed });
       const outcome = optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
       this.write({ jsonrpc: '2.0', id, result: { outcome } });
       return;
