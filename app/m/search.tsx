@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import type { Message } from '../../lib/core';
 import type { Participant } from '../../lib/shared';
 import { labelOf } from '../../lib/shared';
+import { SEARCH_LIMIT } from '../../lib/search';
 import { useSpeech } from './speech';
 import { Notice, Sheet, type ApiFn } from './ui';
 
@@ -38,40 +39,49 @@ export function SearchScreen({ api, participants, onClose, onOpenMessage }: {
   const names = participants.map((p) => ({ name: p.name, label: labelOf(p.name, participants) }));
   const [spoken, setSpoken] = useState('');
   const speech = useSpeech(spoken, setSpoken);
+  // Only a query that came from speech says «spoken»; typing in the box clears it.
+  const [fromSpeech, setFromSpeech] = useState(false);
 
   // A spoken question becomes the words and the agent chip once speaking stops.
   useEffect(() => {
     if (speech.listening || !spoken) return;
     const parsed = spokenQuery(spoken, names);
     setQ(parsed.words);
+    setFromSpeech(true);
     if (parsed.from) setFrom(parsed.from);
   }, [speech.listening]);
 
   useEffect(() => {
     const words = q.trim();
-    if (!words) { setHits(null); return undefined; }
+    // No words but an agent chip on («what did Grok say»): that agent's latest messages, in every room.
+    if (!words && !from) { setHits(null); return undefined; }
     let alive = true;
     const t = setTimeout(async () => {
       try {
-        const res = await api(`/api/messages?q=${encodeURIComponent(words)}&limit=50${only === 'decisions' ? '&decisions=1' : ''}`);
+        const res = await api(words
+          ? `/api/messages?q=${encodeURIComponent(words)}&limit=${SEARCH_LIMIT}${only === 'decisions' ? '&decisions=1' : ''}`
+          : `/api/messages?room=all&limit=${SEARCH_LIMIT}`);
         if (alive) { setHits(((await res.json()) as { messages: Message[] }).messages); setError(''); }
       } catch (e) { if (alive) setError(e instanceof Error ? e.message : String(e)); }
     }, 250);
     return () => { alive = false; clearTimeout(t); };
-  }, [api, q, only]);
+  }, [api, q, only, from]);
 
-  const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
-  const shown = (hits ?? []).filter((m) => (!from || m.sender === from) && (only !== 'today' || Date.parse(m.created_at) >= startOfDay.getTime()));
   const words = q.trim().split(/\s+/).filter(Boolean);
+  const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
+  const shown = (hits ?? []).filter((m) => (!from || m.sender === from) && (only !== 'today' || Date.parse(m.created_at) >= startOfDay.getTime())
+    && (words.length || only !== 'decisions' || /DECISION:/i.test(m.text)));
+  // The API returns the newest 50; the agent and Today filters work on those, so older ones may be missing.
+  const narrowed = !!hits && hits.length >= SEARCH_LIMIT && (!!from || only === 'today');
   const chip = (on: boolean) => `min-h-8 flex-none cursor-pointer rounded-full border px-2.5 text-[12px] bg-panel ${on ? 'border-accent font-semibold text-accent' : 'border-line text-fg'}`;
 
   return (
-    <Sheet title="Search" onClose={onClose} aside={speech.via ? '🎙 spoken' : ''}>
+    <Sheet title="Search" onClose={onClose} aside={fromSpeech ? '🎙 spoken' : ''}>
       <div className="flex items-center gap-2 rounded-xl border border-accent bg-panel px-2.5">
         <span aria-hidden="true">🔎</span>
-        <input aria-label="Search the messages" autoFocus value={speech.listening ? spoken : q} onChange={(e) => setQ(e.target.value)} placeholder="Words, or ask by voice"
+        <input aria-label="Search the messages" autoFocus value={speech.listening ? spoken : q} onChange={(e) => { setQ(e.target.value); setFromSpeech(false); }} placeholder="Words, or ask by voice"
           className="min-h-11 flex-1 border-0 bg-transparent text-[16px] text-fg outline-none" />
-        {speech.available ? <button type="button" aria-label={speech.listening ? 'Stop' : 'Ask by voice'} onClick={() => { if (!speech.listening) setSpoken(''); speech.toggle(); }} className="min-h-9 cursor-pointer border-0 bg-transparent text-[17px]">{speech.listening ? '■' : '🎙'}</button> : null}
+        {speech.available ? <button type="button" aria-label={speech.listening ? 'Stop' : 'Ask by voice'} onClick={() => { if (!speech.listening) { setSpoken(''); setFromSpeech(false); } speech.toggle(); }} className="min-h-9 cursor-pointer border-0 bg-transparent text-[17px]">{speech.listening ? '■' : '🎙'}</button> : null}
       </div>
       <div className="flex gap-1.5 overflow-x-auto pb-0.5">
         <button type="button" className={chip(!from && !only)} onClick={() => { setFrom(null); setOnly(null); }}>All</button>
@@ -80,7 +90,8 @@ export function SearchScreen({ api, participants, onClose, onOpenMessage }: {
         <button type="button" aria-pressed={only === 'today'} className={chip(only === 'today')} onClick={() => setOnly(only === 'today' ? null : 'today')}>Today</button>
       </div>
       <Notice text={error || speech.error} />
-      {hits && !shown.length ? <p className="m-0 text-[13px] text-muted">No message matches{from ? ` from ${names.find((n) => n.name === from)?.label}` : ''}.</p> : null}
+      {hits && !shown.length ? <p className="m-0 text-[13px] text-muted">No message matches{from ? ` from ${names.find((n) => n.name === from)?.label}` : ''}{narrowed ? ` among the latest ${SEARCH_LIMIT}` : ''}.</p> : null}
+      {hits && shown.length > 0 && narrowed ? <p className="m-0 text-[11.5px] text-muted">Showing these among the latest {SEARCH_LIMIT} {words.length ? 'matches' : 'messages'}; older ones are not searched.</p> : null}
       {shown.map((m) => (
         <button key={m.id} type="button" onClick={() => onOpenMessage(m.id)} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel px-3 py-2 text-left text-[13px] text-fg">
           <span className="flex justify-between text-[11px] text-muted">
