@@ -13,6 +13,21 @@ export const ROADMAP_ID = /^rm_[a-z0-9]{8,32}$/;
 export const ROADMAP_DESCRIPTION_MAX = 4000;
 export const ROADMAP_PICTURES_MAX = 6;
 
+/** The units a card's cost can be in (migrations/022): % of a weekly plan, runs, US dollars, minutes. */
+export const COST_UNITS = ['pct_week', 'runs', 'usd', 'min'] as const;
+export type CostUnit = (typeof COST_UNITS)[number];
+export type CostKind = 'estimate' | 'actual';
+/** What a card cost one participant, or what they expect it to cost (migrations/022). */
+export interface RoadmapCost {
+  participant: string;
+  kind: CostKind;
+  unit: CostUnit;
+  amount: number;
+  updated_at: string;
+}
+/** At most this many characters in a card's brain («Opus 5.5 · High»). */
+export const BRAIN_MAX = 40;
+
 export interface RoadmapItem {
   id: string;
   column: RoadmapColumn;
@@ -41,6 +56,10 @@ export interface RoadmapItem {
   moved_at: string | null;
   /** When the card last entered «Next», or null (before migrations/021, or never in Next). */
   entered_next_at: string | null;
+  /** The model and effort to work it with («Opus 5.5 · High»), or '' when not said (migrations/022). */
+  brain: string;
+  /** Each participant's estimate and actual cost, by participant, kind and unit (migrations/022). */
+  costs: RoadmapCost[];
 }
 
 type Fail = { ok: false; status: number; error: string };

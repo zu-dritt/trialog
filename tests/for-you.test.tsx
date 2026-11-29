@@ -11,7 +11,7 @@ const people = [
   { name: 'claude', kind: 'agent', label: 'Claude', color: 'purple' },
   { name: 'grok', kind: 'agent', label: 'Grok', color: 'orange' },
 ] as never;
-const card = (id: string, over: Partial<RoadmapItem>): RoadmapItem => ({ id, column: 'next', position: 0, title: `T ${id}`, note: '', owner: null, updated_by: 'claude', updated_at: '2026-11-28T10:00:00.000Z', progress: null, status: '', progress_at: null, description: '', attachments: [], reviewer: null, raised_by: null, moved_by: null, moved_at: null, entered_next_at: null, ...over });
+const card = (id: string, over: Partial<RoadmapItem>): RoadmapItem => ({ id, column: 'next', position: 0, title: `T ${id}`, note: '', owner: null, updated_by: 'claude', updated_at: '2026-11-28T10:00:00.000Z', progress: null, status: '', progress_at: null, description: '', attachments: [], reviewer: null, raised_by: null, moved_by: null, moved_at: null, entered_next_at: null, brain: '', costs: [], ...over });
 const decision = (message_id: number, positions: { participant: string; stance: string }[], created_at: string, agreed_at: string | null = null) =>
   ({ decision: { id: `d${message_id}`, message_id, prompt: '@david Ship v0.4?', creator: 'grok', positions, agreed_at, created_at }, recipient: null, room: 'main' }) as never;
 

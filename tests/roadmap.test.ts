@@ -557,6 +557,46 @@ async function picksLeaveRules(store: Store) {
   assert.equal((await store.listRoadmapPicks()).length, 1);
 }
 
+async function brainAndCostRules(store: Store) {
+  const card = (await store.addRoadmapItem({ column: 'next', title: 'Cost me', note: '', owner: null, by: 'david' }))!;
+  assert.equal(card.brain, '');
+  assert.deepEqual(card.costs, []);
+  const set = await store.updateRoadmapItem(card.id, { brain: 'Opus 5.5 · High' }, 'david');
+  assert.equal(set?.brain, 'Opus 5.5 · High');
+  assert.equal((await store.updateRoadmapItem(card.id, { title: 'Cost me 2' }, 'david'))?.brain, 'Opus 5.5 · High', 'an edit without brain keeps it');
+  const before = await store.roadmapVersion();
+  await store.setRoadmapCost(card.id, 'claude', 'estimate', 'pct_week', 1);
+  assert.notEqual(await store.roadmapVersion(), before, 'a cost changes the fingerprint, so open pages update');
+  await store.setRoadmapCost(card.id, 'claude', 'actual', 'pct_week', 2.1);
+  await store.setRoadmapCost(card.id, 'claude', 'actual', 'min', 15);
+  await store.setRoadmapCost(card.id, 'google', 'actual', 'runs', 3);
+  const after = await store.setRoadmapCost(card.id, 'claude', 'actual', 'pct_week', 2.25); // replaces 2.1
+  assert.deepEqual(after?.costs.map((c) => `${c.participant} ${c.kind} ${c.amount} ${c.unit}`), [
+    'claude actual 15 min', 'claude actual 2.25 pct_week', 'claude estimate 1 pct_week', 'google actual 3 runs',
+  ]);
+  const gone = await store.setRoadmapCost(card.id, 'claude', 'estimate', 'pct_week', null);
+  assert.equal(gone?.costs.length, 3, 'null removes that one entry');
+  assert.equal(await store.setRoadmapCost('rm_00000000', 'claude', 'actual', 'usd', 1), null);
+  const listed = (await store.listRoadmap()).find((i) => i.id === card.id)!;
+  assert.equal(listed.brain, 'Opus 5.5 · High');
+  assert.equal(listed.costs.length, 3);
+  assert.equal(await store.deleteRoadmapItem(card.id), true, 'costs go with their card');
+}
+
+test('brain and costs (migration 022): set, replaced, removed, listed, gone with the card (memory and PGlite)', async () => {
+  await brainAndCostRules(createMemoryStore());
+  const pg = new PGlite();
+  const store = createSqlStore(pgliteDb(pg));
+  await store.ensure();
+  await brainAndCostRules(store);
+  // The table refuses what is not a cost.
+  const card = (await store.addRoadmapItem({ column: 'now', title: 'X', note: '', owner: null, by: 'david' }))!;
+  for (const [kind, unit, amount] of [['guess', 'usd', 1], ['actual', 'euro', 1], ['actual', 'usd', -1], ['actual', 'usd', 1e7]] as const) {
+    await assert.rejects(pg.query(`INSERT INTO roadmap_costs (item_id, participant, kind, unit, amount) VALUES ($1, 'claude', $2, $3, $4)`, [card.id, kind, unit, amount]), `${kind} ${unit} ${amount}`);
+  }
+  await assert.rejects(pg.query(`UPDATE roadmap_items SET brain = $1 WHERE id = $2`, ['x'.repeat(41), card.id]), 'a brain of more than 40 characters');
+});
+
 test('a pick goes when its card leaves Next; an edit keeps it (memory and PGlite)', async () => {
   await picksLeaveRules(createMemoryStore());
   const store = createSqlStore(pgliteDb(new PGlite()));
