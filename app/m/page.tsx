@@ -6,27 +6,30 @@
 // the exact message and Back works. The token is the hub page's own (localStorage «collabHubToken»),
 // which the iPhone app hands over from the Keychain.
 //
-// «Needs me», the chat and the decision screen are built; every other tab and screen arrives in its own
-// pull request and until then shows a plain «coming» note with a way to the same place on the full hub page.
+// All four tabs and the decision screen are built; the other screens (voice, search, paging) arrive
+// in their own pull requests and until then show a plain «coming» note with a way to the full hub page.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '../../lib/core';
 import { labelOf, type Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { closeStep, historyStep, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
-import { Notice, Sheet, Title, makeApi } from './ui';
+import { REPO } from '../links';
+import { Notice, Sheet, makeApi } from './ui';
 import { VoiceScreen } from './voice';
 import { SearchScreen } from './search';
 import { NeedsMe } from './needs-me';
 import { DecisionScreen } from './decision';
-import { Chat } from './chat';
+import { Chat, type PickedImage } from './chat';
+import { RoadmapTab } from './roadmap';
+import { ActivityTab } from './activity';
 
 const TOKEN_KEY = 'collabHubToken';
 
-const TABS: { id: PhoneTab; icon: string; label: string; hub: string }[] = [
-  { id: 'needs', icon: '◉', label: 'Needs me', hub: '/' },
-  { id: 'chat', icon: '✉', label: 'Chat', hub: '/' },
-  { id: 'roadmap', icon: '▤', label: 'Roadmap', hub: '/roadmap' },
-  { id: 'activity', icon: '◔', label: 'Activity', hub: '/' },
+const TABS: { id: PhoneTab; icon: string; label: string }[] = [
+  { id: 'needs', icon: '◉', label: 'Needs me' },
+  { id: 'chat', icon: '✉', label: 'Chat' },
+  { id: 'roadmap', icon: '▤', label: 'Roadmap' },
+  { id: 'activity', icon: '◔', label: 'Activity' },
 ];
 
 /** How long a close waits for the browser's popstate before it lets queued taps through anyway. */
@@ -87,6 +90,12 @@ export default function PhonePage() {
   // Counts up to make the chat load again at once (after a voice message was sent).
   const [reload, setReload] = useState(0);
   const [to, setTo] = useState<string | null>(null);
+  // Images picked for the next message, kept here with the draft: leaving the Chat tab doesn't drop them.
+  const [picked, setPicked] = useState<PickedImage[]>([]);
+  const pickedRef = useRef(picked);
+  pickedRef.current = picked;
+  // Their object URLs are freed when the phone app itself goes away.
+  useEffect(() => () => { pickedRef.current.forEach((p) => URL.revokeObjectURL(p.url)); }, []);
 
   // Where the page is, also as a ref, so a navigation queued behind a close starts from the right place.
   const place = useRef<Place>({ tab: 'needs', screen: null, msg: null });
@@ -170,7 +179,6 @@ export default function PhonePage() {
     );
   }
 
-  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
   const openMessage = (id: number) => go({ tab: 'chat', screen: null, msg: id });
   const openDecision = (id: string) => go({ screen: { kind: 'decision', id } });
   const toLabel = to ? labelOf(to, participants) : 'everyone';
@@ -186,13 +194,12 @@ export default function PhonePage() {
             onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
         ) : tab === 'chat' ? (
           <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
-            draft={draft} setDraft={setDraft} to={to} setTo={setTo} onOpenDecision={openDecision} reload={reload}
+            draft={draft} setDraft={setDraft} to={to} setTo={setTo} picked={picked} setPicked={setPicked} onOpenDecision={openDecision} reload={reload}
             onVoice={() => go({ screen: { kind: 'voice' } })} onSearch={() => go({ screen: { kind: 'search' } })} />
+        ) : tab === 'roadmap' ? (
+          <RoadmapTab api={api} repo={REPO} onVoice={() => go({ tab: 'chat', screen: { kind: 'voice' } })} />
         ) : (
-          <>
-            <Title>{current.label}</Title>
-            <Coming what={`The ${current.label.toLowerCase()}`} hub={current.hub} hubLabel="Open the full hub" />
-          </>
+          <ActivityTab api={api} repo={REPO} onPaging={() => go({ screen: { kind: 'paging' } })} />
         )}
       </main>
 
