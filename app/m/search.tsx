@@ -8,18 +8,22 @@ import { useEffect, useState } from 'react';
 import type { Message } from '../../lib/core';
 import type { Participant } from '../../lib/shared';
 import { labelOf } from '../../lib/shared';
-import { SEARCH_LIMIT } from '../../lib/search';
+import { MAIN_ROOM } from '../../lib/core';
+import { isDecision } from '../../lib/decision';
+import { MAX_SEARCH_WORDS, SEARCH_LIMIT } from '../../lib/search';
 import { useSpeech } from './speech';
 import { Notice, Sheet, type ApiFn } from './ui';
 
 /** Spoken questions carry filler: «what did Grok say about the probes» → words to search for, and the agent named. */
 export function spokenQuery(said: string, names: readonly { name: string; label: string }[]): { words: string; from: string | null } {
-  const lower = said.toLowerCase();
+  // «Grok's» is Grok: the possessive goes first.
+  const lower = said.toLowerCase().replace(/['’]s\b/g, '');
   const who = names.find((n) => new RegExp(`\\b(${n.name}|${n.label.toLowerCase()})\\b`).test(lower))?.name ?? null;
   const filler = new Set(['what', 'did', 'does', 'say', 'said', 'about', 'the', 'a', 'an', 'to', 'me', 'find', 'show', 'search', 'for', 'messages', 'message', 'on', 'of', 'when', 'was', 'is', 'were']);
   const words = lower.replace(/[^\p{L}\p{N}\s-]/gu, ' ').split(/\s+/)
     .filter((w) => w && !filler.has(w) && !names.some((n) => n.name === w || n.label.toLowerCase() === w));
-  return { words: words.join(' '), from: who };
+  // The API refuses more words than this.
+  return { words: words.slice(0, MAX_SEARCH_WORDS).join(' '), from: who };
 }
 
 function Highlight({ text, words }: { text: string; words: string[] }) {
@@ -53,15 +57,20 @@ export function SearchScreen({ api, participants, onClose, onOpenMessage }: {
 
   useEffect(() => {
     const words = q.trim();
-    // No words but an agent chip on («what did Grok say»): that agent's latest messages, in every room.
-    if (!words && !from) { setHits(null); return undefined; }
+    // No words but a chip on («what did Grok say»): the latest messages in every room, filtered below.
+    if (!words && !from && !only) { setHits(null); return undefined; }
     let alive = true;
     const t = setTimeout(async () => {
       try {
         const res = await api(words
           ? `/api/messages?q=${encodeURIComponent(words)}&limit=${SEARCH_LIMIT}${only === 'decisions' ? '&decisions=1' : ''}`
           : `/api/messages?room=all&limit=${SEARCH_LIMIT}`);
-        if (alive) { setHits(((await res.json()) as { messages: Message[] }).messages); setError(''); }
+        if (alive) {
+          const got = ((await res.json()) as { messages: Message[] }).messages;
+          // A search comes newest first already; the plain latest-messages list is oldest first.
+          setHits(words ? got : [...got].sort((a, b) => b.id - a.id));
+          setError('');
+        }
       } catch (e) { if (alive) setError(e instanceof Error ? e.message : String(e)); }
     }, 250);
     return () => { alive = false; clearTimeout(t); };
@@ -70,9 +79,9 @@ export function SearchScreen({ api, participants, onClose, onOpenMessage }: {
   const words = q.trim().split(/\s+/).filter(Boolean);
   const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
   const shown = (hits ?? []).filter((m) => (!from || m.sender === from) && (only !== 'today' || Date.parse(m.created_at) >= startOfDay.getTime())
-    && (words.length || only !== 'decisions' || /DECISION:/i.test(m.text)));
+    && (words.length || only !== 'decisions' || isDecision(m.text, participants.map((p) => p.name), m.decision)));
   // The API returns the newest 50; the agent and Today filters work on those, so older ones may be missing.
-  const narrowed = !!hits && hits.length >= SEARCH_LIMIT && (!!from || only === 'today');
+  const narrowed = !!hits && hits.length >= SEARCH_LIMIT && (!!from || only === 'today' || (!words.length && !!only));
   const chip = (on: boolean) => `min-h-8 flex-none cursor-pointer rounded-full border px-2.5 text-[12px] bg-panel ${on ? 'border-accent font-semibold text-accent' : 'border-line text-fg'}`;
 
   return (
@@ -95,7 +104,7 @@ export function SearchScreen({ api, participants, onClose, onOpenMessage }: {
       {shown.map((m) => (
         <button key={m.id} type="button" onClick={() => onOpenMessage(m.id)} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel px-3 py-2 text-left text-[13px] text-fg">
           <span className="flex justify-between text-[11px] text-muted">
-            <span>#{m.id} · {names.find((n) => n.name === m.sender)?.label ?? m.sender}{m.recipient ? ` → ${names.find((n) => n.name === m.recipient)?.label ?? m.recipient}` : ''}</span>
+            <span>#{m.id}{m.room !== MAIN_ROOM ? ` · ${m.room}` : ''} · {names.find((n) => n.name === m.sender)?.label ?? m.sender}{m.recipient ? ` → ${names.find((n) => n.name === m.recipient)?.label ?? m.recipient}` : ''}</span>
             <span>{new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
           </span>
           <span className="line-clamp-3"><Highlight text={m.text} words={words} /></span>

@@ -197,6 +197,9 @@ test('a spoken search loses its filler and finds the agent named', async () => {
   const names = [{ name: 'grok', label: 'Grok' }, { name: 'claude', label: 'Claude' }];
   assert.deepEqual(spokenQuery('What did Grok say about the probes?', names), { words: 'probes', from: 'grok' });
   assert.deepEqual(spokenQuery('migration snapshot', names), { words: 'migration snapshot', from: null });
+  assert.deepEqual(spokenQuery("what did Grok's probes say", names), { words: 'probes', from: 'grok' }, 'a possessive names the agent');
+  assert.deepEqual(spokenQuery('what did Grok say', names), { words: '', from: 'grok' }, 'only the agent: no words left');
+  assert.equal(spokenQuery('one two three four five six seven eight nine ten', names).words.split(' ').length, 8, 'at most as many words as the API takes');
 });
 
 test('the recording timer reads m:ss', () => {

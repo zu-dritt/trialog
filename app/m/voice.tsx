@@ -31,21 +31,29 @@ export function VoiceScreen({ api, to, toLabel, hints, onClose, onSent, onLeave,
   rawRef.current = raw;
   const sent = useRef(false);
   const leaving = useRef('');
-  leaving.current = editing ? edit : raw;
+  leaving.current = editing ? edit : (tidied ?? raw);
+  // Whether the mic was ever on here: only then does stopping start a tidy by itself.
+  const spoke = useRef(false);
   const speech = useSpeech(raw, (t) => { setRaw(t); setTidied(null); setEditing(false); }, hints);
   const tidyInfo = usePoll<{ available: boolean }>(api, '/api/tidy', 600_000);
 
   useEffect(() => {
     if (!speech.listening) return undefined;
+    spoke.current = true;
     setSeconds(0);
     const t = setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => clearInterval(t);
   }, [speech.listening]);
 
   // Closing without sending: the words go back to the message bar (also for the back gesture).
-  useEffect(() => () => { if (!sent.current && leaving.current.trim()) onLeave(leaving.current); }, []);
+  // Also when it is empty: clearing the box here clears the bar.
+  useEffect(() => () => { if (!sent.current && leaving.current !== start) onLeave(leaving.current); }, []);
+
+  // The mic goes off before a tidy or a send, so words don't keep arriving after it.
+  const stopListening = () => { if (speech.listening) speech.toggle(); };
 
   const tidy = async () => {
+    stopListening();
     const text = raw;
     if (!text.trim()) return;
     setBusy('tidy'); setError('');
@@ -59,10 +67,11 @@ export function VoiceScreen({ api, to, toLabel, hints, onClose, onSent, onLeave,
 
   // When speaking stops, tidy what was said.
   useEffect(() => {
-    if (!speech.listening && raw.trim() && tidied === null && tidyInfo.data?.available && seconds > 0) void tidy();
+    if (!speech.listening && raw.trim() && tidied === null && tidyInfo.data?.available && spoke.current) void tidy();
   }, [speech.listening]);
 
   const send = async (text: string) => {
+    stopListening();
     setBusy('send'); setError('');
     try {
       const res = await api('/api/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, ...(to ? { to } : {}) }) });
