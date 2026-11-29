@@ -1,0 +1,260 @@
+// One permission contract for both Google seats: Grok's connector and Claude's bridge.
+// The tool names are the hub's MCP tools (lib/mcp.ts). A second copy of that list would drift.
+//
+// agy asks before an MCP call with kind «execute», a title such as «MCP Tool roadmap» or
+// «trialog/roadmap», and, when it has them, rawInput.ServerName and rawInput.ToolName.
+// A shell command that only mentions a hub tool («git grep roadmap», «MCP Tool roadmap; rm -rf ~»)
+// is not that tool. Execute, edit, delete and move stay refused, except the read-only hub tools
+// below: reading messages, reading the roadmap, and Agree or Object on a decision card.
+import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
+
+/** The hub's MCP tool names, in the order the server lists them. */
+export const HUB_TOOL_NAMES: readonly string[] = MCP_TOOLS.map((tool) => tool.name);
+
+/**
+ * Hub tools a seat may run when the agent marks the call as execute.
+ * Writes (send_message, propose_decision, set_flight, and the rest) are not here.
+ * The server still refuses an agent's Agree on a decision addressed only to a human.
+ */
+export const READ_ONLY_HUB_TOOLS = ['read_messages', 'roadmap', 'decide'] as const;
+
+const READ_ONLY = new Set<string>(READ_ONLY_HUB_TOOLS);
+/** agy may name the hub `trialog` (the configured server) or by the MCP server name. */
+const HUB_SERVERS = new Set([MCP_SERVER.name, 'trialog'].map((name) => name.trim().toLowerCase()));
+const NAMES = [...HUB_TOOL_NAMES].sort((a, b) => b.length - a.length).join('|');
+const PREFIX = String.raw`(?:mcp tool\s+|trialog\s*[:/_.-]\s*)`;
+const TAIL = String.raw`(?:\s*\([^()]*\))?`;
+/** A whole title that is a hub tool, with or without a prefix. Nothing may follow the name. */
+const ANY_TITLE = new RegExp(`^(?:${PREFIX})?(${NAMES})${TAIL}$`, 'i');
+/** The same, but the title must name the server or say «MCP Tool». A bare word is not enough. */
+const PREFIXED_TITLE = new RegExp(`^${PREFIX}(${NAMES})${TAIL}$`, 'i');
+
+const LOOK = new Set(['read', 'search', 'fetch', 'think']);
+/** These kinds are refused, except a read-only hub tool marked execute (how agy sends MCP calls). */
+const ACTS = new Set(['execute', 'edit', 'delete', 'move']);
+/** A look at a credential: a token file, an env file, a key, or the secrets folder. */
+const SECRET = /secret|token|credential|password|\.env\b|\.ssh|\.pem\b|\.p8\b|\.p12\b|keychain/i;
+
+export interface PermissionOption {
+  optionId: string;
+  name?: string;
+  kind?: string;
+}
+
+export interface PermissionRequest {
+  toolCall?: {
+    title?: string;
+    kind?: string;
+    /** agy's MCP call: ServerName, ToolName, and the tool's arguments. A shell call has neither name. */
+    rawInput?: unknown;
+  };
+  options?: PermissionOption[];
+}
+
+function canonical(matched: string): string | null {
+  return HUB_TOOL_NAMES.find((name) => name.toLowerCase() === matched.toLowerCase()) ?? null;
+}
+
+function nameFrom(pattern: RegExp, title: string): string | null {
+  const match = pattern.exec(title.trim());
+  return match ? canonical(match[1]) : null;
+}
+
+/**
+ * The hub tool named by a title, or null. The whole title is that name, optionally after
+ * `MCP Tool` or `trialog` and one of `: / _ . -`, and optionally followed by `(...)`.
+ * `git grep roadmap` and `MCP Tool roadmap; rm -rf ~` are not hub tools.
+ */
+export function hubToolName(title: string): string | null {
+  return nameFrom(ANY_TITLE, title);
+}
+
+/** A hub tool whose title carries `MCP Tool` or `trialog`, not a bare command of the same name. */
+function prefixedHubTool(title: string): string | null {
+  return nameFrom(PREFIXED_TITLE, title);
+}
+
+/** agy's MCP rawInput, or null when this call does not carry ServerName / ToolName. */
+function mcpCall(raw: unknown): { server: string; tool: string } | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const body = raw as { ServerName?: unknown; ToolName?: unknown };
+  if (typeof body.ToolName !== 'string' || !body.ToolName.trim()) return null;
+  const server = typeof body.ServerName === 'string' ? body.ServerName.trim().toLowerCase() : '';
+  return { server, tool: body.ToolName.trim() };
+}
+
+/** True when this execute call is one of the read-only hub tools, and not a write wearing the same title. */
+function readableExecute(req: PermissionRequest): boolean {
+  const raw = mcpCall(req.toolCall?.rawInput);
+  if (raw) {
+    const tool = canonical(raw.tool);
+    // No ServerName: the tool name is all agy sent. A present name counts only for this hub.
+    const ourServer = raw.server === '' || HUB_SERVERS.has(raw.server);
+    return ourServer && tool !== null && READ_ONLY.has(tool);
+  }
+  const named = prefixedHubTool(req.toolCall?.title ?? '');
+  return named !== null && READ_ONLY.has(named);
+}
+
+function pick(options: readonly PermissionOption[], preferred: readonly string[]): string | null {
+  for (const want of preferred) {
+    const found = options.find((option) => (option.kind ?? '').toLowerCase() === want);
+    if (found) return found.optionId;
+  }
+  return null;
+}
+
+/**
+ * What a seat answers when the agent asks permission. Both seats call this.
+ * Looking (read, search, fetch, think) is allowed once, unless the title is a secret.
+ * A hub tool is allowed by its exact name when the kind is empty or `other`.
+ * Kind execute is refused, except read_messages, roadmap and decide.
+ * Edit, delete and move are refused. A look never takes allow_always.
+ */
+export function permit(req: PermissionRequest): string | null {
+  const options = req.options ?? [];
+  const kind = (req.toolCall?.kind ?? '').trim().toLowerCase();
+  const title = req.toolCall?.title ?? '';
+  const choose = (preferred: readonly string[]) => pick(options, preferred);
+  const reject = () => choose(['reject_once', 'reject_always']);
+  if (ACTS.has(kind)) {
+    if (kind === 'execute' && readableExecute(req)) return choose(['allow_once', 'allow_always']);
+    return reject();
+  }
+  if (LOOK.has(kind)) {
+    if (SECRET.test(title)) return reject();
+    return choose(['allow_once']) ?? reject();
+  }
+  if ((kind === '' || kind === 'other') && hubToolName(title) !== null) return choose(['allow_once', 'allow_always']);
+  return reject();
+}
+
+/** A decision card attached to a hub message, enough to Agree or Object without another read. */
+export interface ReplyDecision {
+  id: string;
+  prompt: string;
+  agreed_at?: string | null;
+}
+
+/** The message a reply points at. */
+export interface ReplyParent {
+  id: number;
+  sender: string;
+  recipient: string | null;
+  text: string;
+  decision?: ReplyDecision | null;
+}
+
+/** A hub message the seat is about to hand to the agent. */
+export interface TurnMessage {
+  id: number;
+  sender: string;
+  recipient: string | null;
+  text: string;
+  room: string;
+  reply_to: number | null;
+  decision?: ReplyDecision | null;
+}
+
+function decisionFrom(value: unknown): ReplyDecision | null {
+  if (!value || typeof value !== 'object') return null;
+  const card = value as { id?: unknown; prompt?: unknown; agreed_at?: unknown };
+  if (typeof card.id !== 'string' || !card.id || typeof card.prompt !== 'string' || !card.prompt.trim()) return null;
+  return {
+    id: card.id,
+    prompt: card.prompt,
+    agreed_at: typeof card.agreed_at === 'string' ? card.agreed_at : null,
+  };
+}
+
+function decisionSentence(decision: ReplyDecision | null | undefined): string {
+  if (!decision) return '';
+  const settled = decision.agreed_at ? ' Already agreed.' : '';
+  return `Decision card ${decision.id}: ${decision.prompt.trim()}${settled}`;
+}
+
+/** The parent message and its decision card, as lines under the reply. Empty when we have no parent. */
+export function replySuffix(message: Pick<TurnMessage, 'reply_to' | 'decision'>, parents: ReadonlyMap<number, ReplyParent>): string {
+  const lines: string[] = [];
+  const own = decisionSentence(message.decision);
+  if (own) lines.push(own);
+  if (message.reply_to != null) {
+    const parent = parents.get(message.reply_to);
+    if (parent) {
+      const to = parent.recipient ? `to ${parent.recipient}` : 'to everyone';
+      lines.push(`Replying to #${parent.id}, ${parent.sender} ${to}:`, parent.text);
+      const card = decisionSentence(parent.decision);
+      if (card) lines.push(card);
+    }
+  }
+  return lines.length ? `\n${lines.join('\n')}` : '';
+}
+
+/** `GET /api/messages` for one id: the message after id-1, one row, in that room. */
+export function messageByIdPath(id: number, room: string): string {
+  const params = new URLSearchParams({
+    since: String(id - 1),
+    limit: '1',
+    room: room || 'main',
+  });
+  return `/api/messages?${params}`;
+}
+
+/** The message with this id from a `GET /api/messages` body, or null. */
+export function replyParentFromList(id: number, data: unknown): ReplyParent | null {
+  if (!data || typeof data !== 'object') return null;
+  const messages = (data as { messages?: unknown }).messages;
+  if (!Array.isArray(messages)) return null;
+  for (const item of messages) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    if (Number(row.id) !== id) continue;
+    if (typeof row.sender !== 'string' || typeof row.text !== 'string') return null;
+    return {
+      id,
+      sender: row.sender,
+      recipient: typeof row.recipient === 'string' ? row.recipient : null,
+      text: row.text,
+      decision: decisionFrom(row.decision),
+    };
+  }
+  return null;
+}
+
+function parentFromTurn(message: TurnMessage): ReplyParent {
+  return {
+    id: message.id,
+    sender: message.sender,
+    recipient: message.recipient,
+    text: message.text,
+    decision: message.decision ?? null,
+  };
+}
+
+/**
+ * Parents for the replies in this turn. A parent already in the batch is reused.
+ * A fetch that fails leaves that parent out; the turn still runs.
+ */
+export async function loadReplyParents(
+  batch: readonly TurnMessage[],
+  fetchMessage: (id: number, room: string) => Promise<ReplyParent | null>,
+): Promise<Map<number, ReplyParent>> {
+  const inBatch = new Map(batch.map((message) => [message.id, parentFromTurn(message)]));
+  const parents = new Map<number, ReplyParent>();
+  for (const message of batch) {
+    const id = message.reply_to;
+    if (id == null || id < 1 || parents.has(id)) continue;
+    const known = inBatch.get(id);
+    if (known) {
+      parents.set(id, known);
+      continue;
+    }
+    try {
+      const parent = await fetchMessage(id, message.room);
+      if (parent && parent.id === id) parents.set(id, parent);
+    } catch {
+      /* the turn still runs without this parent */
+    }
+  }
+  return parents;
+}

@@ -481,3 +481,85 @@ test('moves and picks (migration 021): a drag, the column menu and Build it are 
   await store.ensure();
   await moveAndPickRules(store);
 });
+
+test('API: picks are for agents, only on a card in Next, and hub.js can set them (#1327)', async () => {
+  const route = (await import('../app/api/roadmap/picks/route')) as unknown as { GET: Handler; PUT: Handler };
+  const next = ((await (await list.POST(req('david', 'POST', { column: 'next', title: 'Pick me' }))).json()) as { item: RoadmapItem }).item;
+  const later = ((await (await list.POST(req('david', 'POST', { column: 'later', title: 'Not yet' }))).json()) as { item: RoadmapItem }).item;
+  const put = (who: string, item_id: unknown) => route.PUT(req(who, 'PUT', { item_id }, '/api/roadmap/picks'));
+  assert.equal((await put('david', next.id)).status, 403, 'the orchestrator orders by dragging');
+  assert.equal((await put('claude', later.id)).status, 409, 'only a card in Next');
+  assert.equal((await put('claude', 'nope')).status, 400);
+  assert.equal((await put('claude', next.id)).status, 200);
+  const { picks } = (await (await route.GET(req('grok', 'GET', undefined, '/api/roadmap/picks'))).json()) as { picks: { participant: string; item_id: string }[] };
+  assert.ok(picks.some((p) => p.participant === 'claude' && p.item_id === next.id));
+  assert.equal((await put('claude', null)).status, 200, 'null clears it');
+  const { readFileSync } = await import('node:fs');
+  assert.match(readFileSync(new URL('../scripts/hub.js', import.meta.url), 'utf8'), /roadmap pick <rm_id\|->/);
+});
+
+async function pictureEditRules(store: Store) {
+  const png = (n: string) => ({ content_type: 'image/png' as const, width: 4, height: 3, data: Buffer.from(`edit ${n}`) });
+  const a = (await store.addAttachment({ sender: 'david', ...png('a') }))!;
+  const b = (await store.addAttachment({ sender: 'david', ...png('b') }))!;
+  const c = (await store.addAttachment({ sender: 'david', ...png('c') }))!;
+  const theirs = (await store.addAttachment({ sender: 'grok', ...png('g') }))!;
+  const card = (await store.addRoadmapItem({ column: 'later', title: 'Pictures', note: '', owner: null, by: 'david', attachments: [a.id, b.id] }))!;
+  // Keep b, drop a, add c, in a new order.
+  const edited = (await store.setRoadmapPictures(card.id, [c.id, b.id], 'david'))!;
+  assert.deepEqual(edited.attachments.map((x) => x.id), [c.id, b.id]);
+  assert.equal(edited.updated_by, 'david');
+  assert.equal(await store.getAttachment(a.id), null, 'a picture left out is deleted with its bytes');
+  assert.ok(await store.getAttachment(b.id));
+  // Someone else's upload, an unknown one, or one already on a card: refused, nothing changes.
+  await assert.rejects(store.setRoadmapPictures(card.id, [c.id, b.id, theirs.id], 'david'), /someone else/);
+  await assert.rejects(store.setRoadmapPictures(card.id, ['att_00000000'], 'david'), /does not exist/);
+  const other = (await store.addRoadmapItem({ column: 'later', title: 'Other', note: '', owner: null, by: 'david' }))!;
+  await assert.rejects(store.setRoadmapPictures(other.id, [b.id], 'david'), /already belongs/);
+  assert.deepEqual((await store.listRoadmap()).find((i) => i.id === card.id)!.attachments.map((x) => x.id), [c.id, b.id]);
+  assert.equal(await store.setRoadmapPictures('rm_00000000', [], 'david'), null);
+  // All gone.
+  assert.deepEqual((await store.setRoadmapPictures(card.id, [], 'david'))!.attachments, []);
+}
+
+test('a card\'s pictures can be changed: kept, dropped (deleted), added, reordered (memory and PGlite, #1403)', async () => {
+  await pictureEditRules(createMemoryStore());
+  const store = createSqlStore(pgliteDb(new PGlite()));
+  await store.ensure();
+  await pictureEditRules(store);
+});
+
+test('API: PUT …/pictures checks its input', async () => {
+  const route = (await import('../app/api/roadmap/[id]/pictures/route')) as unknown as { PUT: Handler };
+  const card = ((await (await list.POST(req('david', 'POST', { column: 'later', title: 'Pics' }))).json()) as { item: RoadmapItem }).item;
+  const put = (body: unknown, id = card.id) => route.PUT(req('david', 'PUT', body, `/api/roadmap/${id}/pictures`), { params: Promise.resolve({ id }) });
+  assert.equal((await put({ attachments: 'x' })).status, 400);
+  assert.equal((await put({ attachments: ['att_a', 'att_a'] })).status, 400, 'twice the same');
+  assert.equal((await put({ attachments: ['att_zzzzzzzz'] })).status, 404, 'unknown upload');
+  assert.equal((await put({ attachments: [] })).status, 200);
+  assert.equal((await put({ attachments: [] }, 'rm_00000000')).status, 404);
+});
+
+async function picksLeaveRules(store: Store) {
+  const a = (await store.addRoadmapItem({ column: 'next', title: 'A', note: '', owner: null, by: 'grok' }))!;
+  const b = (await store.addRoadmapItem({ column: 'next', title: 'B', note: '', owner: null, by: 'grok' }))!;
+  assert.equal(await store.setRoadmapPick('claude', a.id), true);
+  assert.equal(await store.setRoadmapPick('grok', b.id), true);
+  // A to Later and back: its pick is gone, not hidden (Grok's nit on PR 149).
+  await store.updateRoadmapItem(a.id, { column: 'later' }, 'david');
+  await store.updateRoadmapItem(a.id, { column: 'next' }, 'david');
+  // B started with Build it: its pick goes too.
+  await store.startRoadmapItem(b.id, 'david');
+  assert.deepEqual(await store.listRoadmapPicks(), []);
+  // An edit keeps a pick.
+  assert.equal(await store.setRoadmapPick('claude', a.id), true);
+  await store.updateRoadmapItem(a.id, { title: 'A2' }, 'david');
+  assert.equal((await store.listRoadmapPicks()).length, 1);
+}
+
+test('a pick goes when its card leaves Next; an edit keeps it (memory and PGlite)', async () => {
+  await picksLeaveRules(createMemoryStore());
+  const store = createSqlStore(pgliteDb(new PGlite()));
+  await store.ensure();
+  await picksLeaveRules(store);
+});

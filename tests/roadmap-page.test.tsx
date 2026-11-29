@@ -60,29 +60,30 @@ test('the roadmap tab is named «Trialog Roadmap»', async () => {
 test('the «likely today» line: today’s pace times the hours left, less the cards in Now', () => {
   const at = (h: number, m = 0) => { const d = new Date(2026, 10, 27, h, m); return d; };
   const iso = (h: number, m = 0) => at(h, m).toISOString();
-  // Four cards done between 08:00 and 12:00: one an hour. 12:00 → 19:00 leaves 7 h, so 7 cards;
-  // one is still in Now, so 6 from Next.
+  // Four cards done between 08:00 and 12:00: one an hour. 12:00 → 23:00 leaves 11 h, so 11 cards;
+  // one is still in Now, so 10 from Next.
   const done = [9, 10, 11, 12].map((h, n) => card(`rm_done000${n}`, 'done', n, { updated_at: iso(h) }));
   const yesterday = card('rm_old00000', 'done', 9, { updated_at: new Date(2026, 10, 26, 15).toISOString() });
-  const next = Array.from({ length: 9 }, (_, n) => card(`rm_next000${n}`, 'next', n));
+  const next = Array.from({ length: 12 }, (_, n) => card(`rm_next${String(n).padStart(4, '0')}`, 'next', n));
   const items = [...done, yesterday, card('rm_now00000', 'now', 0), ...next];
-  assert.deepEqual(todayLine(items, at(12)), { fits: 6, done: 4, hours: 4, left: 7 });
+  assert.deepEqual(todayLine(items, at(12)), { fits: 10, done: 4, hours: 4, left: 11 });
   assert.equal(todayLine([yesterday, ...next], at(12)), null, 'no pace before the first card done today');
-  assert.equal(todayLine(items, at(19, 30))?.fits, 0, 'after 19:00 nothing more');
+  assert.equal(todayLine(items, at(20))?.left, 3, 'the evening counts: until 23:00 (#1676)');
+  assert.equal(todayLine(items, at(23, 30))?.fits, 0, 'after 23:00 nothing more');
   assert.equal(todayLine(items, at(12), 13)?.fits, 0, 'one hour left, one card in Now: nothing from Next');
 
   const view = renderToStaticMarkup(<RoadmapBoard items={items} now={at(12)} actions={{ place: () => {} }} />);
   const nextColumn = view.slice(view.indexOf('data-column="next"'), view.indexOf('data-column="later"'));
   const order = [...nextColumn.matchAll(/data-card-id="([a-z0-9_]+)"|data-today-line="(\d+)"/g)].map((m) => m[1] ?? 'LINE');
-  assert.deepEqual(order.slice(5, 8), ['rm_next0005', 'LINE', 'rm_next0006'], 'the line after the sixth card');
-  assert.match(nextColumn, /▲ likely today: the 6 above · 4 done in 4 h, 7 h left/);
+  assert.deepEqual(order.slice(9, 12), ['rm_next0009', 'LINE', 'rm_next0010'], 'the line after the tenth card');
+  assert.match(nextColumn, /▲ likely today: the 10 above · 4 done in 4 h, 11 h left/);
   assert.ok(!view.slice(0, view.indexOf('data-column="next"')).includes('data-today-line'), 'only in Next');
 
-  // Reordered: the line stays after six cards, whichever they are.
+  // Reordered: the line stays after ten cards, whichever they are.
   const moved = items.map((i) => (i.id === 'rm_next0008' ? { ...i, position: -1 } : i));
   const after = renderToStaticMarkup(<RoadmapBoard items={moved} now={at(12)} />);
   const ids = [...after.slice(after.indexOf('data-column="next"')).matchAll(/data-card-id="([a-z0-9_]+)"|data-today-line="(\d+)"/g)].map((m) => m[1] ?? 'LINE');
-  assert.deepEqual(ids.slice(0, 7), ['rm_next0008', 'rm_next0000', 'rm_next0001', 'rm_next0002', 'rm_next0003', 'rm_next0004', 'LINE']);
+  assert.deepEqual(ids.slice(0, 11), ['rm_next0008', 'rm_next0000', 'rm_next0001', 'rm_next0002', 'rm_next0003', 'rm_next0004', 'rm_next0005', 'rm_next0006', 'rm_next0007', 'rm_next0009', 'LINE']);
 
   const few = renderToStaticMarkup(<RoadmapBoard items={[...done, ...next.slice(0, 2)]} now={at(12)} />);
   assert.match(few, /▲ all of Next likely today/, 'when everything fits, the line sits at the end');
@@ -137,6 +138,9 @@ test('card LEDs: red and blinking when a card waits on the orchestrator, amber i
   assert.equal(cardStatus(c('next', 'queued'), T), null, 'queued cards stay quiet');
   assert.equal(cardStatus(c('done', '⛔ old note'), T), null, 'done is done');
   assert.equal(cardStatus(c('now', 'Davidson: not him'), T)?.tone, 'working', 'whole names only');
+  assert.equal(cardStatus(c('now', 'PR 162, in review (sound 2 «Waiting on you»)'), T)?.tone, 'review', 'a quoted «Waiting on you» is a name, not a wait (#1503)');
+  assert.equal(cardStatus(c('now', 'the «⛔ n for you» button, PR 159 in review'), T)?.tone, 'review', 'a quoted ⛔ too');
+  assert.equal(cardStatus(c('now', 'built «Waiting on you»; ⛔ WAITING ON DAVID: listen to it'), T)?.tone, 'blocked', 'outside the quotes it still counts');
   assert.equal(cardStatus(c('next', 'your call: clean start or today’s breaks', { owner: 'david' }), T)?.tone, 'blocked', 'the orchestrator’s own card waits on him');
   assert.equal(cardStatus(c('now', 'trying the demo', { owner: 'david' }), T)?.tone, 'working', 'his own card in Now: he is on it, no blink');
 
@@ -265,13 +269,92 @@ test('Delete asks in the edit window, not in the browser\'s box (#1306)', async 
   assert.ok(!html.includes('data-delete-for-good'), 'nothing is deleted by the first click');
 });
 
-test('a card in Next says who last placed or changed it, and when (#1327)', async () => {
-  const { whyHere, shortAge } = await import('../app/roadmap-board');
-  const people = [{ name: 'david', kind: 'human', label: 'David', color: 'blue' }, { name: 'grok', kind: 'agent', label: 'Grok', color: 'orange' }] as never;
+test('a card in Next says why it is there: your drag, how long it has waited, or its last change; and the agents\' picks (#1327)', async () => {
+  const { whyHere, shortAge, picksOf } = await import('../app/roadmap-board');
+  const people = [{ name: 'david', kind: 'human', label: 'David', color: 'blue' }, { name: 'claude', kind: 'agent', label: 'Claude', color: 'purple' }, { name: 'grok', kind: 'agent', label: 'Grok', color: 'orange' }] as never;
   const now = Date.parse('2026-11-28T10:00:00Z');
-  assert.equal(whyHere({ column: 'next', updated_by: 'david', updated_at: '2026-11-28T09:48:00Z' }, people, now), 'Last change: David · 12 min ago');
-  assert.equal(whyHere({ column: 'now', updated_by: 'david', updated_at: '2026-11-28T09:48:00Z' }, people, now), null, 'only in Next');
+  const base = { column: 'next' as const, updated_by: 'grok', updated_at: '2026-11-28T09:48:00Z' };
+  assert.equal(whyHere({ ...base, moved_by: 'david', moved_at: '2026-11-28T09:48:00Z', entered_next_at: '2026-11-25T10:00:00Z' }, people, now), '📌 David moved it here · 12 min ago', 'your drag wins');
+  assert.equal(whyHere({ ...base, moved_by: 'grok', moved_at: '2026-11-28T09:48:00Z', entered_next_at: '2026-11-25T10:00:00Z' }, people, now), 'In Next for 3 d', 'an agent\'s move is no override');
+  assert.equal(whyHere({ ...base, moved_by: null, moved_at: null, entered_next_at: null }, people, now), 'Last change: Grok · 12 min ago', 'a card from before migration 021');
+  assert.equal(whyHere({ ...base, column: 'now' }, people, now), null, 'only in Next');
   assert.deepEqual(['2026-11-28T10:00:00Z', '2026-11-28T08:58:00Z', '2026-11-25T10:00:00Z'].map((t) => shortAge(t, now)), ['just now', '1 h ago', '3 d ago']);
-  const html = renderToStaticMarkup(<RoadmapBoard items={[card('rm_next0000', 'next', 0, { updated_by: 'grok' })]} participants={people} now={new Date(now)} />);
-  assert.match(html, /data-why=""[^>]*>Last change: Grok · /);
+  const picks = [{ participant: 'grok', item_id: 'rm_next0000' }, { participant: 'claude', item_id: 'rm_next0000' }];
+  assert.deepEqual(picksOf('rm_next0000', picks, people), ['Claude', 'Grok'], 'in the roster\'s order');
+  const html = renderToStaticMarkup(<RoadmapBoard items={[card('rm_next0000', 'next', 0, { moved_by: 'david', moved_at: '2026-11-28T09:48:00Z' })]} participants={people} picks={picks} now={new Date(now)} />);
+  assert.match(html, /data-why=""[^>]*>📌 David moved it here · 12 min ago</);
+  assert.match(html, /data-picks=""[^>]*>⭐ Claude&#x27;s pick · Grok&#x27;s pick</);
+});
+
+test('Save in the card window counts a change of pictures, and waits for uploads (#1403)', async () => {
+  const { editState } = await import('../app/compose-idea');
+  const was = { title: 'Sounds', description: 'Two.', attachments: [{ id: 'att_a' }, { id: 'att_b' }] };
+  const ready = (id: string) => ({ state: 'ready' as const, attachment: { id } as never });
+  assert.equal(editState(was, 'Sounds', 'Two.', false, [ready('att_a'), ready('att_b')]).ready, false, 'same pictures: nothing to save');
+  assert.equal(editState(was, 'Sounds', 'Two.', false, [ready('att_b'), ready('att_a')]).ready, true, 'a new order');
+  assert.equal(editState(was, 'Sounds', 'Two.', false, [ready('att_a')]).ready, true, 'one removed');
+  assert.deepEqual(editState(was, 'Sounds', 'Two.', false, [ready('att_a'), ready('att_b'), { state: 'uploading' }]), { ready: false, label: 'Uploading…' });
+  assert.equal(editState(was, 'Sounds', 'Two.', false, [ready('att_a'), { state: 'failed' }]).ready, false, 'a failed upload blocks Save');
+});
+
+test('«c» opens Compose, but not while typing in a field or with a modifier (#1403)', async () => {
+  const { isComposeKey, ComposeIdea } = await import('../app/compose-idea');
+  const div = { tagName: 'DIV' } as unknown as EventTarget;
+  const input = { tagName: 'INPUT', type: 'text' } as unknown as EventTarget;
+  const textarea = { tagName: 'TEXTAREA' } as unknown as EventTarget;
+  assert.equal(isComposeKey({ key: 'c', target: div }), true);
+  assert.equal(isComposeKey({ key: 'c', target: input }), false, 'typing a c in a field');
+  assert.equal(isComposeKey({ key: 'c', target: textarea }), false);
+  assert.equal(isComposeKey({ key: 'c', metaKey: true, target: div }), false, '⌘C copies');
+  assert.equal(isComposeKey({ key: 'x', target: div }), false);
+  const html = renderToStaticMarkup(<ComposeIdea onAdd={async () => true} upload={async () => { throw new Error('no'); }} />);
+  assert.match(html, /shortcut: c/);
+  assert.match(html, /<kbd[^>]*>c<\/kbd>/);
+});
+
+test('a card in Now opens read-only: title, who is on it, note, PRs, progress, description; no inputs (#1552)', async () => {
+  const { ViewCard } = await import('../app/roadmap-board');
+  const people = [{ name: 'david', kind: 'human', label: 'Orchestrator', color: 'blue' }, { name: 'claude', kind: 'agent', label: 'Claude', color: 'purple' }] as never;
+  const T = Date.parse('2026-11-28T16:30:00Z');
+  const c = card('rm_now1', 'now', 0, { title: 'Two new sounds', owner: 'claude', note: 'PR 162, in review', progress: 80, status: 'in review', progress_at: '2026-11-28T16:20:00Z', description: 'Sound 2: the knock.', updated_by: 'claude', updated_at: '2026-11-28T16:20:00Z' });
+  const html = renderToStaticMarkup(<ViewCard card={c} participants={people} now={T} status={{ tone: 'review', label: 'in review' }} onClose={() => {}} repo="zu-dritt/trialog" />);
+  assert.match(html, /data-view-window="rm_now1"/);
+  assert.match(html, /read-only/);
+  assert.match(html, /Two new sounds/);
+  assert.match(html, /Claude<\/span> builds/);
+  assert.match(html, /data-view-note/);
+  assert.match(html, /href="https:\/\/github.com\/zu-dritt\/trialog\/pull\/162"[^>]*>PR 162 ↗/);
+  assert.match(html, /80%/);
+  assert.match(html, /Sound 2: the knock\./);
+  assert.match(html, /Last change: Claude · 10 min ago/);
+  assert.ok(!/<input|<textarea|Delete/.test(html), 'nothing to change');
+});
+
+test('on the board, a Now card\'s title opens the window; Next and Later keep ✎ edit; Done stays plain', () => {
+  const items = [card('rm_n', 'now', 0, { owner: 'claude' }), card('rm_x', 'next', 0), card('rm_l', 'later', 0), card('rm_d', 'done', 0)];
+  const html = renderToStaticMarkup(<RoadmapBoard items={items} actions={{ place: () => {}, edit: async () => true, remove: async () => true }} />);
+  assert.match(html, /data-view="rm_n"/);
+  assert.match(html, /data-edit="rm_x"/);
+  assert.match(html, /data-edit="rm_l"/, 'Later keeps ✎ too (Grok\'s nit on PR 170)');
+  assert.ok(!/data-view="rm_x"|data-view="rm_l"|data-view="rm_d"|data-edit="rm_d"/.test(html));
+  assert.match(renderToStaticMarkup(<RoadmapBoard items={items} />), /data-view="rm_n"/, 'viewing needs no rights');
+});
+
+test('⧉ Duplicate: the same title with «(copy)» and description; no note, no pictures; from Now to the top of Next', async () => {
+  const { duplicateOf } = await import('../app/roadmap-board');
+  const pic = { id: 'att_1', type: 'image/png', size: 1, width: 1, height: 1 } as never;
+  assert.deepEqual(duplicateOf(card('a', 'next', 0, { title: 'Sound 3', description: 'A soft chime', attachments: [pic], note: 'Claude: on it' })),
+    { column: 'next', title: 'Sound 3 (copy)', description: 'A soft chime', top: false }, 'a picture belongs to one card: the copy has none (Grok, PR 171)');
+  assert.deepEqual(duplicateOf(card('b', 'now', 0, { title: 'Two new sounds' })), { column: 'next', title: 'Two new sounds (copy)', description: '', top: true });
+  const long = duplicateOf(card('c', 'later', 0, { title: 'x'.repeat(80) })).title;
+  assert.equal([...long].length, 80, 'stays within the title limit');
+  assert.ok(long.endsWith('… (copy)'));
+});
+
+test('the ⧉ button: small, on Now, Next and Later, never on Done, and only with the action', () => {
+  const items = [card('rm_n', 'now', 0), card('rm_x', 'next', 0), card('rm_l', 'later', 0), card('rm_d', 'done', 0)];
+  const html = renderToStaticMarkup(<RoadmapBoard items={items} actions={{ place: () => {}, duplicate: async () => null }} />);
+  for (const id of ['rm_n', 'rm_x', 'rm_l']) assert.match(html, new RegExp(`data-duplicate="${id}"`));
+  assert.ok(!html.includes('data-duplicate="rm_d"'));
+  assert.ok(!renderToStaticMarkup(<RoadmapBoard items={items} actions={{ place: () => {} }} />).includes('data-duplicate'));
 });

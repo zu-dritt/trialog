@@ -33,7 +33,8 @@ test('PR 70: near the top of the scrolling area the hovercard opens below the li
 test('PR 71: a blocked pop-up is said, and the view stays open', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../app/attachments.tsx', import.meta.url), 'utf8');
-  assert.match(src, /if \(popOut\(\{ url: viewed\.url, size \}\)\) onClose\(\); else setBlocked\(true\);/);
+  // Pop out uses the image on screen (`current`), which is `viewed` when there is only one.
+  assert.match(src, /if \(current\.url && popOut\(\{ url: current\.url, size \}\)\) onClose\(\); else setBlocked\(true\);/);
   assert.match(src, /Pop-up blocked: allow pop-ups for this site, then try again\./);
 });
 

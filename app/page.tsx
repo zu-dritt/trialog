@@ -1,5 +1,6 @@
 'use client';
 
+import { ForYouButton } from './for-you';
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { Message, Sender } from '../lib/core';
 import { MAIN_ROOM, MAX_ROOMS, labelOf, type Room } from '../lib/shared';
@@ -8,6 +9,7 @@ import { RoomTabs, addressForRoom, roomFromSearch, readSeen, tabTitle, withSeenA
 import { SearchBox } from './search';
 import { DemoBanner, DemoSignIn } from './demo';
 import { DEMO_BUILD, demoLink } from '../lib/demo';
+import { EnvBadge } from './env-badge';
 import { TokenForm } from './token';
 import { SoundToggle, useRoomsElsewhere, useSoundMode } from './sound';
 import { StatusBar } from './status';
@@ -312,6 +314,7 @@ export default function Page() {
       {/* On a narrow screen the row has no room for the pill, so the header grows by a line for it. */}
       <header className={`relative flex min-w-0 items-center gap-3 border-b border-line px-4 py-2.5 ${newVersion ? 'max-md:pb-9' : ''}`}>
         <h1 className="m-0 flex-none text-[17px] font-bold">Trialog</h1>
+        {!DEMO_BUILD && <EnvBadge />}
         <span className={`min-w-0 truncate text-[13px] ${status.startsWith('live') ? 'text-ok' : 'text-bad'}`}>● {status}</span>
         <SoundToggle on={sound.on} onToggle={sound.toggle} />
         {/* The "New version available" pill comes directly after the status, so the state of the
@@ -333,12 +336,15 @@ export default function Page() {
         />
         {/* By how often they are used (playground #539): the roadmap, the tour's «?», then «⋯» with the
             rest. On a phone the roadmap goes into «⋯» too, and «?» to the end of the rooms' row. */}
+        {/* What waits on you (lib/for-you.ts): only there when something does. */}
+        {me && <ForYouButton api={token ? api : null} onMessage={(r, id) => { if (r !== room) openRoom(r); setSeek({ room: r, id }); }} onNew={sound.waiting} />}
         <a className="flex-none cursor-pointer rounded-md border border-accent bg-accent px-3 py-[5px] font-semibold text-[#0f1115] no-underline hover:opacity-90 max-sm:hidden" href="/roadmap" target="trialog-roadmap" title="The roadmap: drag to reorder, in its own tab">Roadmap ↗</a>
         {me && <TourButton open={tour.state.open} onToggle={tour.toggle} className="mx-1 max-sm:hidden" />}
         <MoreMenu
           heading={me ? <>Signed in as <span className="font-semibold text-accent">{shown(me)}</span></> : undefined}
           items={[
             { label: 'Roadmap', href: '/roadmap', target: 'trialog-roadmap', className: 'sm:hidden' },
+            { label: 'Connect your agent', href: '/connect', target: 'trialog-connect' },
             ...(DEMO_LINK ? [{ label: 'Demo hub', href: DEMO_LINK }] : []),
             ...(wakeText ? [{ label: wakeText, info: true as const }] : []),
             { label: 'Export .md', onPick: () => { void exportTranscript(); } },
