@@ -266,6 +266,8 @@ const HUB_TOOLS = ['read_messages', 'send_message', 'wait_for_messages', 'what_w
 const LOOK = new Set(['read', 'search', 'fetch', 'think']);
 /** These kinds are never allowed, whatever the title says. Compared in lower case. */
 const ACTS = new Set(['execute', 'edit', 'delete', 'move']);
+/** A look at a credential: a token file, an env file, a key, or the secrets folder. */
+const SECRET = /secret|token|credential|password|\.env\b|\.ssh|\.pem\b|\.p8\b|\.p12\b|keychain/i;
 
 /**
  * The hub tool named by a title, or null. The whole title must be that name, optionally after
@@ -283,13 +285,17 @@ export function hubToolName(title: string): string | null {
 
 /**
  * What the worker answers when the agent asks permission. Looking (read, search, fetch, think)
- * is allowed. A hub tool is allowed by name only when the kind is empty or `other`. Execute,
- * edit, delete and move are refused even if the title names a hub tool. `allow_once` is chosen
- * ahead of `allow_always` when both are offered. The agent's own settings still decide first.
+ * is allowed once, unless the title is a secret (a token file, `.env`, a key). A hub tool is
+ * allowed by name only when the kind is empty or `other`, and only that case may fall back to
+ * `allow_always`. A look never takes `allow_always`: if that is the only grant offered, the look
+ * is refused, so a lasting grant cannot later open a secret without being asked. Execute, edit,
+ * delete and move are refused even if the title names
+ * a hub tool. The agent's own settings still decide first.
  */
 export function permit(req: PermissionRequest): string | null {
   const options = req.options ?? [];
   const kind = (req.toolCall?.kind ?? '').trim().toLowerCase();
+  const title = req.toolCall?.title ?? '';
   const pick = (preferred: string[]): string | null => {
     for (const want of preferred) {
       const found = options.find((option) => (option.kind ?? '').toLowerCase() === want);
@@ -298,8 +304,12 @@ export function permit(req: PermissionRequest): string | null {
     return null;
   };
   if (ACTS.has(kind)) return pick(['reject_once', 'reject_always']);
-  const named = (kind === '' || kind === 'other') && hubToolName(req.toolCall?.title ?? '') !== null;
-  if (LOOK.has(kind) || named) return pick(['allow_once', 'allow_always']);
+  if (LOOK.has(kind)) {
+    if (SECRET.test(title)) return pick(['reject_once', 'reject_always']);
+    // A look takes a one-time grant or it is refused. allow_always would outlive the question.
+    return pick(['allow_once']) ?? pick(['reject_once', 'reject_always']);
+  }
+  if ((kind === '' || kind === 'other') && hubToolName(title) !== null) return pick(['allow_once', 'allow_always']);
   return pick(['reject_once', 'reject_always']);
 }
 

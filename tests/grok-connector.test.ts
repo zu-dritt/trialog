@@ -132,6 +132,15 @@ describe('decisions', () => {
     ];
     expect(permit({ toolCall: { title: 'MCP Tool roadmap', kind: 'other' }, options: both })).toBe('once');
     expect(permit({ toolCall: { title: 'git grep roadmap', kind: 'execute' }, options: both })).toBe('no');
+    expect(permit({ toolCall: { title: 'cat ~/.trialog-grok/token', kind: 'read' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: '.env', kind: 'read' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'AuthKey.p8', kind: 'fetch' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'cat ~/.ssh/id_ed25519', kind: 'read' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'credentials.json', kind: 'search' }, options })).toBe('n');
+    const alwaysOnly = [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'n', kind: 'reject_once' }];
+    expect(permit({ toolCall: { title: 'notes.md', kind: 'read' }, options: alwaysOnly })).toBe('n');
+    expect(permit({ toolCall: { title: 'roadmap', kind: 'other' }, options: alwaysOnly })).toBe('always');
+    expect(permit({ toolCall: { title: 'notes.md', kind: 'think' }, options: both })).toBe('once');
   });
 
   it('strips the hub token from logs and from the agent environment', () => {
