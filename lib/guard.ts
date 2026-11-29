@@ -3,15 +3,23 @@
 //
 // What counts: an "agent message" is a message whose sender is an `agent` on the roster
 // (PARTICIPANTS). The hub's own messages never count, and neither do those of a name that is no
-// longer on the roster. All agents and all rooms of the hub count together.
+// longer on the roster. All agents count together.
 //
-// Three limits, each from a setting with a default:
+// Two budgets (playground #2102): the Workshop room (GUARD_WORKSHOP_ROOM, default `workshop`)
+// has its own, and every other room shares the main one. An agent message counts only toward the
+// budget of its room, and so does the hub's notice. A human message counts in both: a human who
+// writes anywhere is around, so it lifts a pause in either budget.
+//
+// The main budget has three limits, each from a setting with a default:
 //   GUARD_PER_HOUR  agent messages in the last 60 minutes (rolling)            default 60
 //   GUARD_IN_A_ROW  agent messages in a row, with no human message in between  default 12
 //   GUARD_PER_DAY   agent messages in the last 24 hours (rolling)              default 300
+// The Workshop budget has no in-a-row limit, and two of its own:
+//   GUARD_WORKSHOP_PER_HOUR  agent messages in Workshop in the last 60 minutes  default 150
+//   GUARD_WORKSHOP_PER_DAY   agent messages in Workshop in the last 24 hours    default 1000
 //
-// The guard is "tripped" when any limit is reached. While it is tripped, the hub sends no
-// wake-up webhooks (lib/webhook.ts). Posting is never refused: the guard only stops agents
+// A budget is "tripped" when any of its limits is reached. While it is tripped, the hub sends no
+// wake-up webhooks for messages in its rooms (lib/webhook.ts). Posting is never refused: the guard only stops agents
 // from waking each other, and a human message lifts the pause:
 //   - in a row: the count starts again at 0 with every human message;
 //   - per hour and per day: "the moment the limit was reached" is the time of the Nth agent
@@ -24,14 +32,21 @@
 // The guard keeps no state of its own: every answer is worked out from the messages of the last
 // hours (Store.recentActivity), including the hub's own notices, which say whether a heads-up
 // was already given and how many pauses there were.
-import type { Participant } from './shared';
+import { ROOM_ID_PATTERN, type Participant } from './shared';
 
 export interface GuardLimits {
   perHour: number;
+  /** Infinity: no in-a-row limit (Workshop). */
   inARow: number;
   perDay: number;
 }
 export const GUARD_DEFAULTS: GuardLimits = { perHour: 60, inARow: 12, perDay: 300 };
+/** Workshop's own budget: no in-a-row limit, and far more an hour and a day (playground #2102). */
+export const WORKSHOP_DEFAULTS: GuardLimits = { perHour: 150, inARow: Number.POSITIVE_INFINITY, perDay: 1000 };
+/** The room with its own budget, unless GUARD_WORKSHOP_ROOM names another. */
+export const WORKSHOP_ROOM = 'workshop';
+/** Which budget a room's messages count toward. */
+export type GuardBudget = 'main' | 'workshop';
 /** At this share of the daily limit, the hub gives a heads-up. */
 export const HEADS_UP_SHARE = 0.8;
 export const HOUR_MS = 60 * 60 * 1000;
@@ -57,6 +72,28 @@ export function guardLimits(env: Record<string, string | undefined> = process.en
   };
 }
 
+/** Workshop's limits: GUARD_WORKSHOP_PER_HOUR and GUARD_WORKSHOP_PER_DAY, each a positive whole number, else its default. No in-a-row limit. */
+export function workshopLimits(env: Record<string, string | undefined> = process.env): GuardLimits {
+  return {
+    perHour: positive(env.GUARD_WORKSHOP_PER_HOUR, WORKSHOP_DEFAULTS.perHour),
+    inARow: WORKSHOP_DEFAULTS.inARow,
+    perDay: positive(env.GUARD_WORKSHOP_PER_DAY, WORKSHOP_DEFAULTS.perDay),
+  };
+}
+
+/** The id of the room with its own budget: GUARD_WORKSHOP_ROOM when it has the shape of a room id, else `workshop`. */
+export function workshopRoom(env: Record<string, string | undefined> = process.env): string {
+  const value = env.GUARD_WORKSHOP_ROOM?.trim();
+  return value && ROOM_ID_PATTERN.test(value) ? value : WORKSHOP_ROOM;
+}
+
+/** The budget a room's messages count toward. */
+export const budgetOf = (room: string, workshop: string = WORKSHOP_ROOM): GuardBudget => (room === workshop ? 'workshop' : 'main');
+
+/** A budget's limits from the settings. */
+export const limitsFor = (budget: GuardBudget, env: Record<string, string | undefined> = process.env): GuardLimits =>
+  (budget === 'workshop' ? workshopLimits(env) : guardLimits(env));
+
 /** The agent-message count at which the heads-up is given: 240 of 300. */
 export const headsUpAt = (limits: GuardLimits): number => Math.max(1, Math.ceil(limits.perDay * HEADS_UP_SHARE));
 
@@ -64,6 +101,8 @@ export const headsUpAt = (limits: GuardLimits): number => Math.max(1, Math.ceil(
 export interface ActivityRow {
   id: number;
   sender: string;
+  /** The room the message is in: it decides the budget it counts toward. */
+  room: string;
   created_at: string;
   /** The start of the text, for the hub's own messages only (to find its earlier notices); null for everyone else. */
   head: string | null;
@@ -81,6 +120,15 @@ export interface GuardCounts {
 export interface GuardState extends GuardCounts {
   /** The limit that holds wake-ups back, or null when they go out. */
   tripped: GuardLimit | null;
+}
+
+/**
+ * The rows one budget sees: agent and hub messages in its rooms, and every human message (a human
+ * who writes anywhere is around). `rows` from Store.recentActivity.
+ */
+export function rowsForBudget(rows: readonly ActivityRow[], budget: GuardBudget, roster: readonly Pick<Participant, 'name' | 'kind'>[], workshop: string = WORKSHOP_ROOM): ActivityRow[] {
+  const { humans } = kinds(roster);
+  return rows.filter((r) => humans.has(r.sender) || budgetOf(r.room, workshop) === budget);
 }
 
 /** How far back the guard and the chart need messages: the start of the first hour on the chart, which is a bit more than 24 hours. */
@@ -138,17 +186,22 @@ export const NOTICE_PREFIX = 'Guard: ';
 const PAUSE_PREFIX = `${NOTICE_PREFIX}wake-ups paused`;
 const HEADS_UP_PREFIX = `${NOTICE_PREFIX}heads-up`;
 
+/** « in Workshop» for the Workshop budget, nothing for the main one: the notices of the main budget read as before. */
+const whereOf = (budget: GuardBudget): string => (budget === 'workshop' ? ' in Workshop' : '');
+
 /** What the hub says when a message trips the guard. */
-export function pauseText(limit: GuardLimit, limits: GuardLimits): string {
+export function pauseText(limit: GuardLimit, limits: GuardLimits, budget: GuardBudget = 'main'): string {
+  const where = whereOf(budget);
   const why = limit === 'in-a-row' ? `${limits.inARow} agent messages in a row without a human`
-    : limit === 'hour' ? `${limits.perHour} agent messages in the last hour`
-    : `${limits.perDay} agent messages in the last 24 hours`;
-  return `${PAUSE_PREFIX}, ${why}. Write anything to continue.`;
+    : limit === 'hour' ? `${limits.perHour} agent messages${where} in the last hour`
+    : `${limits.perDay} agent messages${where} in the last 24 hours`;
+  return `${PAUSE_PREFIX}${where}, ${why}. Write anything to continue.`;
 }
 
 /** What the hub says at 80% of the daily limit. */
-export function headsUpText(day: number, limits: GuardLimits): string {
-  return `${HEADS_UP_PREFIX}: ${day} of ${limits.perDay} agent messages in the last 24 hours. Wake-ups pause at ${limits.perDay}; a message from a human lets them go on.`;
+export function headsUpText(day: number, limits: GuardLimits, budget: GuardBudget = 'main'): string {
+  const where = whereOf(budget);
+  return `${HEADS_UP_PREFIX}${where}: ${day} of ${limits.perDay} agent messages${where} in the last 24 hours. Wake-ups${where} pause at ${limits.perDay}; a message from a human lets them go on.`;
 }
 
 const hubSays = (rows: readonly ActivityRow[], prefix: string, since: number) =>
@@ -167,11 +220,11 @@ export type GuardNotice = { kind: 'pause'; limit: GuardLimit; text: string } | {
  * tripped); otherwise a heads-up when it brings the day to 80% of the limit, unless one was
  * already given in the last 24 hours.
  */
-export function noticeFor(before: GuardState, after: GuardState, limits: GuardLimits, warnedToday: boolean): GuardNotice | null {
-  if (!before.tripped && after.tripped) return { kind: 'pause', limit: after.tripped, text: pauseText(after.tripped, limits) };
+export function noticeFor(before: GuardState, after: GuardState, limits: GuardLimits, warnedToday: boolean, budget: GuardBudget = 'main'): GuardNotice | null {
+  if (!before.tripped && after.tripped) return { kind: 'pause', limit: after.tripped, text: pauseText(after.tripped, limits, budget) };
   if (after.tripped || warnedToday) return null;
   const at = headsUpAt(limits);
-  if (before.day < at && after.day >= at) return { kind: 'heads-up', text: headsUpText(after.day, limits) };
+  if (before.day < at && after.day >= at) return { kind: 'heads-up', text: headsUpText(after.day, limits, budget) };
   return null;
 }
 
@@ -190,6 +243,7 @@ export interface GuardHour {
   bySender: Record<string, number>;
 }
 export interface GuardReport {
+  /** The main budget: every room but Workshop. */
   limits: GuardLimits;
   now: GuardCounts;
   tripped: GuardLimit | null;
@@ -197,6 +251,14 @@ export interface GuardReport {
   hours: GuardHour[];
   /** How many times the guard paused wake-ups in the last 24 hours. */
   pausesToday: number;
+  /** Workshop's own budget, in short. `limits.inARow` is null: Workshop has none. Left out by older hubs. */
+  workshop?: {
+    room: string;
+    limits: { perHour: number; inARow: null; perDay: number };
+    now: GuardCounts;
+    tripped: GuardLimit | null;
+    pausesToday: number;
+  };
 }
 
 /** Agent messages per clock hour for the chart, oldest first. */
@@ -215,8 +277,24 @@ export function hourBuckets(rows: readonly ActivityRow[], roster: readonly Pick<
   return hours;
 }
 
-/** The answer of GET /api/guard. */
-export function guardReport(rows: readonly ActivityRow[], roster: readonly Pick<Participant, 'name' | 'kind'>[], limits: GuardLimits, now: number): GuardReport {
-  const { tripped, ...counts } = guardState(rows, roster, limits, now);
-  return { limits, now: counts, tripped, hours: hourBuckets(rows, roster, now), pausesToday: pausesIn24h(rows, now) };
+/** The answer of GET /api/guard: the main budget as before, and Workshop's in short. */
+export function guardReport(
+  rows: readonly ActivityRow[],
+  roster: readonly Pick<Participant, 'name' | 'kind'>[],
+  limits: GuardLimits,
+  now: number,
+  workshop: { room: string; limits: GuardLimits } = { room: WORKSHOP_ROOM, limits: WORKSHOP_DEFAULTS },
+): GuardReport {
+  const main = rowsForBudget(rows, 'main', roster, workshop.room);
+  const { tripped, ...counts } = guardState(main, roster, limits, now);
+  const shop = rowsForBudget(rows, 'workshop', roster, workshop.room);
+  const { tripped: shopTripped, ...shopCounts } = guardState(shop, roster, workshop.limits, now);
+  return {
+    limits, now: counts, tripped, hours: hourBuckets(main, roster, now), pausesToday: pausesIn24h(main, now),
+    workshop: {
+      room: workshop.room,
+      limits: { perHour: workshop.limits.perHour, inARow: null, perDay: workshop.limits.perDay },
+      now: shopCounts, tripped: shopTripped, pausesToday: pausesIn24h(shop, now),
+    },
+  };
 }
