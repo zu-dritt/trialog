@@ -208,7 +208,9 @@ export default function PhonePage() {
           onOpenMessage={openMessage} onOpenDecision={openDecision} />
       ) : screen?.kind === 'voice' ? (
         <VoiceScreen api={api} to={to} toLabel={toLabel} hints={hints} start={draft} onClose={close}
-          onSent={(m: Message) => { setDraft(''); go({ tab: 'chat', screen: null, msg: m.id }); }} />
+          onLeave={setDraft}
+          // Close first (steps back over the voice entry), so Back after sending doesn't reopen it.
+          onSent={(m: Message) => { setDraft(''); close(); go({ tab: 'chat', screen: null, msg: m.id }); }} />
       ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
           <Coming what={SCREEN_TITLE[screen.kind]} hub="/" hubLabel="Open the full hub" />

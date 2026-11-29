@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { CHAT_KEEP, SCREEN_ENTRY, bubbleText, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, bubbleText, clock, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
 import type { Poll } from '../lib/shared';
@@ -186,4 +186,11 @@ test('tidying marks only the words it added or changed', () => {
   const runs = tidyMarks('uh grok start round two tomorrow like nine', 'Grok, start round 2 tomorrow at 09:00.');
   assert.deepEqual(runs.filter((r) => r.changed).map((r) => r.text.trim()), ['2', 'at 09:00.']);
   assert.equal(runs.map((r) => r.text).join(''), 'Grok, start round 2 tomorrow at 09:00.');
+});
+
+test('the recording timer reads m:ss', () => {
+  assert.equal(clock(0), '0:00');
+  assert.equal(clock(7), '0:07');
+  assert.equal(clock(65), '1:05');
+  assert.equal(clock(600), '10:00');
 });
