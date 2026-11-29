@@ -174,7 +174,7 @@ describe('decisions', () => {
     expect(cfg.minGapMs).toBe(0);
     expect(cfg.streamIdleMs).toBe(60_000);
     expect(cfg.stopGraceMs).toBe(5_000);
-    expect(cfg.runsPerDay).toBe(20);
+    expect(cfg.runsPerDay).toBe(50);
     expect(cfg.quietMs).toBe(1_500);
     expect(cfg.heartbeatMs).toBe(20_000);
     expect(cfg.statusTtlSeconds).toBe(60);
