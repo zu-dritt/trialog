@@ -6,24 +6,27 @@
 // the exact message and Back works. The token is the hub page's own (localStorage «collabHubToken»),
 // which the iPhone app hands over from the Keychain.
 //
-// This is the shell only. Each tab and screen arrives in its own pull request; until then it shows
-// a plain «coming» note with a way to the same place on the full hub page.
+// All four tabs and the decision screen are built; the other screens (voice, search, paging) arrive
+// in their own pull requests and until then show a plain «coming» note with a way to the full hub page.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
-import { closeStep, historyStep, hubMessageHref, phoneHref, phoneRoute, type PhoneScreen, type PhoneTab } from '../../lib/phone';
+import { closeStep, historyStep, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { REPO } from '../links';
-import { Notice, Sheet, Title, makeApi } from './ui';
+import { Notice, Sheet, makeApi } from './ui';
+import { NeedsMe } from './needs-me';
+import { DecisionScreen } from './decision';
+import { Chat } from './chat';
 import { RoadmapTab } from './roadmap';
 import { ActivityTab } from './activity';
 
 const TOKEN_KEY = 'collabHubToken';
 
-const TABS: { id: PhoneTab; icon: string; label: string; hub: string }[] = [
-  { id: 'needs', icon: '◉', label: 'Needs me', hub: '/' },
-  { id: 'chat', icon: '✉', label: 'Chat', hub: '/' },
-  { id: 'roadmap', icon: '▤', label: 'Roadmap', hub: '/roadmap' },
-  { id: 'activity', icon: '◔', label: 'Activity', hub: '/' },
+const TABS: { id: PhoneTab; icon: string; label: string }[] = [
+  { id: 'needs', icon: '◉', label: 'Needs me' },
+  { id: 'chat', icon: '✉', label: 'Chat' },
+  { id: 'roadmap', icon: '▤', label: 'Roadmap' },
+  { id: 'activity', icon: '◔', label: 'Activity' },
 ];
 
 /** How long a close waits for the browser's popstate before it lets queued taps through anyway. */
@@ -31,7 +34,7 @@ const BACK_TIMEOUT_MS = 600;
 
 type Place = { tab: PhoneTab; screen: PhoneScreen | null; msg: number | null };
 
-const SCREEN_TITLE: Record<PhoneScreen['kind'], string> = { decision: 'Decision', voice: 'Voice', search: 'Search', paging: 'Paging' };
+const SCREEN_TITLE: Record<Exclude<PhoneScreen['kind'], 'decision'>, string> = { voice: 'Voice', search: 'Search', paging: 'Paging' };
 
 /** Clear of the notch, the home bar and, in landscape, the rounded sides. `px-5` stays the least. */
 const INSETS = {
@@ -72,12 +75,16 @@ export default function PhonePage() {
   const [token, setToken] = useState<string | null>(null);
   const [refused, setRefused] = useState(false);
   const [me, setMe] = useState<string | null>(null);
-  const [, setParticipants] = useState<Participant[]>([]);
+  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [answered, setAnswered] = useState<Answered[]>([]);
   const [failed, setFailed] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [tab, setTab] = useState<PhoneTab>('needs');
   const [screen, setScreen] = useState<PhoneScreen | null>(null);
   const [msg, setMsg] = useState<number | null>(null);
+  // The message being written and who it is for: kept here, so they survive a switch of tab.
+  const [draft, setDraft] = useState('');
+  const [to, setTo] = useState<string | null>(null);
 
   // Where the page is, also as a ref, so a navigation queued behind a close starts from the right place.
   const place = useRef<Place>({ tab: 'needs', screen: null, msg: null });
@@ -161,20 +168,24 @@ export default function PhonePage() {
     );
   }
 
-  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
+  const openMessage = (id: number) => go({ tab: 'chat', screen: null, msg: id });
+  const openDecision = (id: string) => go({ screen: { kind: 'decision', id } });
+  const onAnswered = (settled: Answered[]) => setAnswered((a) => [...a, ...settled]);
 
   return (
     <div className="flex h-dvh flex-col bg-bg text-fg" style={{ paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
-      <main className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-3 pb-4">
-        {tab === 'roadmap' ? <RoadmapTab api={api} repo={REPO} onVoice={() => go({ tab: 'chat', screen: { kind: 'voice' } })} /> : tab === 'activity' ? <ActivityTab api={api} repo={REPO} onPaging={() => go({ screen: { kind: 'paging' } })} /> : (
-          <>
-        <Title>{current.label}</Title>
-        {tab === 'chat' && msg ? (
-          <Coming what={`The chat, opened at message #${msg},`} hub={hubMessageHref(msg)} hubLabel={`Open #${msg} on the full hub`} />
+      {/* The chat scrolls its own list and keeps its message bar at the bottom; the other tabs scroll as a page. */}
+      <main className={`min-h-0 flex-1 ${tab === 'chat' ? '' : 'grid content-start gap-3 overflow-y-auto px-3 pb-4'}`}>
+        {tab === 'needs' ? (
+          <NeedsMe api={api} me={me} participants={participants} answered={answered} onAnswered={onAnswered} paused={!!screen}
+            onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
+        ) : tab === 'chat' ? (
+          <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
+            draft={draft} setDraft={setDraft} to={to} setTo={setTo} onOpenDecision={openDecision} />
+        ) : tab === 'roadmap' ? (
+          <RoadmapTab api={api} repo={REPO} onVoice={() => go({ tab: 'chat', screen: { kind: 'voice' } })} />
         ) : (
-          <Coming what={current.label === 'Needs me' ? '«Needs me»' : `The ${current.label.toLowerCase()}`} hub={current.hub} hubLabel="Open the full hub" />
-        )}
-          </>
+          <ActivityTab api={api} repo={REPO} onPaging={() => go({ screen: { kind: 'paging' } })} />
         )}
       </main>
 
@@ -187,7 +198,11 @@ export default function PhonePage() {
         ))}
       </nav>
 
-      {screen ? (
+      {screen?.kind === 'decision' ? (
+        // A key per decision: what was typed or sent on one card never carries over to the next.
+        <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} answered={answered} onClose={close} onAnswered={onAnswered}
+          onOpenMessage={openMessage} onOpenDecision={openDecision} />
+      ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
           <Coming what={SCREEN_TITLE[screen.kind]} hub="/" hubLabel="Open the full hub" />
         </Sheet>

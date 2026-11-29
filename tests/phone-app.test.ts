@@ -1,10 +1,13 @@
-// The phone app's pure helpers (lib/phone.ts): where an address leads, and back.
+// The phone app's pure helpers (lib/phone.ts): where an address leads, and back; what «Needs me» and the chat show.
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { SCREEN_ENTRY, brainOf, dayStartIn, closeStep, historyStep, hubMessageHref, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, prOf, screenParam, shortAgo, sparkPoints } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, brainOf, bubbleIsCut, bubbleText, closeStep, dayStartIn, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, pollsWaitingOn, prOf, screenParam, settledBy, shortAgo, sparkPoints, stillWaiting, uploadFailed } from '../lib/phone';
 import { mergeTimesOnDay } from '../lib/prs-today';
 import type { RoadmapItem } from '../lib/roadmap';
+import { agentChip } from '../app/m/needs-me';
+import type { ForYouItem } from '../lib/for-you';
+import type { Poll } from '../lib/shared';
 
 test('the address picks the tab and the screen; a message link opens the chat', () => {
   assert.deepEqual(phoneRoute(''), { tab: 'needs', screen: null, msg: null });
@@ -66,11 +69,90 @@ test('short ages for narrow rows', () => {
   assert.equal(shortAgo(-1), '—');
 });
 
+test('a decision prompt without the name it is addressed to', () => {
+  assert.equal(decisionText('@david Ship v0.3 build 52?'), 'Ship v0.3 build 52?');
+  assert.equal(decisionText('Ship v0.3 build 52 to @grok?'), 'Ship v0.3 build 52 to @grok?');
+  // Hyphenated names (NAME_PATTERN) and any case.
+  assert.equal(decisionText('@release-bot Tag v0.3?'), 'Tag v0.3?');
+  assert.equal(decisionText('@David Ship it?'), 'Ship it?');
+  assert.equal(decisionText('@ no name here'), '@ no name here');
+});
+
+test('polls wait on me while they are open, not mine and not voted on; oldest first', () => {
+  const poll = (id: string, creator: string, created_at: string, voters: string[] = [], closed_at: string | null = null): Poll =>
+    ({ id, message_id: 1, creator, question: id, options: [{ text: 'a', voters }], closed_at, created_at } as unknown as Poll);
+  const polls = [
+    poll('newer', 'grok', '2026-11-29T10:00:00Z'),
+    poll('older', 'claude', '2026-11-29T09:00:00Z'),
+    poll('mine', 'david', '2026-11-29T08:00:00Z'),
+    poll('voted', 'grok', '2026-11-29T08:00:00Z', ['david']),
+    poll('closed', 'grok', '2026-11-29T08:00:00Z', [], '2026-11-29T11:00:00Z'),
+  ];
+  assert.deepEqual(pollsWaitingOn(polls, 'david').map((p) => p.id), ['older', 'newer']);
+});
+
+test('an answer hides the decision and the wait its creator set with it, until the hub lists them anew', () => {
+  const item = (kind: ForYouItem['kind'], key: string, since: string): ForYouItem => ({ kind, key, text: key, href: null, since });
+  const decision = { ...item('decision', 'decision-dc_8', '2026-11-29T10:00:00Z'), decision: { id: 'dc_8' } };
+  const googleWait = item('flight', 'flight-google', '2026-11-29T10:02:00Z');
+  const grokWait = item('flight', 'flight-grok', '2026-11-29T10:01:00Z');
+  const items = [decision, googleWait, grokWait];
+
+  const settled = settledBy(items, decision, 'google');
+  assert.deepEqual(settled.map((s) => s.key), ['decision-dc_8', 'flight-google']);
+  assert.deepEqual(stillWaiting(items, settled).map((i) => i.key), ['flight-grok']);
+  // Google sets a new flight: its wait is back.
+  const later = item('flight', 'flight-google', '2026-11-29T10:30:00Z');
+  assert.deepEqual(stillWaiting([decision, later], settled).map((i) => i.key), ['flight-google']);
+
+  // A wait set long before the decision is about something else: it stays.
+  const oldWait = item('flight', 'flight-google', '2026-11-29T09:00:00Z');
+  assert.deepEqual(settledBy([decision, oldWait], decision, 'google').map((s) => s.key), ['decision-dc_8']);
+  // An old decision answered today: the agent's current wait, set hours later, is about something else.
+  const todaysWait = item('flight', 'flight-google', '2026-11-29T16:00:00Z');
+  assert.deepEqual(settledBy([decision, todaysWait], decision, 'google').map((s) => s.key), ['decision-dc_8']);
+  // Within ten minutes either side counts; just over does not.
+  assert.equal(settledBy([decision, item('flight', 'flight-google', '2026-11-29T09:50:00Z')], decision, 'google').length, 2);
+  assert.equal(settledBy([decision, item('flight', 'flight-google', '2026-11-29T10:10:00Z')], decision, 'google').length, 2);
+  assert.equal(settledBy([decision, item('flight', 'flight-google', '2026-11-29T10:10:01Z')], decision, 'google').length, 1);
+  // Unknown creator: only the decision.
+  assert.deepEqual(settledBy(items, decision, null).map((s) => s.key), ['decision-dc_8']);
+});
+
+test('an agent chip says silent when its heartbeat is grey', () => {
+  assert.equal(agentChip({ participant: 'grok', word: 'working', heartbeat: 'green' } as never), 'Grok · working');
+  assert.equal(agentChip({ participant: 'claude', word: 'working', heartbeat: 'grey' } as never, 'Claude'), 'Claude · silent');
+});
+
 test('the phone app has the hub page\'s name, so playground and live can be told apart', () => {
   assert.equal(hubName({}), 'Trialog');
   assert.equal(hubName({ HUB_NAME: '  Trialog Playground ' }), 'Trialog Playground');
   assert.equal(hubName({ HUB_NAME: '   ' }), 'Trialog');
   assert.equal(hubName({ HUB_NAME: 'x'.repeat(80) }).length, 60);
+});
+
+test('the chat merges each poll by id, oldest first, and keeps the latest', () => {
+  const m = (id: number, text = `m${id}`) => ({ id, text });
+  assert.deepEqual(mergeMessages([m(1), m(3)], [m(2), m(4)]).map((x) => x.id), [1, 2, 3, 4]);
+  // A newer copy wins (a poll's tally, an edit).
+  assert.equal(mergeMessages([m(1, 'old')], [m(1, 'new')])[0].text, 'new');
+  assert.deepEqual(mergeMessages([m(1), m(2), m(3)], [m(4)], 2).map((x) => x.id), [3, 4]);
+});
+
+test('a chat bubble shows a decision without its @name and cuts long text', () => {
+  assert.equal(bubbleText({ text: '@david Ship v0.3 build 52?', decision: { id: 'dc_1' } as never }), 'Ship v0.3 build 52?');
+  assert.equal(bubbleText({ text: '@grok have a look', decision: null }), '@grok have a look');
+  assert.equal(bubbleText({ text: 'x'.repeat(10), decision: null }, 4), 'xxxx…');
+  assert.equal(bubbleText({ text: '😀😀😀', decision: null }, 2), '😀😀…');
+  assert.equal(bubbleText({ text: '', decision: null }), '');
+});
+
+test('a linked message is shown, elsewhere (older or another room), or still loading', () => {
+  const list = [{ id: 40 }, { id: 41 }];
+  assert.equal(focusIn(list, null, true), 'none');
+  assert.equal(focusIn(list, 41, true), 'shown');
+  assert.equal(focusIn(list, 3, true), 'elsewhere');
+  assert.equal(focusIn([], 3, false), 'loading');
 });
 
 test('history: a screen pushes a marked entry; screen to screen keeps the mark; only a marked entry closes by going back', () => {
@@ -136,4 +218,35 @@ test('«today» starts at midnight in Zurich, whatever zone the phone is in', ()
   assert.equal(iso(dayStartIn(Date.parse('2026-11-30T00:10:00Z'), 'Europe/Zurich', '2026-11-29')), '2026-11-28T23:00:00.000Z');
   // Another zone, for the helper itself.
   assert.equal(iso(dayStartIn(Date.parse('2026-11-29T12:00:00Z'), 'America/New_York')), '2026-11-29T05:00:00.000Z');
+});
+
+test('at the chat\'s limit the count stays put but the newest id moves: the scroll follows the id', () => {
+  const full = Array.from({ length: CHAT_KEEP }, (_, i) => ({ id: i + 1 }));
+  const next = mergeMessages(full, [{ id: CHAT_KEEP + 1 }]);
+  assert.equal(next.length, full.length);
+  assert.notEqual(next[next.length - 1].id, full[full.length - 1].id);
+});
+
+test('an image the hub won\'t take is named before it is uploaded; a refused upload says which one', () => {
+  assert.equal(imageProblem({ name: 'a.png', type: 'image/png' }), null);
+  assert.equal(imageProblem({ name: 'b.webp', type: 'image/webp' }), null);
+  assert.equal(imageProblem({ name: 'unknown', type: '' }), null);
+  assert.match(imageProblem({ name: 'IMG_1.HEIC', type: 'image/heic' }) ?? '', /«IMG_1\.HEIC» can't be sent: only PNG, JPEG and WebP/);
+  assert.match(imageProblem({ name: '', type: 'application/pdf' }) ?? '', /^«This file»/);
+  assert.equal(uploadFailed('big.jpg', 'The image has more than 40 million pixels.'), '«big.jpg» wasn\'t sent: The image has more than 40 million pixels.');
+  assert.equal(uploadFailed('', 'x'), '«The image» wasn\'t sent: x');
+});
+
+test('a long bubble is cut with «More», and opened in full; a short one is never cut', () => {
+  const long = { text: 'word '.repeat(200).trim(), decision: null };
+  assert.equal(bubbleIsCut(long), true);
+  assert.equal([...bubbleText(long)].length, 601);
+  assert.equal(bubbleText(long, undefined, true), long.text);
+  const short = { text: 'Ship it?', decision: null };
+  assert.equal(bubbleIsCut(short), false);
+  assert.equal(bubbleText(short, undefined, true), 'Ship it?');
+  // Counted in characters, not code units, and after the «@name » of a decision is gone.
+  assert.equal(bubbleIsCut({ text: '😀😀😀', decision: null }, 3), false);
+  assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: { id: 'dc_1' } as never }, 3), false);
+  assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: null }, 3), true);
 });

@@ -1,5 +1,6 @@
 // The hub side of the bridge: the live stream in, and read ticks, flight, status and replies out,
 // all with the agent's own hub token. Nothing here keeps the token anywhere but in memory.
+import { messageByIdPath, replyParentFromList, type ReplyParent } from '../lib/hub-permit.ts';
 import { parseSse, type HubMessage } from './core.ts';
 
 /** The hub writes at least every 15 s; this much silence means the stream is stalled. */
@@ -38,6 +39,14 @@ export class Hub {
     if (res.status !== 200 || !data.me) throw new Error(`participants: ${res.status}`);
     const humans = new Set((data.participants ?? []).filter((p) => p.kind === 'human').map((p) => p.name));
     return { me: data.me, humans };
+  }
+
+  /** One earlier message, for a reply's parent. Null when it is missing or the hub refuses the read. */
+  async messageById(id: number, room: string): Promise<ReplyParent | null> {
+    if (!Number.isInteger(id) || id < 1) return null;
+    const res = await this.call('GET', messageByIdPath(id, room));
+    if (res.status !== 200) return null;
+    return replyParentFromList(id, res.data);
   }
 
   /** The newest message id, to start from when there is no saved position. */
