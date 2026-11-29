@@ -12,11 +12,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { closeStep, historyStep, hubMessageHref, phoneHref, phoneRoute, type PhoneScreen, type PhoneTab } from '../../lib/phone';
+import { REPO } from '../links';
 import { Notice, Sheet, Title, makeApi } from './ui';
 import { RoadmapTab } from './roadmap';
 
 const TOKEN_KEY = 'collabHubToken';
-const REPO = process.env.TRIALOG_REPO || null;
 
 const TABS: { id: PhoneTab; icon: string; label: string; hub: string }[] = [
   { id: 'needs', icon: '◉', label: 'Needs me', hub: '/' },

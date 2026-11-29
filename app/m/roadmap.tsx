@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import type { RoadmapItem } from '../../lib/roadmap';
 import { brainOf, noteWithoutBrain, phoneColumns, prOf } from '../../lib/phone';
+import { pullRequestUrl } from '../links';
 import { Btn, Dot, Notice, Title, colourOf, haptic, usePoll, type ApiFn } from './ui';
 
 type Col = 'now' | 'next' | 'done';
@@ -62,13 +63,17 @@ export function RoadmapTab({ api, repo, onVoice }: { api: ApiFn; repo: string | 
               <span className="inline-flex items-center gap-1.5">
                 {c.owner ? <><Dot colour={colourOf(c.owner)} />{cap(c.owner)}</> : 'Unclaimed'}{c.reviewer ? ` · review ${cap(c.reviewer)}` : ''}
               </span>
-              {pr && repo ? <a href={`https://github.com/${repo}/pull/${pr}`} className="text-accent">PR {pr}</a> : pr ? <span>PR {pr}</span> : null}
+              {pr && repo ? <a href={pullRequestUrl(repo, pr)} className="text-accent">PR {pr}</a> : pr ? <span>PR {pr}</span> : null}
             </div>
             <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : c.id)}
               className="cursor-pointer border-0 bg-transparent p-0 text-left text-[14.5px] font-semibold text-fg">{c.title}</button>
             {brain ? <span className="font-mono text-[10.5px] text-muted">Brain: {brain}</span> : null}
             {rest ? <span className="text-[12px] text-muted">{rest}</span> : null}
-            {c.progress !== null ? <span className="h-[5px] overflow-hidden rounded bg-line" aria-label={`${c.progress}% done`}><i className="block h-full bg-accent" style={{ width: `${c.progress}%` }} /></span> : null}
+            {c.progress !== null && c.column !== 'done' ? (
+              <span role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={c.progress} className="h-[5px] overflow-hidden rounded bg-line">
+                <i className="block h-full bg-accent" style={{ width: `${c.progress}%` }} />
+              </span>
+            ) : null}
             {expanded ? (
               <div className="grid gap-2">
                 {c.description ? <p className="m-0 whitespace-pre-wrap text-[13px]">{c.description}</p> : null}
