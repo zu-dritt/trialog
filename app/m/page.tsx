@@ -9,10 +9,12 @@
 // «Needs me», the chat and the decision screen are built; every other tab and screen arrives in its own
 // pull request and until then shows a plain «coming» note with a way to the same place on the full hub page.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Participant } from '../../lib/shared';
+import type { Message } from '../../lib/core';
+import { labelOf, type Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { closeStep, historyStep, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { Notice, Sheet, Title, makeApi } from './ui';
+import { VoiceScreen } from './voice';
 import { NeedsMe } from './needs-me';
 import { DecisionScreen } from './decision';
 import { Chat } from './chat';
@@ -168,6 +170,8 @@ export default function PhonePage() {
   const current = TABS.find((t) => t.id === tab) ?? TABS[0];
   const openMessage = (id: number) => go({ tab: 'chat', screen: null, msg: id });
   const openDecision = (id: string) => go({ screen: { kind: 'decision', id } });
+  const toLabel = to ? labelOf(to, participants) : 'everyone';
+  const hints = participants.flatMap((pt) => [pt.name, labelOf(pt.name, participants)]);
   const onAnswered = (settled: Answered[]) => setAnswered((a) => [...a, ...settled]);
 
   return (
@@ -179,7 +183,8 @@ export default function PhonePage() {
             onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
         ) : tab === 'chat' ? (
           <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
-            draft={draft} setDraft={setDraft} to={to} setTo={setTo} />
+            draft={draft} setDraft={setDraft} to={to} setTo={setTo}
+            onVoice={() => go({ screen: { kind: 'voice' } })} />
         ) : (
           <>
             <Title>{current.label}</Title>
@@ -201,6 +206,9 @@ export default function PhonePage() {
         // A key per decision: what was typed or sent on one card never carries over to the next.
         <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} onClose={close} onAnswered={onAnswered}
           onOpenMessage={openMessage} onOpenDecision={openDecision} />
+      ) : screen?.kind === 'voice' ? (
+        <VoiceScreen api={api} to={to} toLabel={toLabel} hints={hints} start={draft} onClose={close}
+          onSent={(m: Message) => { setDraft(''); go({ tab: 'chat', screen: null, msg: m.id }); }} />
       ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
           <Coming what={SCREEN_TITLE[screen.kind]} hub="/" hubLabel="Open the full hub" />
