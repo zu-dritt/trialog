@@ -1,6 +1,7 @@
 // The phone-first app (/m): small pure helpers its screens share, kept here so they can be tested
 // without a browser. Nothing in this file talks to the network or the store.
 import type { ForYouItem } from './for-you';
+import type { Message } from './core';
 import type { Poll } from './shared';
 
 /** The four tabs at the bottom of the phone app, in order. */
@@ -101,4 +102,34 @@ export function settledBy(items: readonly ForYouItem[], decision: ForYouItem, cr
   const wait = creator ? items.find((i) => i.kind === 'flight' && i.key === `flight-${creator}`) : undefined;
   if (wait && Date.parse(wait.since) >= Date.parse(decision.since) - WAIT_WITH_DECISION_MS) settled.push({ key: wait.key, since: wait.since });
   return settled;
+}
+
+/** How many messages the phone's chat keeps; older ones drop off the top. */
+export const CHAT_KEEP = 200;
+
+/** The chat after a poll: `got` merged into `list` by id (a newer copy wins), oldest first, the last `keep`. */
+export function mergeMessages<T extends Pick<Message, 'id'>>(list: readonly T[], got: readonly T[], keep: number = CHAT_KEEP): T[] {
+  const byId = new Map(list.map((m) => [m.id, m]));
+  for (const m of got) byId.set(m.id, m);
+  return [...byId.values()].sort((a, b) => a.id - b.id).slice(-keep);
+}
+
+/** Longer messages are cut on a phone, with «…»; the full text is on the hub page. */
+export const BUBBLE_MAX_CHARS = 600;
+
+/** What a chat bubble says: a decision without its «@name », long text cut, nothing for an image alone. */
+export function bubbleText(m: Pick<Message, 'text' | 'decision'>, max: number = BUBBLE_MAX_CHARS): string {
+  const text = m.decision ? decisionText(m.text) : m.text;
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : text;
+}
+
+/**
+ * Where a linked message is: in the loaded chat, not in it (older than what is loaded, or in
+ * another room: the phone shows the latest of Main only), or not known yet (still loading).
+ */
+export function focusIn(messages: readonly Pick<Message, 'id'>[], focus: number | null, loaded: boolean): 'none' | 'shown' | 'elsewhere' | 'loading' {
+  if (!focus) return 'none';
+  if (messages.some((m) => m.id === focus)) return 'shown';
+  return loaded ? 'elsewhere' : 'loading';
 }

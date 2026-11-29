@@ -1,8 +1,8 @@
-// The phone app's pure helpers (lib/phone.ts): where an address leads, and back; what «Needs me» shows.
+// The phone app's pure helpers (lib/phone.ts): where an address leads, and back; what «Needs me» and the chat show.
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { decisionText, hubMessageHref, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting } from '../lib/phone';
+import { bubbleText, decisionText, focusIn, hubMessageHref, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting } from '../lib/phone';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
 import type { Poll } from '../lib/shared';
@@ -111,4 +111,28 @@ test('the phone app has the hub page\'s name, so playground and live can be told
   assert.equal(hubName({ HUB_NAME: '  Trialog Playground ' }), 'Trialog Playground');
   assert.equal(hubName({ HUB_NAME: '   ' }), 'Trialog');
   assert.equal(hubName({ HUB_NAME: 'x'.repeat(80) }).length, 60);
+});
+
+test('the chat merges each poll by id, oldest first, and keeps the latest', () => {
+  const m = (id: number, text = `m${id}`) => ({ id, text });
+  assert.deepEqual(mergeMessages([m(1), m(3)], [m(2), m(4)]).map((x) => x.id), [1, 2, 3, 4]);
+  // A newer copy wins (a poll's tally, an edit).
+  assert.equal(mergeMessages([m(1, 'old')], [m(1, 'new')])[0].text, 'new');
+  assert.deepEqual(mergeMessages([m(1), m(2), m(3)], [m(4)], 2).map((x) => x.id), [3, 4]);
+});
+
+test('a chat bubble shows a decision without its @name and cuts long text', () => {
+  assert.equal(bubbleText({ text: '@david Ship v0.3 build 52?', decision: { id: 'dc_1' } as never }), 'Ship v0.3 build 52?');
+  assert.equal(bubbleText({ text: '@grok have a look', decision: null }), '@grok have a look');
+  assert.equal(bubbleText({ text: 'x'.repeat(10), decision: null }, 4), 'xxxx…');
+  assert.equal(bubbleText({ text: '😀😀😀', decision: null }, 2), '😀😀…');
+  assert.equal(bubbleText({ text: '', decision: null }), '');
+});
+
+test('a linked message is shown, elsewhere (older or another room), or still loading', () => {
+  const list = [{ id: 40 }, { id: 41 }];
+  assert.equal(focusIn(list, null, true), 'none');
+  assert.equal(focusIn(list, 41, true), 'shown');
+  assert.equal(focusIn(list, 3, true), 'elsewhere');
+  assert.equal(focusIn([], 3, false), 'loading');
 });
