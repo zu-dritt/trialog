@@ -54,7 +54,8 @@ export function useSpeech(draft: string, onText: (text: string) => void, hints: 
     r.interimResults = true;
     before.current = draftRef.current;
     r.onresult = (e) => {
-      const said = Array.from(e.results).map((x) => x[0]?.transcript ?? '').join(' ');
+      // Each chunk may come with its own leading or trailing space: trimmed, so the words join with one.
+      const said = Array.from(e.results).map((x) => (x[0]?.transcript ?? '').trim()).filter(Boolean).join(' ');
       onTextRef.current(withSpoken(before.current, said));
     };
     r.onerror = (e) => setError(e.error === 'not-allowed' ? 'The microphone is off for this page.' : `Speech stopped: ${e.error}`);
@@ -62,7 +63,14 @@ export function useSpeech(draft: string, onText: (text: string) => void, hints: 
     rec.current = r;
     setError('');
     setListening(true);
-    r.start();
+    try {
+      r.start();
+    } catch (e) {
+      // Refused at once (already started elsewhere, no permission): not listening after all.
+      rec.current = null;
+      setListening(false);
+      setError(`Speech could not start: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }, []);
 
   if (native.available) return { ...native, via: 'app' };
