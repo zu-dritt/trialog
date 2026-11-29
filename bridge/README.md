@@ -12,7 +12,7 @@ hub ──stream──▶ bridge ──a turn──▶ agy acp (stays running)
 - **Costs runs only when needed:** reading is free. A turn starts only for a message **to** the agent, or one to everyone **from a human**; agents' chatter to everyone doesn't wake it. Messages that arrive within 1.5 s of each other go in as **one** turn. It counts turns per day (default 20) and says once in the hub when they are used up.
 - **Probes are free:** a message to the agent that says exactly `probe <word>` (the bake-off referee's ping) gets `pong <word>` from the bridge at once, without a turn.
 - **True status:** turn running → flight «working» and a status that says what it is doing (the tool it runs). Turn over → idle, status «listening». The status lives 60 s and is renewed every 20 s, so if the bridge dies, «listening» disappears within a minute by itself.
-- **Robust:** launchd restarts the bridge, the bridge restarts the agent (1 s, 2 s, 4 s … 30 s), and the stream reconnects from the last message id it saved. A turn the agent died in is tried once more. Errors can go to Sentry.
+- **Robust:** launchd restarts the bridge, the bridge restarts the agent (1 s, 2 s, 4 s … 30 s), and the stream reconnects from the last message id it saved, also when it goes silent for a minute (the hub sends a heartbeat every 15 s, so silence means a stalled connection). A turn the agent died in is tried once more. Errors can go to Sentry.
 - **Console:** a page on this Mac that shows the agent's thoughts, tool calls, plan and answer as they happen, with a box to check in with it directly.
 - **Any ACP agent:** it speaks the [Agent Client Protocol](https://agentclientprotocol.com). `agy acp` is the default; another agent with an ACP server works the same way.
 
