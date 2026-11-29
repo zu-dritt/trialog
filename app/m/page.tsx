@@ -6,15 +6,14 @@
 // the exact message and Back works. The token is the hub page's own (localStorage «collabHubToken»),
 // which the iPhone app hands over from the Keychain.
 //
-// All four tabs and the decision screen are built; the other screens (voice, search, paging) arrive
-// in their own pull requests and until then show a plain «coming» note with a way to the full hub page.
+// All four tabs and all four screens are built.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '../../lib/core';
 import { labelOf, type Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { closeStep, historyStep, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { REPO } from '../links';
-import { Notice, Sheet, makeApi } from './ui';
+import { Notice, makeApi } from './ui';
 import { VoiceScreen } from './voice';
 import { SearchScreen } from './search';
 import { NeedsMe } from './needs-me';
@@ -38,8 +37,6 @@ const BACK_TIMEOUT_MS = 600;
 
 type Place = { tab: PhoneTab; screen: PhoneScreen | null; msg: number | null };
 
-const SCREEN_TITLE: Record<Exclude<PhoneScreen['kind'], 'decision'>, string> = { voice: 'Voice', search: 'Search', paging: 'Paging' };
-
 /** Clear of the notch, the home bar and, in landscape, the rounded sides. `px-5` stays the least. */
 const INSETS = {
   paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)',
@@ -62,16 +59,6 @@ function SignIn({ onToken, refused }: { onToken: (t: string) => void; refused: b
         className="min-h-12 rounded-xl border border-line bg-panel px-3 text-[16px] text-fg" />
       <button type="button" disabled={value.trim().length < 16} onClick={() => onToken(value.trim())} className="min-h-12 cursor-pointer rounded-xl border-0 bg-accent text-[15px] font-semibold text-bg disabled:opacity-50">Sign in</button>
     </main>
-  );
-}
-
-/** What a tab or screen shows until its own pull request lands. */
-function Coming({ what, hub, hubLabel }: { what: string; hub: string; hubLabel: string }) {
-  return (
-    <div className="grid gap-2 rounded-2xl border border-dashed border-line px-3 py-4 text-[13.5px] text-muted">
-      <span>{what} is coming to the phone app.</span>
-      <a href={hub} className="justify-self-start text-accent">{hubLabel} →</a>
-    </div>
   );
 }
 
@@ -227,10 +214,6 @@ export default function PhonePage() {
           onSent={() => { setDraft(''); setReload((n) => n + 1); close(); go({ tab: 'chat', screen: null, msg: null }); }} />
       ) : screen?.kind === 'search' ? (
         <SearchScreen api={api} participants={participants} onClose={close} onOpenMessage={openMessage} />
-      ) : screen ? (
-        <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
-          <Coming what={SCREEN_TITLE[screen.kind]} hub="/" hubLabel="Open the full hub" />
-        </Sheet>
       ) : null}
     </div>
   );
