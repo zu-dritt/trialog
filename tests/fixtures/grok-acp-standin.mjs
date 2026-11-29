@@ -4,7 +4,8 @@
 // SENDOK posts through the hub (as agy's own hub tool would) and reports send_message completed,
 // with a tool_call_update that carries only the id and status, as real ACP does. SENDFAIL is granted
 // send_message but the call fails and nothing is posted. SENDHIDDEN posts under a tool title the
-// connector does not know. All three end the turn with no text.
+// connector does not know. All three end the turn with no text; with HANG as well, they post and
+// then never end the turn.
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
@@ -53,7 +54,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     inflight = message.id;
     const text = message.params.prompt.map((part) => part.text).join('');
     if (text.includes('CRASH')) process.exit(3);
-    if (text.includes('HANG')) {
+    if (text.includes('HANG') && !text.includes('SEND')) {
       note('hang');
       return;
     }
@@ -112,6 +113,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
           body: JSON.stringify({ text: 'ready', to: 'david', reply_to: replyTo }),
         });
         update({ sessionUpdate: 'tool_call_update', toolCallId: 's1', status: 'completed' });
+      }
+      if (text.includes('HANG')) {
+        note('hang');
+        return;
       }
       if (inflight === null) return;
       const id = inflight;

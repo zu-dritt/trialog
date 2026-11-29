@@ -659,6 +659,21 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     expect(connector.snapshot().runsUsed).toBe(1);
   });
 
+  for (const mode of ['SENDOK', 'SENDHIDDEN']) {
+    it(`posts no timeout note when the turn already posted before it timed out (${mode})`, async () => {
+      const { hub, connector, standinLog } = await start({ turnTimeoutMs: 600, stopGraceMs: 200, quietMs: 40 });
+      await until(() => connector.snapshot().agentUp);
+      hub.add({ sender: 'david', recipient: 'google', text: `${mode} HANG after posting`, room: 'main', reply_to: null });
+      await until(() => hub.messages.some((m) => m.sender === 'google' && m.text === 'ready'), 5000);
+      await until(() => readFileSync(standinLog, 'utf8').includes('hang'), 5000);
+      await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy, 5000);
+      await new Promise((r) => setTimeout(r, 300));
+      const ours = hub.messages.filter((m) => m.sender === 'google');
+      expect(ours.map((m) => m.text)).toEqual(['ready']);
+      expect(connector.snapshot().runsUsed).toBe(1);
+    });
+  }
+
   it('does not follow up a turn whose send_message completed (hub #1905)', async () => {
     const { hub, connector, logPath } = await start({ quietMs: 40 });
     await until(() => connector.snapshot().agentUp);

@@ -462,10 +462,14 @@ export class GrokConnector {
     return false;
   }
 
-  /** One short note per turn when the turn timeout stopped the agent. */
+  /**
+   * One short note per turn when the turn timeout stopped the agent. None when the turn already
+   * posted: send_message completed before the timeout, or our reply is on the hub.
+   */
   private async postTimeoutNote(batch: HubMessage[]): Promise<void> {
     if (this.timeoutNoted) return;
     this.timeoutNoted = true;
+    if (await this.posted(batch)) return;
     try {
       await this.postReply(batch, timeoutNote(this.cfg.turnTimeoutMs));
     } catch (e) {
