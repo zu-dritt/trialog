@@ -142,11 +142,16 @@ export function mergeMessages<T extends Pick<Message, 'id'>>(list: readonly T[],
 /** Longer messages are cut on a phone, with «…»; the full text is on the hub page. */
 export const BUBBLE_MAX_CHARS = 600;
 
-/** What a chat bubble says: a decision without its «@name », long text cut, nothing for an image alone. */
-export function bubbleText(m: Pick<Message, 'text' | 'decision'>, max: number = BUBBLE_MAX_CHARS): string {
+/** What a chat bubble says: a decision without its «@name », long text cut unless `full`, nothing for an image alone. */
+export function bubbleText(m: Pick<Message, 'text' | 'decision'>, max: number = BUBBLE_MAX_CHARS, full = false): string {
   const text = m.decision ? decisionText(m.text) : m.text;
   const chars = [...text];
-  return chars.length > max ? `${chars.slice(0, max).join('')}…` : text;
+  return !full && chars.length > max ? `${chars.slice(0, max).join('')}…` : text;
+}
+
+/** Whether a bubble is cut short, so it needs «More». */
+export function bubbleIsCut(m: Pick<Message, 'text' | 'decision'>, max: number = BUBBLE_MAX_CHARS): boolean {
+  return [...(m.decision ? decisionText(m.text) : m.text)].length > max;
 }
 
 /**

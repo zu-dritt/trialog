@@ -179,7 +179,7 @@ export default function PhonePage() {
             onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
         ) : tab === 'chat' ? (
           <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
-            draft={draft} setDraft={setDraft} to={to} setTo={setTo} />
+            draft={draft} setDraft={setDraft} to={to} setTo={setTo} onOpenDecision={openDecision} />
         ) : (
           <>
             <Title>{current.label}</Title>

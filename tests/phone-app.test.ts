@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { CHAT_KEEP, SCREEN_ENTRY, bubbleText, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, uploadFailed } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, bubbleIsCut, bubbleText, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, uploadFailed } from '../lib/phone';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
 import type { Poll } from '../lib/shared';
@@ -184,4 +184,18 @@ test('an image the hub won\'t take is named before it is uploaded; a refused upl
   assert.match(imageProblem({ name: '', type: 'application/pdf' }) ?? '', /^«This file»/);
   assert.equal(uploadFailed('big.jpg', 'The image has more than 40 million pixels.'), '«big.jpg» wasn\'t sent: The image has more than 40 million pixels.');
   assert.equal(uploadFailed('', 'x'), '«The image» wasn\'t sent: x');
+});
+
+test('a long bubble is cut with «More», and opened in full; a short one is never cut', () => {
+  const long = { text: 'word '.repeat(200).trim(), decision: null };
+  assert.equal(bubbleIsCut(long), true);
+  assert.equal([...bubbleText(long)].length, 601);
+  assert.equal(bubbleText(long, undefined, true), long.text);
+  const short = { text: 'Ship it?', decision: null };
+  assert.equal(bubbleIsCut(short), false);
+  assert.equal(bubbleText(short, undefined, true), 'Ship it?');
+  // Counted in characters, not code units, and after the «@name » of a decision is gone.
+  assert.equal(bubbleIsCut({ text: '😀😀😀', decision: null }, 3), false);
+  assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: { id: 'dc_1' } as never }, 3), false);
+  assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: null }, 3), true);
 });
