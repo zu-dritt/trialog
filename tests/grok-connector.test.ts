@@ -132,7 +132,9 @@ describe('decisions', () => {
     }, { cwd: dir, home: dir });
     expect(cfg.hubToken).toBe(TOKEN);
     expect(cfg.rooms).toEqual(['main', 'workshop', 'brainstorm']);
-    expect(cfg.minGapMs).toBe(120_000);
+    expect(cfg.minGapMs).toBe(0);
+    expect(cfg.streamIdleMs).toBe(60_000);
+    expect(cfg.stopGraceMs).toBe(5_000);
     expect(cfg.runsPerDay).toBe(20);
     expect(cfg.quietMs).toBe(1_500);
     expect(cfg.heartbeatMs).toBe(20_000);
@@ -269,6 +271,7 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
   afterEach(async () => {
     delete process.env.LEAK_MARKER;
     delete process.env.GROK_STANDIN_LOG;
+    delete process.env.GROK_STANDIN_IGNORE_TERM;
     await stop?.();
     stop = null;
     for (const file of leaks) {
@@ -302,6 +305,8 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
       quietMs: 80,
       maxWaitMs: 2_000,
       turnTimeoutMs: 30_000,
+      stopGraceMs: 5_000,
+      streamIdleMs: 60_000,
       heartbeatMs: 60_000,
       statusTtlSeconds: 60,
       statePath,
@@ -397,9 +402,10 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy);
     const gap = connector.snapshot().gapMs;
     expect(gap).toBeGreaterThan(300);
+    const seen = hub.calls.length;
     const t0 = Date.now();
     hub.add({ sender: 'david', recipient: 'google', text: 'second', room: 'main', reply_to: null });
-    await new Promise((r) => setTimeout(r, 80));
+    await until(() => hub.calls.slice(seen).some((c) => c.path === '/api/flight' && c.body.state === 'working' && c.body.text === 'building'));
     expect(connector.snapshot().runsUsed).toBe(1);
     await until(() => connector.snapshot().runsUsed === 2, 4000);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(gap - 250);
@@ -506,6 +512,49 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     })).status).toBe(204);
     await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy);
     expect(hub.messages.some((m) => m.sender === 'google')).toBe(false);
+  });
+
+  it('reconnects a stream that sends nothing', async () => {
+    const { hub, connector } = await start({ streamIdleMs: 400 });
+    await until(() => hub.opened.length === 1);
+    await until(() => hub.opened.length >= 2, 5000);
+    expect(hub.opened[1].since).toBe(hub.opened[0].since);
+    hub.add({ sender: 'referee', recipient: 'google', text: 'probe afterquiet', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.text === 'pong afterquiet'));
+    expect(connector.snapshot().runsUsed).toBe(0);
+  });
+
+  it('kills an agent that ignores SIGTERM and takes the next message', async () => {
+    process.env.GROK_STANDIN_IGNORE_TERM = '1';
+    const { hub, connector, standinLog } = await start({ turnTimeoutMs: 300, stopGraceMs: 400, quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'HANG forever', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy, 5000);
+    expect(readFileSync(standinLog, 'utf8')).toContain('term');
+    await until(() => connector.snapshot().agentUp, 5000);
+    hub.add({ sender: 'david', recipient: 'google', text: 'after the hang', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.startsWith('Got #')), 5000);
+    expect(connector.snapshot().runsUsed).toBe(2);
+  });
+
+  it('tries a crashed turn once after restart, and drops it the second time', async () => {
+    const wake = msg(4, 'david', 'google', 'from a crash');
+    const initial = [msg(1, 'david', null, 'old'), msg(2, 'david', null, 'old'), msg(3, 'david', null, 'old'), wake];
+    const first = await start({ quietMs: 40 }, { initial, state: { cursors: { main: 4 }, inflight: [wake] } });
+    await until(() => first.connector.snapshot().runsUsed === 1 && !first.connector.snapshot().busy);
+    const saved = JSON.parse(readFileSync(first.dir + '/state.json', 'utf8')) as { retried?: number[] };
+    expect(saved.retried).toContain(4);
+    await stop?.();
+    stop = null;
+
+    const again = msg(4, 'david', 'google', 'from a crash');
+    const second = await start({ quietMs: 40 }, {
+      initial,
+      state: { cursors: { main: 4 }, inflight: [again], retried: [4] },
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(second.connector.snapshot().runsUsed).toBe(0);
+    expect(second.hub.messages.some((m) => m.sender === 'google')).toBe(false);
   });
 });
 

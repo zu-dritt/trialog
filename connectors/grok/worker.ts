@@ -18,6 +18,8 @@ export interface WorkerOptions {
   args: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
+  /** SIGKILL this long after SIGTERM if the process is still there. */
+  killAfterMs?: number;
   onEvent?: (event: WorkerEvent) => void;
   onStderr?: (line: string) => void;
   onExit?: (code: number | null) => void;
@@ -44,6 +46,8 @@ export class AcpWorker {
   private sessionId: string | null = null;
   private turnText = '';
   private exited = false;
+  private stopping = false;
+  private killTimer: ReturnType<typeof setTimeout> | null = null;
   private opts: WorkerOptions;
 
   constructor(opts: WorkerOptions) {
@@ -92,14 +96,27 @@ export class AcpWorker {
     this.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } });
   }
 
+  /** SIGTERM, then SIGKILL if the process is still there. A stuck agent must not hold the only turn slot. */
   stop(): void {
+    if (this.exited || this.stopping) return;
     const pid = this.child?.pid;
     if (!pid) return;
+    this.stopping = true;
     try {
       process.kill(pid, 'SIGTERM');
     } catch {
-      /* already gone */
+      return;
     }
+    const wait = this.opts.killAfterMs ?? 5_000;
+    this.killTimer = setTimeout(() => {
+      if (this.exited) return;
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }, wait);
+    this.killTimer.unref?.();
   }
 
   private request(method: string, params: unknown): Promise<unknown> {
@@ -121,6 +138,10 @@ export class AcpWorker {
   private fail(error: Error, code: number | null = null): void {
     if (this.exited) return;
     this.exited = true;
+    if (this.killTimer) {
+      clearTimeout(this.killTimer);
+      this.killTimer = null;
+    }
     const waiting = [...this.pending.values()];
     this.pending.clear();
     this.opts.onExit?.(code);

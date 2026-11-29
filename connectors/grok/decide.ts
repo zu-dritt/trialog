@@ -15,12 +15,17 @@ export interface HubMessage {
 /** Defaults the bake-off slot depends on. A test locks each one. */
 export const DEFAULT_ROOMS = ['main', 'workshop', 'brainstorm'] as const;
 export const DEFAULT_RUNS_PER_DAY = 20;
-export const DEFAULT_MIN_GAP_MS = 120_000;
+/** No gap unless one is configured. A 2-minute gap was a precaution, not an agy error anyone has seen. */
+export const DEFAULT_MIN_GAP_MS = 0;
 export const DEFAULT_QUIET_MS = 1_500;
 export const DEFAULT_MAX_WAIT_MS = 10_000;
 export const DEFAULT_HEARTBEAT_MS = 20_000;
 export const DEFAULT_STATUS_TTL_S = 60;
 export const DEFAULT_CONSOLE_PORT = 4547;
+/** The hub sends a stream comment every 15 s. Silence longer than this means the connection is dead. */
+export const DEFAULT_STREAM_IDLE_MS = 60_000;
+/** After SIGTERM, SIGKILL if the agent is still there. */
+export const DEFAULT_STOP_GRACE_MS = 5_000;
 
 /** Flight text while a turn runs. The hub's chip word is «building» for a working flight, unless the text says review. */
 export const FLIGHT_BUILDING = 'building';

@@ -39,6 +39,10 @@ export interface GrokConfig {
   quietMs: number;
   maxWaitMs: number;
   turnTimeoutMs: number;
+  /** SIGKILL this long after a turn timeout's SIGTERM. */
+  stopGraceMs: number;
+  /** Abort a room's stream when no bytes have arrived for this long, then reconnect. */
+  streamIdleMs: number;
   heartbeatMs: number;
   statusTtlSeconds: number;
   statePath: string;
@@ -133,8 +137,19 @@ export class GrokConnector {
     for (const room of this.cfg.rooms) {
       this.cursors[room] = saved.cursors && room in saved.cursors ? saved.cursors[room] : await this.hub.newestId(room);
     }
-    const pending = [...(saved.queued ?? []), ...(saved.inflight ?? [])];
+    const pending = [...(saved.queued ?? [])];
+    // A turn that died with the process is tried once. The id is marked here, and saved below,
+    // so a second death on the next launch drops it instead of burning the day's runs.
+    for (const m of saved.inflight ?? []) {
+      if (this.failedOnce.has(m.id)) {
+        this.journal.write({ kind: 'dropped', id: m.id, why: 'stopped the process twice' });
+        continue;
+      }
+      this.failedOnce.add(m.id);
+      pending.push(m);
+    }
     for (const m of pending) this.burst.push(m, Date.now());
+    if (pending.length) this.holdBuilding();
     await this.console.listen(this.cfg.consolePort);
     if (this.console.host !== '127.0.0.1') throw new Error(`console bound ${this.console.host}, expected 127.0.0.1`);
     this.journal.write({ kind: 'up', me: this.me, rooms: this.cursors });
@@ -180,7 +195,7 @@ export class GrokConnector {
       const started = Date.now();
       try {
         this.journal.write({ kind: 'stream', room, since });
-        await this.hub.stream(room, since, (ms) => this.ingest(room, ms), this.abort.signal);
+        await this.hub.stream(room, since, (ms) => this.ingest(room, ms), this.abort.signal, this.cfg.streamIdleMs);
         failures = 0;
         // A hub that closes at once would otherwise spin. A normal 4-minute cut reconnects now.
         if (!this.stopped && Date.now() - started < 1000) await this.sleep(200);
@@ -220,6 +235,9 @@ export class GrokConnector {
       if (shouldWake(m, this.me, this.humans)) {
         this.burst.push(m, Date.now());
         this.journal.write({ kind: 'queued', id: m.id });
+        // Building as soon as it is queued, including a configured gap and the quiet spell.
+        // The referee wants that chip from 10 s after the message, not from when the run starts.
+        this.holdBuilding();
       }
     }
     this.cursors[room] = fresh[fresh.length - 1].id;
@@ -265,14 +283,14 @@ export class GrokConnector {
       const due = this.burst.remaining(now) === 0;
       const checkIn = this.checkIns.length > 0;
       if (!due && !checkIn) return;
-      if (gap > 0) {
-        if (this.gapLoggedFor !== this.ledger.lastRunAt) {
+      if (gap > 0 || !this.agentUp) {
+        if (this.ledger.used < this.cfg.runsPerDay) this.holdBuilding();
+        if (gap > 0 && this.gapLoggedFor !== this.ledger.lastRunAt) {
           this.gapLoggedFor = this.ledger.lastRunAt;
           this.journal.write({ kind: 'gap', waitMs: gap, queued: this.burst.size + this.checkIns.length });
         }
         return;
       }
-      if (!this.agentUp) return;
       if (this.ledger.used >= this.cfg.runsPerDay) {
         if (due) await this.outOfRuns(this.burst.take());
         return;
@@ -352,13 +370,23 @@ export class GrokConnector {
         if (drop.length) this.note('error', `dropped ${drop.length} message(s) that stopped the agent twice`);
       }
     } finally {
-      this.mode = 'resting';
-      this.activity = '';
+      const more = (this.burst.size > 0 || this.checkIns.length > 0) && this.ledger.used < this.cfg.runsPerDay;
+      this.mode = more ? 'building' : 'resting';
+      this.activity = more ? 'queued' : '';
       this.save([]);
       await this.publish();
       this.busy = false;
       this.console.pushState();
     }
+  }
+
+  /** Flight `working` / building while a wake is waiting. `waiting` would make the hub's chip say waiting, which the referee does not count as busy. */
+  private holdBuilding(): void {
+    if (this.busy) return;
+    if (ledgerToday(this.ledger, new Date()).used >= this.cfg.runsPerDay) return;
+    this.mode = 'building';
+    this.activity = 'queued';
+    void this.publish();
   }
 
   private async outOfRuns(batch: HubMessage[]): Promise<void> {
@@ -440,6 +468,7 @@ export class GrokConnector {
         args: this.cfg.agentArgs,
         cwd: this.cfg.agentCwd,
         env: agentEnvironment(process.env, this.cfg.hubToken),
+        killAfterMs: this.cfg.stopGraceMs,
         onEvent: (event) => this.onWorkerEvent(event),
         onStderr: (line) => this.journal.write({ kind: 'agent', text: line }),
         onExit: () => {

@@ -13,6 +13,8 @@ import {
   DEFAULT_ROOMS,
   DEFAULT_RUNS_PER_DAY,
   DEFAULT_STATUS_TTL_S,
+  DEFAULT_STOP_GRACE_MS,
+  DEFAULT_STREAM_IDLE_MS,
 } from './decide.ts';
 
 function env(name: string, fallback: string | undefined, source: Readonly<Record<string, string | undefined>>): string {
@@ -60,6 +62,8 @@ export function loadConfig(source: Readonly<Record<string, string | undefined>>,
     quietMs: num('GROK_QUIET_SECONDS', DEFAULT_QUIET_MS / 1000, source) * 1000,
     maxWaitMs: num('GROK_MAX_WAIT_SECONDS', DEFAULT_MAX_WAIT_MS / 1000, source) * 1000,
     turnTimeoutMs: num('GROK_TURN_MINUTES', 20, source) * 60_000,
+    stopGraceMs: num('GROK_STOP_GRACE_SECONDS', DEFAULT_STOP_GRACE_MS / 1000, source) * 1000,
+    streamIdleMs: num('GROK_STREAM_IDLE_SECONDS', DEFAULT_STREAM_IDLE_MS / 1000, source) * 1000,
     heartbeatMs: num('GROK_HEARTBEAT_SECONDS', DEFAULT_HEARTBEAT_MS / 1000, source) * 1000,
     statusTtlSeconds: Math.min(1800, Math.max(30, Math.round(ttl))),
     statePath: env('GROK_STATE', join(dir, 'state.json'), source),

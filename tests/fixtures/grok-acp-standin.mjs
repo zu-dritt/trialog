@@ -10,6 +10,9 @@ const note = (line) => {
 };
 
 note(process.env.LEAK_MARKER ? 'LEAKED' : 'clean');
+if (process.env.GROK_STANDIN_IGNORE_TERM === '1') {
+  process.on('SIGTERM', () => note('term'));
+}
 
 const out = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 let nextId = 1000;
@@ -46,6 +49,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     inflight = message.id;
     const text = message.params.prompt.map((part) => part.text).join('');
     if (text.includes('CRASH')) process.exit(3);
+    if (text.includes('HANG')) {
+      note('hang');
+      return;
+    }
     if (text.includes('SLOW')) await new Promise((resolve) => setTimeout(resolve, 400));
     const update = (sessionUpdate) => out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'grok-standin', update: sessionUpdate } });
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Reading.' } });

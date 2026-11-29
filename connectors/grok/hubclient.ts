@@ -74,25 +74,50 @@ export class HubClient {
 
   /**
    * Follows one room from `since` until the hub says bye (it cuts the stream after about 4 minutes),
-   * the connection drops, or `signal` aborts. Each `messages` event is handed over in order.
+   * the connection drops, `signal` aborts, or no bytes arrive for `idleMs`. The hub writes a comment
+   * every 15 s when it has nothing else, so a minute of silence means this room has gone deaf.
+   * Any byte, including that comment, resets the idle clock. Each `messages` event is handed over in order.
    */
-  async stream(room: string, since: number, onMessages: (ms: HubMessage[]) => Promise<void>, signal: AbortSignal): Promise<void> {
-    const res = await fetch(`${this.url}/api/stream?since=${since}&room=${encodeURIComponent(room)}`, {
-      headers: { Authorization: `Bearer ${this.token}`, Accept: 'text/event-stream' },
-      signal,
-    });
-    if (res.status !== 200 || !res.body) throw new Error(`stream ${room} failed (${res.status})`);
-    const decoder = new TextDecoder();
-    let buffer = '';
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-      buffer += decoder.decode(chunk, { stream: true });
-      const { events, rest } = parseSse(buffer);
-      buffer = rest;
-      for (const e of events) {
-        if (e.event === 'messages') await onMessages(JSON.parse(e.data) as HubMessage[]);
-        else if (e.event === 'error') throw new Error(`stream ${room} sent an error`);
-        else if (e.event === 'bye') return;
+  async stream(room: string, since: number, onMessages: (ms: HubMessage[]) => Promise<void>, signal: AbortSignal, idleMs: number): Promise<void> {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', stop, { once: true });
+    let idle = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bump = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        idle = true;
+        controller.abort();
+      }, idleMs);
+    };
+    bump();
+    try {
+      const res = await fetch(`${this.url}/api/stream?since=${since}&room=${encodeURIComponent(room)}`, {
+        headers: { Authorization: `Bearer ${this.token}`, Accept: 'text/event-stream' },
+        signal: controller.signal,
+      });
+      if (res.status !== 200 || !res.body) throw new Error(`stream ${room} failed (${res.status})`);
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        bump();
+        buffer += decoder.decode(chunk, { stream: true });
+        const { events, rest } = parseSse(buffer);
+        buffer = rest;
+        for (const e of events) {
+          if (e.event === 'messages') await onMessages(JSON.parse(e.data) as HubMessage[]);
+          else if (e.event === 'error') throw new Error(`stream ${room} sent an error`);
+          else if (e.event === 'bye') return;
+        }
       }
+    } catch (e) {
+      if (idle && !signal.aborted) throw new Error(`stream ${room} went quiet`);
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
     }
   }
 }
