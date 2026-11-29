@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AcpAgent, defaultPolicy, eventOf, textOf, type AgentEvent } from '../bridge/acp.ts';
 import { Bridge } from '../bridge/bridge.ts';
+import { Hub } from '../bridge/hub.ts';
 import { Batch, backoffMs, budgetFor, flightText, parseSse, probeReply, promptFor, replyOf, wakes, type HubMessage } from '../bridge/core.ts';
 import { sentryTarget } from '../bridge/sentry.ts';
 
@@ -188,6 +189,56 @@ const until = async (check: () => boolean, ms = 8000) => {
     await new Promise((r) => setTimeout(r, 25));
   }
 };
+
+describe('the hub stream', () => {
+  /** A stream that sends one batch, then `sends a heartbeat comment every `everyMs` (or nothing), and says bye after `byeMs`. */
+  async function streamServer(opts: { everyMs?: number; byeMs?: number }): Promise<{ url: string; close: () => void }> {
+    const timers: ReturnType<typeof setInterval>[] = [];
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`event: messages\ndata: ${JSON.stringify([msg(1, 'david', 'claude')])}\n\n`);
+      if (opts.everyMs) timers.push(setInterval(() => res.write(': heartbeat\n\n'), opts.everyMs));
+      if (opts.byeMs) timers.push(setTimeout(() => res.end('event: bye\ndata: {}\n\n'), opts.byeMs));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    return { url: `http://127.0.0.1:${port}`, close: () => { timers.forEach(clearInterval); server.closeAllConnections(); server.close(); } };
+  }
+
+  it('drops a stream that goes silent, so the bridge reconnects instead of going deaf', async () => {
+    const srv = await streamServer({});
+    try {
+      const got: number[] = [];
+      const started = Date.now();
+      await expect(new Hub(srv.url, 'fake-token').stream('main', 0, (ms) => { got.push(...ms.map((m) => m.id)); }, new AbortController().signal, 300))
+        .rejects.toThrow('no data for 0.3 s');
+      expect(got).toEqual([1]);
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      srv.close();
+    }
+  });
+
+  it('keeps a quiet stream that still sends heartbeats, until the hub says bye', async () => {
+    const srv = await streamServer({ everyMs: 100, byeMs: 900 });
+    try {
+      await expect(new Hub(srv.url, 'fake-token').stream('main', 0, () => {}, new AbortController().signal, 300)).resolves.toBeUndefined();
+    } finally {
+      srv.close();
+    }
+  });
+
+  it('stops quietly when the bridge itself aborts', async () => {
+    const srv = await streamServer({ everyMs: 100 });
+    const abort = new AbortController();
+    try {
+      setTimeout(() => abort.abort(), 200);
+      await expect(new Hub(srv.url, 'fake-token').stream('main', 0, () => {}, abort.signal, 5000)).rejects.not.toThrow('no data');
+    } finally {
+      srv.close();
+    }
+  });
+});
 
 describe('the bridge, end to end with a fake hub and a fake agent', () => {
   let stop: (() => Promise<void>) | null = null;
