@@ -19,12 +19,15 @@ import {
   retryDelay,
   shouldWake,
   statusForTurn,
+  timeoutNote,
   waitForGap,
   type HubMessage,
 } from '../connectors/grok/decide.ts';
 import { loadConfig, readHubToken, startupLines } from '../connectors/grok/main.ts';
 
 const TOKEN = 'grok-connector-test-token';
+/** The stand-in agent's own hub credential, as agy's hub tool has one. Same participant, another token. */
+const AGENT_TOKEN = 'standin-agent-hub-tool-token';
 const STANDIN = join(__dirname, 'fixtures', 'grok-acp-standin.mjs');
 const humans = new Set(['david']);
 
@@ -143,6 +146,11 @@ describe('decisions', () => {
     expect(permit({ toolCall: { title: 'notes.md', kind: 'think' }, options: both })).toBe('once');
   });
 
+  it('names the turn limit in the timeout note', () => {
+    expect(timeoutNote(20 * 60_000)).toBe('My turn timed out after 20 min, so I have no answer. Ask again if you still need one.');
+    expect(timeoutNote(300)).toContain('after 1 s,');
+  });
+
   it('strips the hub token from logs and from the agent environment', () => {
     expect(redact(`header ${TOKEN} tail`, [TOKEN])).toBe('header [redacted] tail');
     const env = agentEnvironment({ PATH: '/usr/bin', LEAK_MARKER: TOKEN, GROK_HUB_TOKEN: TOKEN, KEEP: 'fine' }, TOKEN);
@@ -215,7 +223,7 @@ function fakeHub(initial: HubMessage[] = []) {
 
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+    if (req.headers.authorization !== `Bearer ${TOKEN}` && req.headers.authorization !== `Bearer ${AGENT_TOKEN}`) {
       res.writeHead(401).end();
       return;
     }
@@ -253,7 +261,9 @@ function fakeHub(initial: HubMessage[] = []) {
       }
       if (url.pathname === '/api/messages' && req.method === 'GET') {
         const room = url.searchParams.get('room') ?? 'main';
-        return json({ messages: messages.filter((m) => m.room === room).slice(-1) });
+        const since = url.searchParams.get('since');
+        const inRoom = messages.filter((m) => m.room === room);
+        return json({ messages: since === null ? inRoom.slice(-1) : inRoom.filter((m) => m.id > Number(since)) });
       }
       if (url.pathname === '/api/messages' && req.method === 'POST') {
         return json({
@@ -304,6 +314,8 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     delete process.env.GROK_STANDIN_LOG;
     delete process.env.GROK_STANDIN_IGNORE_TERM;
     delete process.env.GROK_STANDIN_KEEP_QUIET;
+    delete process.env.GROK_STANDIN_HUB;
+    delete process.env.GROK_STANDIN_HUB_TOKEN;
     await stop?.();
     stop = null;
     for (const file of leaks) {
@@ -324,6 +336,8 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     const standinLog = join(dir, 'standin.log');
     if (opts.state) writeFileSync(statePath, JSON.stringify(opts.state));
     process.env.GROK_STANDIN_LOG = standinLog;
+    process.env.GROK_STANDIN_HUB = `http://127.0.0.1:${port}`;
+    process.env.GROK_STANDIN_HUB_TOKEN = AGENT_TOKEN;
     leaks.push(logPath, statePath, standinLog);
     const connector = new GrokConnector({
       hubUrl: `http://127.0.0.1:${port}`,
@@ -563,6 +577,11 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     hub.add({ sender: 'david', recipient: 'google', text: 'HANG forever', room: 'main', reply_to: null });
     await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy, 5000);
     expect(readFileSync(standinLog, 'utf8')).toContain('term');
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.includes('timed out')), 5000);
+    const notes = hub.messages.filter((m) => m.sender === 'google' && m.text.includes('timed out'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0].reply_to).toBe(2);
+    expect(notes[0].recipient).toBe('david');
     await until(() => connector.snapshot().agentUp, 5000);
     hub.add({ sender: 'david', recipient: 'google', text: 'after the hang', room: 'main', reply_to: null });
     await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.startsWith('Got #')), 5000);
@@ -624,6 +643,68 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     expect(connector.snapshot().runsUsed).toBe(2);
     stayedBuildingUntil(hub.calls, 'was refused');
     await until(() => !connector.snapshot().busy);
+  });
+
+  it('says once that a turn timed out, and does not follow it up', async () => {
+    const { hub, connector } = await start({ turnTimeoutMs: 300, stopGraceMs: 200, quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'HANG please', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google'), 5000);
+    await until(() => !connector.snapshot().busy, 5000);
+    await new Promise((r) => setTimeout(r, 300));
+    const ours = hub.messages.filter((m) => m.sender === 'google');
+    expect(ours).toHaveLength(1);
+    expect(ours[0].text).toBe('My turn timed out after 1 s, so I have no answer. Ask again if you still need one.');
+    expect(ours[0].reply_to).toBe(2);
+    expect(connector.snapshot().runsUsed).toBe(1);
+  });
+
+  for (const mode of ['SENDOK', 'SENDHIDDEN']) {
+    it(`posts no timeout note when the turn already posted before it timed out (${mode})`, async () => {
+      const { hub, connector, standinLog } = await start({ turnTimeoutMs: 600, stopGraceMs: 200, quietMs: 40 });
+      await until(() => connector.snapshot().agentUp);
+      hub.add({ sender: 'david', recipient: 'google', text: `${mode} HANG after posting`, room: 'main', reply_to: null });
+      await until(() => hub.messages.some((m) => m.sender === 'google' && m.text === 'ready'), 5000);
+      await until(() => readFileSync(standinLog, 'utf8').includes('hang'), 5000);
+      await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy, 5000);
+      await new Promise((r) => setTimeout(r, 300));
+      const ours = hub.messages.filter((m) => m.sender === 'google');
+      expect(ours.map((m) => m.text)).toEqual(['ready']);
+      expect(connector.snapshot().runsUsed).toBe(1);
+    });
+  }
+
+  it('does not follow up a turn whose send_message completed (hub #1905)', async () => {
+    const { hub, connector, logPath } = await start({ quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'SENDOK reply ready', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text === 'ready'));
+    await until(() => !connector.snapshot().busy);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(connector.snapshot().runsUsed).toBe(1);
+    expect(hub.messages.filter((m) => m.sender === 'google')).toHaveLength(1);
+    expect(kinds(logPath).some((e) => e.kind === 'turn' && e.followUp)).toBe(false);
+  });
+
+  it('follows up a turn whose send_message was granted but failed', async () => {
+    const { hub, connector } = await start({ quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'SENDFAIL reply ready', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.startsWith('Got ')));
+    expect(connector.snapshot().runsUsed).toBe(2);
+    expect(hub.messages.some((m) => m.sender === 'google' && m.text === 'ready')).toBe(false);
+  });
+
+  it('does not follow up a turn that posted under a tool title it does not know', async () => {
+    const { hub, connector, logPath } = await start({ quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'SENDHIDDEN reply ready', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text === 'ready'));
+    await until(() => !connector.snapshot().busy);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(connector.snapshot().runsUsed).toBe(1);
+    expect(hub.messages.filter((m) => m.sender === 'google')).toHaveLength(1);
+    expect(kinds(logPath).some((e) => e.kind === 'info' && String(e.text).includes('hub has our reply'))).toBe(true);
   });
 });
 

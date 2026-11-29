@@ -9,7 +9,7 @@ import { permit, type PermissionRequest } from './decide.ts';
 export type WorkerEvent =
   | { kind: 'text'; text: string }
   | { kind: 'thought'; text: string }
-  | { kind: 'tool'; title: string; status: string }
+  | { kind: 'tool'; id: string; title: string; status: string }
   | { kind: 'plan'; text: string }
   | { kind: 'permission'; title: string; outcome: string; allowed: boolean };
 
@@ -45,6 +45,8 @@ export class AcpWorker {
   private pending = new Map<number, Pending>();
   private sessionId: string | null = null;
   private turnText = '';
+  /** Tool titles by toolCallId. A `tool_call_update` usually carries only the id and the new status. */
+  private toolTitles = new Map<string, string>();
   private exited = false;
   private stopping = false;
   private killTimer: ReturnType<typeof setTimeout> | null = null;
@@ -81,6 +83,7 @@ export class AcpWorker {
   async prompt(text: string): Promise<{ stopReason: string; text: string }> {
     if (!this.sessionId) throw new Error('agent not started');
     this.turnText = '';
+    this.toolTitles.clear();
     const res = (await this.request('session/prompt', {
       sessionId: this.sessionId,
       prompt: [{ type: 'text', text }],
@@ -191,9 +194,13 @@ export class AcpWorker {
       return;
     }
     if (type === 'tool_call' || type === 'tool_call_update') {
+      const id = String(update.toolCallId ?? '');
+      const given = typeof update.title === 'string' ? update.title : '';
+      if (id && given) this.toolTitles.set(id, given);
       this.opts.onEvent?.({
         kind: 'tool',
-        title: String(update.title ?? ''),
+        id,
+        title: given || (id ? this.toolTitles.get(id) ?? '' : ''),
         status: String(update.status ?? (type === 'tool_call' ? 'pending' : '')),
       });
       return;
