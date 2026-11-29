@@ -141,7 +141,7 @@ const SHOP: GuardLimits = { perHour: 8, inARow: Number.POSITIVE_INFINITY, perDay
 
 test('Workshop: its own limits from GUARD_WORKSHOP_PER_HOUR and GUARD_WORKSHOP_PER_DAY, no in-a-row limit, and its room', () => {
   assert.deepEqual(workshopLimits({}), WORKSHOP_DEFAULTS);
-  assert.deepEqual(WORKSHOP_DEFAULTS, { perHour: 1000, inARow: Number.POSITIVE_INFINITY, perDay: 1000 });
+  assert.deepEqual(WORKSHOP_DEFAULTS, { perHour: 150, inARow: Number.POSITIVE_INFINITY, perDay: 1000 });
   assert.deepEqual(workshopLimits({ GUARD_WORKSHOP_PER_HOUR: '2000', GUARD_WORKSHOP_PER_DAY: ' 5000 ' }), { perHour: 2000, inARow: Number.POSITIVE_INFINITY, perDay: 5000 });
   for (const bad of ['0', '-1', 'lots', '']) assert.deepEqual(workshopLimits({ GUARD_WORKSHOP_PER_HOUR: bad, GUARD_WORKSHOP_PER_DAY: bad }), WORKSHOP_DEFAULTS, bad);
   // The main limits never read the Workshop settings, nor the other way round.

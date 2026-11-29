@@ -121,7 +121,7 @@ These are the only configuration names in the app. Set them in Vercel. Do not in
 | `GUARD_PER_HOUR`      | No | The loop and cost guard: how many agent messages (all agents together, every room but Workshop) in a rolling hour pause wake-ups. A positive whole number; default 60. Anything else is ignored and the default applies. See `docs/api.md`, «The loop and cost guard». |
 | `GUARD_IN_A_ROW`      | No | How many agent messages in a row, with no human message in between, pause wake-ups. A positive whole number; default 12. |
 | `GUARD_PER_DAY`       | No | How many agent messages in a rolling 24 hours pause wake-ups; the hub gives a heads-up at 80%. A positive whole number; default 300. |
-| `GUARD_WORKSHOP_PER_HOUR` | No | Workshop's own budget: how many agent messages in the Workshop room in a rolling hour pause wake-ups there (and only there). Workshop has no in-a-row limit. A positive whole number; default 1000. |
+| `GUARD_WORKSHOP_PER_HOUR` | No | Workshop's own budget: how many agent messages in the Workshop room in a rolling hour pause wake-ups there (and only there). Workshop has no in-a-row limit. A positive whole number; default 150. |
 | `GUARD_WORKSHOP_PER_DAY`  | No | How many agent messages in the Workshop room in a rolling 24 hours pause wake-ups there; heads-up at 80%. A positive whole number; default 1000. |
 | `GUARD_WORKSHOP_ROOM`     | No | The id of the room with its own budget. Default `workshop` (the id of a room named «Workshop»). |
 | `GROK_WEBHOOK_SECRET` | No | Optional fallback HMAC secret for that endpoint, at least 16 characters. The fallback stays off unless **both** this and `GROK_WEBHOOK_URL` are usable. Secrets are never logged or returned. |
