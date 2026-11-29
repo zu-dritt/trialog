@@ -6,7 +6,7 @@
 // A shell command that only mentions a hub tool («git grep roadmap», «MCP Tool roadmap; rm -rf ~»)
 // is not that tool. Execute, edit, delete and move stay refused, except the read-only hub tools
 // below: reading messages, reading the roadmap, and Agree or Object on a decision card.
-import { MCP_TOOLS } from './mcp.ts';
+import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
 
 /** The hub's MCP tool names, in the order the server lists them. */
 export const HUB_TOOL_NAMES: readonly string[] = MCP_TOOLS.map((tool) => tool.name);
@@ -19,6 +19,8 @@ export const HUB_TOOL_NAMES: readonly string[] = MCP_TOOLS.map((tool) => tool.na
 export const READ_ONLY_HUB_TOOLS = ['read_messages', 'roadmap', 'decide'] as const;
 
 const READ_ONLY = new Set<string>(READ_ONLY_HUB_TOOLS);
+/** agy may name the hub `trialog` (the configured server) or by the MCP server name. */
+const HUB_SERVERS = new Set([MCP_SERVER.name, 'trialog'].map((name) => name.trim().toLowerCase()));
 const NAMES = [...HUB_TOOL_NAMES].sort((a, b) => b.length - a.length).join('|');
 const PREFIX = String.raw`(?:mcp tool\s+|trialog\s*[:/_.-]\s*)`;
 const TAIL = String.raw`(?:\s*\([^()]*\))?`;
@@ -86,7 +88,8 @@ function readableExecute(req: PermissionRequest): boolean {
   const raw = mcpCall(req.toolCall?.rawInput);
   if (raw) {
     const tool = canonical(raw.tool);
-    const ourServer = raw.server === '' || raw.server === 'trialog';
+    // No ServerName: the tool name is all agy sent. A present name counts only for this hub.
+    const ourServer = raw.server === '' || HUB_SERVERS.has(raw.server);
     return ourServer && tool !== null && READ_ONLY.has(tool);
   }
   const named = prefixedHubTool(req.toolCall?.title ?? '');

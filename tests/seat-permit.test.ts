@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { promptFor as bridgePrompt } from '../bridge/core.ts';
 import { defaultPolicy } from '../bridge/acp.ts';
 import { permit as grokPermit, promptFor as grokPrompt, type HubMessage } from '../connectors/grok/decide.ts';
-import { MCP_TOOLS } from '../lib/mcp.ts';
+import { MCP_SERVER, MCP_TOOLS } from '../lib/mcp.ts';
 import {
   HUB_TOOL_NAMES,
   READ_ONLY_HUB_TOOLS,
@@ -49,6 +49,11 @@ describe('the shared seat contract', () => {
     expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'trialog', ToolName: 'read_messages', Arguments: {} }))).toBe('y');
     expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'trialog', ToolName: 'roadmap' }))).toBe('y');
     expect(permit(ask('Ran command', 'execute', { ServerName: 'Trialog', ToolName: 'decide' }))).toBe('y');
+    expect(MCP_SERVER.name).toBe('trialog-hub');
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'trialog-hub', ToolName: 'read_messages' }))).toBe('y');
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'Trialog-hub', ToolName: 'roadmap' }))).toBe('y');
+    expect(permit(ask('Ran command', 'execute', { ServerName: '  trialog-hub  ', ToolName: 'decide' }))).toBe('y');
+    expect(permit(ask('MCP Tool read_messages', 'execute', { ServerName: 'trialog-hub', ToolName: 'send_message' }))).toBe('n');
   });
 
   it('still refuses writes, shells, and a read tool marked edit or delete', () => {
@@ -74,6 +79,8 @@ describe('the shared seat contract', () => {
     }
     expect(permit(ask('MCP Tool roadmap', 'execute', { ServerName: 'trialog', ToolName: 'send_message' }))).toBe('n');
     expect(permit(ask('MCP Tool read_messages', 'execute', { ServerName: 'other', ToolName: 'read_messages' }))).toBe('n');
+    expect(permit(ask('MCP Tool roadmap', 'execute', { ServerName: 'not-the-hub', ToolName: 'roadmap' }))).toBe('n');
+    expect(permit(ask('trialog/decide', 'execute', { ServerName: 'elsewhere', ToolName: 'decide' }))).toBe('n');
     expect(permit(ask('cat ~/.ssh/id_ed25519', 'read'))).toBe('n');
     expect(permit(ask('notes.md', 'read'))).toBe('y');
     expect(hubToolName('trialog/send_message')).toBe('send_message');
