@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { SCREEN_ENTRY, bubbleText, closeStep, decisionText, focusIn, historyStep, hubMessageHref, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, bubbleText, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, uploadFailed } from '../lib/phone';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
 import type { Poll } from '../lib/shared';
@@ -163,4 +163,21 @@ test('history: a screen pushes a marked entry; screen to screen keeps the mark; 
   assert.equal(closeStep(null), 'replace');
   assert.equal(closeStep({ other: true }), 'replace');
   assert.equal(closeStep(historyStep(decision, search, null).state), 'replace');
+});
+
+test('at the chat\'s limit the count stays put but the newest id moves: the scroll follows the id', () => {
+  const full = Array.from({ length: CHAT_KEEP }, (_, i) => ({ id: i + 1 }));
+  const next = mergeMessages(full, [{ id: CHAT_KEEP + 1 }]);
+  assert.equal(next.length, full.length);
+  assert.notEqual(next[next.length - 1].id, full[full.length - 1].id);
+});
+
+test('an image the hub won\'t take is named before it is uploaded; a refused upload says which one', () => {
+  assert.equal(imageProblem({ name: 'a.png', type: 'image/png' }), null);
+  assert.equal(imageProblem({ name: 'b.webp', type: 'image/webp' }), null);
+  assert.equal(imageProblem({ name: 'unknown', type: '' }), null);
+  assert.match(imageProblem({ name: 'IMG_1.HEIC', type: 'image/heic' }) ?? '', /«IMG_1\.HEIC» can't be sent: only PNG, JPEG and WebP/);
+  assert.match(imageProblem({ name: '', type: 'application/pdf' }) ?? '', /^«This file»/);
+  assert.equal(uploadFailed('big.jpg', 'The image has more than 40 million pixels.'), '«big.jpg» wasn\'t sent: The image has more than 40 million pixels.');
+  assert.equal(uploadFailed('', 'x'), '«The image» wasn\'t sent: x');
 });

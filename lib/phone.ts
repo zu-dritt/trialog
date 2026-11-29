@@ -3,6 +3,7 @@
 import type { ForYouItem } from './for-you';
 import type { Message } from './core';
 import type { Poll } from './shared';
+import { IMAGE_TYPES } from './shared';
 
 /** The four tabs at the bottom of the phone app, in order. */
 export const PHONE_TABS = ['needs', 'chat', 'roadmap', 'activity'] as const;
@@ -155,4 +156,19 @@ export function focusIn(messages: readonly Pick<Message, 'id'>[], focus: number 
   if (!focus) return 'none';
   if (messages.some((m) => m.id === focus)) return 'shown';
   return loaded ? 'elsewhere' : 'loading';
+}
+
+/**
+ * Why an image can't be sent, before it is uploaded, or null. The server decides by content; this
+ * only catches a file that says it is something else (a HEIC, a PDF), with its name, so the person
+ * knows which one. A file without a type is left to the server.
+ */
+export function imageProblem(file: { name: string; type: string }): string | null {
+  if (!file.type || (IMAGE_TYPES as readonly string[]).includes(file.type)) return null;
+  return `«${file.name || 'This file'}» can't be sent: only PNG, JPEG and WebP images can.`;
+}
+
+/** An upload the hub turned down, with the image's name in front of the hub's own reason. */
+export function uploadFailed(name: string, reason: string): string {
+  return `«${name || 'The image'}» wasn't sent: ${reason}`;
 }

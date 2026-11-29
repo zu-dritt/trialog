@@ -9,7 +9,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '../../lib/core';
 import type { Attachment, Participant } from '../../lib/shared';
 import { MAIN_ROOM, MAX_ATTACHMENTS_PER_MESSAGE, labelOf } from '../../lib/shared';
-import { bubbleText, focusIn, hubMessageHref, mergeMessages } from '../../lib/phone';
+import { bubbleText, focusIn, hubMessageHref, imageProblem, mergeMessages, uploadFailed } from '../../lib/phone';
+import type { Poll } from '../../lib/shared';
+import { withPolls } from '../polls';
 import { uploadRequest, useImageLoader } from '../attachments';
 import { colourOf, haptic, Notice, Title, type ApiFn } from './ui';
 
@@ -42,9 +44,12 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState('');
+  // Two kinds of trouble, kept apart: the next poll clears its own, never a failed send or vote.
+  const [pollError, setPollError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [sheet, setSheet] = useState(false);
-  const [picked, setPicked] = useState<{ file: File; url: string }[]>([]);
+  // Picked images; `id` once uploaded, so a retry after a failed send doesn't upload them again.
+  const [picked, setPicked] = useState<{ file: File; url: string; id?: string }[]>([]);
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLOListElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -63,16 +68,15 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
     const run = async () => {
       if (document.visibilityState === 'hidden') return;
       try {
-        const path = since ? `/api/messages?room=${MAIN_ROOM}&since=${since}` : `/api/messages?room=${MAIN_ROOM}&limit=${LIMIT}`;
-        const { messages: got } = (await (await api(path)).json()) as { messages: Message[] };
+        // polls=1, as on the hub page: the tallies of polls further up change too, not only new messages.
+        const path = since ? `/api/messages?room=${MAIN_ROOM}&since=${since}&polls=1` : `/api/messages?room=${MAIN_ROOM}&limit=${LIMIT}&polls=1`;
+        const { messages: got, polls = [] } = (await (await api(path)).json()) as { messages: Message[]; polls?: Poll[] };
         if (!alive) return;
-        if (got.length) {
-          since = Math.max(since, ...got.map((m) => m.id));
-          setMessages((list) => mergeMessages(list, got));
-        }
+        if (got.length) since = Math.max(since, ...got.map((m) => m.id));
+        if (got.length || polls.length) setMessages((list) => withPolls(mergeMessages(list, got), polls));
         setLoaded(true);
-        setError('');
-      } catch (e) { if (alive) setError(e instanceof Error ? e.message : String(e)); }
+        setPollError('');
+      } catch (e) { if (alive) setPollError(e instanceof Error ? e.message : String(e)); }
     };
     void run();
     const t = setInterval(run, POLL_MS);
@@ -87,13 +91,15 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
   const scrolledTo = useRef<number | null>(null);
   const toEnd = useCallback(() => { listRef.current?.lastElementChild?.scrollIntoView({ block: 'end' }); }, []);
   const pinToEnd = () => { if (atEnd.current && where !== 'shown') toEnd(); };
+  // Keyed on the newest id, not the count: once the chat keeps CHAT_KEEP messages the count stays put.
+  const newest = messages[messages.length - 1]?.id ?? 0;
   useEffect(() => {
     if (where === 'shown' && scrolledTo.current !== focus) {
       scrolledTo.current = focus;
       atEnd.current = false;
       listRef.current?.querySelector(`[data-id="${focus}"]`)?.scrollIntoView({ block: 'center' });
     } else if (atEnd.current) toEnd();
-  }, [messages.length, focus, where, toEnd]);
+  }, [newest, focus, where, toEnd]);
 
   // Picked images are object URLs until sent; free them when the chat goes away.
   const pickedRef = useRef(picked);
@@ -117,14 +123,19 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
         : await api(`/api/polls/${encodeURIComponent(m.poll.id)}/vote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ option }) });
       const { poll } = (await res.json()) as { poll: Message['poll'] };
       setMessages((list) => list.map((x) => (x.id === m.id ? { ...x, poll } : x)));
+      setActionError('');
       haptic('light');
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { setActionError(e instanceof Error ? e.message : String(e)); }
   };
 
   const pick = (list: FileList | null) => {
     if (!list) return;
     // Copied now: the input is cleared right after (so the same image can be picked again), which empties its list.
-    const chosen = [...list];
+    const all = [...list];
+    // A file that isn't an image the hub takes is said at once, by name, and left out.
+    const problems = all.map(imageProblem).filter((x): x is string => !!x);
+    const chosen = all.filter((f) => !imageProblem(f));
+    setActionError(problems.join(' '));
     setPicked((p) => [...p, ...chosen.slice(0, MAX_ATTACHMENTS_PER_MESSAGE - p.length).map((file) => ({ file, url: URL.createObjectURL(file) }))]);
     setSheet(false);
   };
@@ -132,13 +143,24 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
   const send = async () => {
     const text = draft.trim();
     if ((!text && !picked.length) || sending) return;
-    setSending(true); setError('');
+    setSending(true); setActionError('');
     try {
+      // Every image first, then the message. The same upload as the hub page: an image over the size
+      // limit is drawn smaller first. One that is already up keeps its id (an hour, then the hub drops it).
       const ids: string[] = [];
-      // The same upload as the hub page: an image over the size limit is drawn smaller first.
       for (const p of picked) {
-        const res = await api('/api/attachments', await uploadRequest(p.file));
-        ids.push(((await res.json()) as { id: string }).id);
+        if (p.id) { ids.push(p.id); continue; }
+        const problem = imageProblem(p.file);
+        if (problem) throw new Error(problem);
+        let id: string;
+        try {
+          const res = await api('/api/attachments', await uploadRequest(p.file));
+          id = ((await res.json()) as { id: string }).id;
+        } catch (e) {
+          throw new Error(uploadFailed(p.file.name, e instanceof Error ? e.message : String(e)));
+        }
+        ids.push(id);
+        setPicked((list) => list.map((x) => (x === p ? { ...x, id } : x)));
       }
       const body: Record<string, unknown> = { text, ...(to ? { to } : {}), ...(ids.length ? { attachments: ids } : {}) };
       const { message } = (await (await api('/api/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json()) as { message: Message };
@@ -148,7 +170,7 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
       picked.forEach((p) => URL.revokeObjectURL(p.url));
       setPicked([]);
       haptic('success');
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setSending(false); }
+    } catch (e) { setActionError(e instanceof Error ? e.message : String(e)); } finally { setSending(false); }
   };
 
   const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -201,7 +223,7 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
           );
         })}
       </ol>
-      <div className="px-3"><Notice text={error} /></div>
+      <div className="px-3"><Notice text={actionError || pollError} /></div>
 
       {/* The message bar. */}
       <div className="grid gap-2 border-t border-line bg-panel px-2.5 pb-2 pt-2">
