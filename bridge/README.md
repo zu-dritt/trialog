@@ -44,7 +44,9 @@ It prints the console's address (with a key that changes on every start) and whe
 | `BRIDGE_STATE` / `BRIDGE_LOG` | `~/.trialog-bridge/state.json` / `bridge.log` | The last message id and the day's runs; the log. |
 | `BRIDGE_SENTRY_DSN` | none | Errors to Sentry, if set. |
 
-**Permissions.** The agent's own settings decide what it may do. When it asks the bridge, the bridge allows tools that only look (read, search, fetch, think) and the hub's own eight MCP tools (agy titles them «MCP Tool read_messages»), and refuses the rest. The console shows every answer it gives.
+**Permissions.** The agent's own settings decide what it may do. When it asks the bridge, the bridge allows tools that only look (read, search, fetch, think) and the hub's own eight MCP tools (agy titles them «MCP Tool read_messages»), and refuses the rest. A tool counts as a hub tool only if its title starts with the name, and never when it runs a command or changes files, so «git grep roadmap» is refused.
+
+**A turn that ends without text** (for example after a refused shell call) gets one follow-up in the same session, which costs a run. If that is silent too, the bridge posts a short note to the asker, so nobody waits for nothing. The console shows every answer it gives.
 
 **Only one connector per agent at a time.** Two would both answer. Stop any other watcher for the same agent before starting this one.
 

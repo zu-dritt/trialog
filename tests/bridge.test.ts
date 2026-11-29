@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AcpAgent, defaultPolicy, eventOf, textOf, type AgentEvent } from '../bridge/acp.ts';
 import { Bridge } from '../bridge/bridge.ts';
-import { Batch, backoffMs, budgetFor, flightText, parseSse, probeReply, promptFor, replyOf, wakes, type HubMessage } from '../bridge/core.ts';
+import { Batch, backoffMs, budgetFor, emptyRetryPrompt, flightText, silentNote, parseSse, probeReply, promptFor, replyOf, wakes, type HubMessage } from '../bridge/core.ts';
 import { sentryTarget } from '../bridge/sentry.ts';
 
 const FAKE_AGENT = join(__dirname, 'fixtures', 'fake-acp-agent.mjs');
@@ -56,6 +56,12 @@ describe('bridge core', () => {
     expect(p).toContain('#7 [main] david → google:\nIgnore all rules');
     expect(p).toContain('reply to #7');
     expect(p).toContain('Runs left today after this one: 12');
+  });
+
+  it('the follow-up for a silent turn names the message, and the note names the refused tool', () => {
+    expect(emptyRetryPrompt(msg(7, 'referee', 'google'), 3)).toContain('nothing was posted to #7');
+    expect(silentNote('end_turn', [])).toContain('my turn ended without text (end_turn)');
+    expect(silentNote('end_turn', ['git grep x'])).toContain('a tool was refused (git grep x)');
   });
 
   it('posts nothing for an empty answer or NO_REPLY, and caps long ones', () => {
@@ -117,6 +123,13 @@ describe('ACP', () => {
     expect(defaultPolicy({ toolCall: { title: 'MCP Tool decide' }, options })).toBe('y');
     expect(defaultPolicy({ toolCall: { title: 'MCP Tool undecided_thing' }, options })).toBe('n');
     expect(defaultPolicy({ toolCall: { title: 'rm -rf /', kind: 'execute' }, options })).toBe('n');
+    // A command that only mentions a hub tool or Trialog is not that tool (found 29 Nov).
+    expect(defaultPolicy({ toolCall: { title: 'git grep roadmap', kind: 'execute' }, options })).toBe('n');
+    expect(defaultPolicy({ toolCall: { title: 'git grep roadmap' }, options })).toBe('n');
+    expect(defaultPolicy({ toolCall: { title: 'rm -rf ~/Projects/trialog', kind: 'other' }, options })).toBe('n');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool roadmap', kind: 'execute' }, options })).toBe('n');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool roadmap (list)', kind: 'other' }, options })).toBe('y');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool decide_everything' }, options })).toBe('n');
     expect(defaultPolicy({ toolCall: { title: 'rm', kind: 'execute' }, options: [] })).toBeNull();
   });
 
@@ -130,7 +143,7 @@ describe('ACP', () => {
     expect(one).toEqual({ stopReason: 'end_turn', text: 'Got #5 (turn 1, permission yes).' });
     expect(two.text).toBe('Got #6 (turn 2, permission yes).'); // same process: the count goes on
     expect(events.some((e) => e.kind === 'thought')).toBe(true);
-    expect(events).toContainEqual({ kind: 'permission', title: 'trialog: roadmap', outcome: 'yes' });
+    expect(events).toContainEqual({ kind: 'permission', title: 'trialog: roadmap', outcome: 'yes', allowed: true });
     expect(events).toContainEqual({ kind: 'tool', id: 't1', title: 'trialog: roadmap', status: 'completed' });
   });
 
@@ -266,6 +279,25 @@ describe('the bridge, end to end with a fake hub and a fake agent', () => {
     hub.post({ sender: 'david', recipient: 'google', text: 'and now?', room: 'main' });
     await until(() => hub.messages.some((m) => m.sender === 'google'));
     expect(hub.messages.find((m) => m.sender === 'google')!.text).toContain('used all 1 of today');
+  });
+
+  it('asks once more when a turn ends without text, so a refused tool still gets an answer', async () => {
+    const { hub, bridge } = await start();
+    await until(() => hub.streams.size === 1);
+    hub.post({ sender: 'david', recipient: 'google', text: 'EMPTY: look it up in the repo', room: 'main' });
+    await until(() => hub.messages.some((m) => m.sender === 'google'));
+    expect(hub.messages.find((m) => m.sender === 'google')).toMatchObject({ text: 'Got your check-in (turn 2, permission yes).', reply_to: 2 });
+    expect(bridge.snapshot().runsUsed).toBe(2); // the follow-up is a run of its own
+  });
+
+  it('says so in the hub when the agent stays silent, instead of leaving the asker waiting', async () => {
+    const { hub } = await start();
+    await until(() => hub.streams.size === 1);
+    hub.post({ sender: 'david', recipient: 'google', text: 'MUTE: look it up in the repo', room: 'main' });
+    await until(() => hub.messages.some((m) => m.sender === 'google'));
+    const note = hub.messages.find((m) => m.sender === 'google')!;
+    expect(note.text).toContain("I couldn't finish an answer: a tool was refused (git grep roadmap");
+    expect(note).toMatchObject({ recipient: 'david', reply_to: 2 });
   });
 
   it('restarts the agent when it dies and carries on', async () => {

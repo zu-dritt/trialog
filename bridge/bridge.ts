@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path';
 import { AcpAgent, type AgentEvent } from './acp.ts';
 import { ConsoleServer } from './console.ts';
-import { Batch, backoffMs, budgetFor, flightText, probeReply, promptFor, replyOf, statusLine, wakes, type HubMessage, type RunBudget } from './core.ts';
+import { Batch, backoffMs, budgetFor, emptyRetryPrompt, flightText, silentNote, probeReply, promptFor, replyOf, statusLine, wakes, type HubMessage, type RunBudget } from './core.ts';
 import { Hub } from './hub.ts';
 import { reportError } from './sentry.ts';
 
@@ -48,6 +48,8 @@ export class Bridge {
   private checkIns: string[] = [];
   private busy = false;
   private doing = '';
+  /** Tools the agent was refused in the current turn, for the note when it stays silent. */
+  private refused: string[] = [];
   private stopped = false;
   private abort = new AbortController();
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -202,6 +204,7 @@ export class Bridge {
         break;
       case 'permission':
         this.console.push('tool', `permission for «${e.title}»: ${e.outcome}`);
+        if (!e.allowed && e.title) this.refused.push(e.title);
         break;
       default:
         // An update we don't know yet: logged once per kind, so a new agent shows what it sends.
@@ -246,21 +249,33 @@ export class Bridge {
         this.log('error', `turn over ${this.cfg.turnTimeoutMs / 60000} min: cancelling`);
         this.agent?.cancel();
       }, this.cfg.turnTimeoutMs);
+      this.refused = [];
       let result: { stopReason: string; text: string };
       try {
         result = await this.agent!.prompt(prompt);
+        // A turn that ends without any text gets one follow-up in the same session (it costs a
+        // run), so a refused tool doesn't leave the asker without an answer.
+        if (batch && !result.text.trim() && result.stopReason !== 'cancelled') {
+          this.log('error', `the agent ended its turn (${result.stopReason}) without writing any text${this.refused.length ? ` after a refused tool (${this.refused.join(', ')})` : ''}; asking once more`);
+          this.budget = budgetFor(this.budget, new Date());
+          if (this.budget.used < this.cfg.runsPerDay) {
+            this.budget.used += 1;
+            this.save();
+            result = await this.agent!.prompt(emptyRetryPrompt(batch[batch.length - 1], this.cfg.runsPerDay - this.budget.used));
+          }
+        }
       } finally {
         clearTimeout(timer);
       }
       this.log('info', `turn done in ${((Date.now() - started) / 1000).toFixed(1)} s (${result.stopReason})`);
       const reply = replyOf(result.text);
-      if (batch && reply) {
-        const last = batch[batch.length - 1];
-        const res = await this.hub.send(reply, { to: last.sender, replyTo: last.id, room: last.room });
+      const last = batch?.[batch.length - 1];
+      // Still silent: say so in the hub, so the asker isn't left waiting for nothing.
+      const post = batch && !reply && !result.text.trim() ? silentNote(result.stopReason, this.refused) : reply;
+      if (batch && last && post) {
+        const res = await this.hub.send(post, { to: last.sender, replyTo: last.id, room: last.room });
         if (res.status >= 400) this.log('error', `reply refused: ${res.status} ${JSON.stringify(res.data).slice(0, 200)}`);
-        else this.log('reply', `→ ${last.sender} ↳ #${last.id}: ${reply}`);
-      } else if (batch && !result.text) {
-        this.log('error', `the agent ended its turn (${result.stopReason}) without writing any text, so nothing was posted`);
+        else this.log(post === reply ? 'reply' : 'error', `→ ${last.sender} ↳ #${last.id}: ${post}`);
       } else if (batch) {
         this.log('info', 'no reply needed');
       }

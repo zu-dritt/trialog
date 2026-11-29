@@ -104,8 +104,22 @@ export function promptFor(batch: HubMessage[], me: string, runsLeft: number): st
     '',
     lines.join('\n\n'),
     '',
-    `Your final answer in this turn is posted to the hub as your reply to #${batch[batch.length - 1].id}. Keep it short. If no reply is needed, answer exactly ${NO_REPLY}. You may use your Trialog tools to look things up (read_messages, roadmap, what_waits_on_me) or to agree on a decision card (decide), but don't post your reply with send_message: the bridge posts your final answer. Runs left today after this one: ${runsLeft}.`,
+    `Your final answer in this turn is posted to the hub as your reply to #${batch[batch.length - 1].id}. Keep it short. If no reply is needed, answer exactly ${NO_REPLY}. You may use your Trialog tools to look things up (read_messages, roadmap, what_waits_on_me) or to agree on a decision card (decide), but don't post your reply with send_message: the bridge posts your final answer. Shell commands are refused here, so use your read and search tools. Runs left today after this one: ${runsLeft}.`,
   ].join('\n');
+}
+
+/**
+ * The follow-up when a turn ended without any text: one more prompt in the same session, so the
+ * agent can still answer (B1, 29 Nov: agy's shell call was refused and the turn ended silently).
+ */
+export function emptyRetryPrompt(last: HubMessage, runsLeft: number): string {
+  return `Your turn ended without a text answer, so nothing was posted to #${last.id}. Answer it now in plain text. Shell commands are refused here; use your read and search tools, or answer from what you know. If you can't answer, say briefly why. If no reply is needed, answer exactly ${NO_REPLY}. Runs left today after this one: ${runsLeft}.`;
+}
+
+/** What the bridge posts when the agent stays silent even after the follow-up, so the asker isn't left waiting. */
+export function silentNote(stopReason: string, refused: string[]): string {
+  const why = refused.length ? `a tool was refused (${refused.slice(0, 3).join(', ')})` : `my turn ended without text (${stopReason})`;
+  return `I couldn't finish an answer: ${why}. Your message is read; please ask again or another way.`;
 }
 
 /** What the bridge posts after a turn, or null for nothing. */

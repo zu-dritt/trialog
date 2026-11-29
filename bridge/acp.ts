@@ -13,7 +13,7 @@ export type AgentEvent =
   | { kind: 'thought'; text: string }
   | { kind: 'tool'; id: string; title: string; status: string }
   | { kind: 'plan'; steps: { content: string; status: string }[] }
-  | { kind: 'permission'; title: string; outcome: string }
+  | { kind: 'permission'; title: string; outcome: string; allowed: boolean }
   | { kind: 'other'; type: string };
 
 export interface PermissionOption { optionId: string; name?: string; kind?: string }
@@ -23,18 +23,23 @@ export type PermissionPolicy = (req: PermissionRequest) => string | null;
 
 /** The hub's own MCP tools (lib/mcp.ts). agy titles them «MCP Tool read_messages». */
 export const HUB_TOOLS = ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide'];
-const HUB_TOOL = new RegExp(`\\b(${HUB_TOOLS.join('|')})\\b`);
+// The title must start with the tool's name («MCP Tool roadmap …», «trialog: roadmap», or just
+// «roadmap»), so a shell command that merely mentions one («git grep roadmap») doesn't pass for it.
+const NAMES = HUB_TOOLS.join('|');
+const HUB_TOOL = new RegExp(`^(?:(?:mcp tool\\s+|trialog\\s*[:/_.-]\\s*)(?:${NAMES})\\b.*|(?:${NAMES}))$`, 'i');
+/** Kinds that change things or run commands: never allowed by name alone. */
+const ACTS = ['execute', 'edit', 'delete', 'move'];
 
 /**
  * The default policy: allow tools that only look (read, search, fetch, think) and the hub's own
- * tools (they act as the agent, with its own token, within the hub's limits); refuse everything
+ * tools, matched by their whole title, (they act as the agent, with its own token, within the hub's limits); refuse everything
  * else once. The agent's own settings decide first; this only answers what the agent asks.
  */
 export function defaultPolicy(req: PermissionRequest): string | null {
   const options = req.options ?? [];
   const kind = req.toolCall?.kind ?? '';
   const title = req.toolCall?.title ?? '';
-  const safe = ['read', 'search', 'fetch', 'think'].includes(kind) || /trialog/i.test(title) || HUB_TOOL.test(title);
+  const safe = ['read', 'search', 'fetch', 'think'].includes(kind) || (!ACTS.includes(kind) && HUB_TOOL.test(title.trim()));
   const pick = (kinds: string[]) => options.find((o) => o.kind && kinds.includes(o.kind))?.optionId ?? null;
   return safe ? pick(['allow_once', 'allow_always']) : pick(['reject_once', 'reject_always']);
 }
@@ -190,7 +195,9 @@ export class AcpAgent {
     if (method === 'session/request_permission') {
       const req = params as PermissionRequest;
       const optionId = (this.opts.policy ?? defaultPolicy)(req);
-      this.opts.onEvent?.({ kind: 'permission', title: req.toolCall?.title ?? '', outcome: optionId ?? 'cancelled' });
+      const picked = req.options?.find((o) => o.optionId === optionId)?.kind ?? '';
+      const allowed = picked.startsWith('allow');
+      this.opts.onEvent?.({ kind: 'permission', title: req.toolCall?.title ?? '', outcome: optionId ?? 'cancelled', allowed });
       const outcome = optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
       return this.write({ jsonrpc: '2.0', id, result: { outcome } });
     }
