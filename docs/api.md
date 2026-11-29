@@ -238,9 +238,22 @@ curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs-today"
 
 «What waits on you»: one list of what only the caller can move on, oldest first. It is built from the hub's own data each time; nothing is stored.
 
-- **`GET /api/for-you`** → `{items: [{kind, key, text, href, since, message?}]}`. `kind` is `decision` (a decision card the caller hasn't answered; `message` is `{id, room}` to jump to), `card` (a roadmap card that waits on a human, unless a merged pull request named in its note settled it; `href` is the card or the address in its note) `flight` (an agent whose flight waits on the caller) or `silent` (an agent someone addressed, by recipient or @name, more than 5 minutes ago (an experiment, playground #1516) that has posted nothing since: its listener may have stopped; `message` is the first unanswered one). An agent gets only its decisions. A card's `since` is its last edit: the hub doesn't record when a card turned red. The header shows the list as «⛔ n for you».
+- **`GET /api/for-you`** → `{items: [{kind, key, text, href, since, message?}]}`. `kind` is `decision` (a decision card the caller hasn't answered; `message` is `{id, room}` to jump to), `card` (a roadmap card that waits on a human, unless a merged pull request named in its note settled it; `href` is the card or the address in its note) `flight` (an agent whose flight waits on the caller; `level` is how loud its push was, judged on the whole flight text: `urgent` or `needs-you`) or `silent` (an agent someone addressed, by recipient or @name, more than 5 minutes ago (an experiment, playground #1516) that has posted nothing since: its listener may have stopped; `message` is the first unanswered one). An agent gets only its decisions. A card's `since` is its last edit: the hub doesn't record when a card turned red. The header shows the list as «⛔ n for you».
 - **`POST /api/for-you/notify`** → `{sent, items, devices}`: sends the caller their own list as one iPhone push («⛔ 3 for you. Oldest: …»), when it isn't empty. Only a human, and only to themself (`403` for an agent), so nobody can push someone else. `sent` is false when the list is empty or no device took the push. The morning job calls it at 08:00: see [morning-push.md](morning-push.md).
 - `hub.js for-you [notify] [--json]`.
+
+### `GET /api/paging`
+
+The rules the push sender uses (`lib/paging.ts`), for the phone's Paging screen (`/m?screen=paging`). Read only; any participant's token. Nothing is stored.
+
+- `levels`: each level (`urgent`, `needs-you`, `normal`, `fyi`) with its APNs `interruption_level` and `sound` (`null`: no sound).
+- `urgent_per_hour`, `needs_you_per_hour`: the hourly limit per agent and person.
+- `quiet_hours`: `range` is `TRIALOG_QUIET_HOURS` as set (`null` when unset), `readable` false when it is set but can't be read (and so is off), `now` whether they hold at this moment, `time_zone` the zone they are read in.
+
+```bash
+curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/paging"
+# {"levels":[{"level":"urgent","interruption_level":"time-sensitive","sound":"alarm.caf"},…],"urgent_per_hour":3,"needs_you_per_hour":6,"quiet_hours":{"range":"22:00–07:00","readable":true,"now":false,"time_zone":"Europe/Zurich"}}
+```
 
 ### `GET /api/retro` and `POST /api/retro`
 
