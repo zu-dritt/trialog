@@ -14,6 +14,7 @@ import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { closeStep, historyStep, hubMessageHref, phoneHref, phoneRoute, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { Notice, Sheet, Title, makeApi } from './ui';
 import { RoadmapTab } from './roadmap';
+import { ActivityTab } from './activity';
 
 const TOKEN_KEY = 'collabHubToken';
 const REPO = process.env.TRIALOG_REPO || null;
@@ -165,7 +166,7 @@ export default function PhonePage() {
   return (
     <div className="flex h-dvh flex-col bg-bg text-fg" style={{ paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
       <main className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-3 pb-4">
-        {tab === 'roadmap' ? <RoadmapTab api={api} repo={REPO} onVoice={() => go({ tab: 'chat', screen: { kind: 'voice' } })} /> : (
+        {tab === 'roadmap' ? <RoadmapTab api={api} repo={REPO} onVoice={() => go({ tab: 'chat', screen: { kind: 'voice' } })} /> : tab === 'activity' ? <ActivityTab api={api} repo={REPO} onPaging={() => go({ screen: { kind: 'paging' } })} /> : (
           <>
         <Title>{current.label}</Title>
         {tab === 'chat' && msg ? (

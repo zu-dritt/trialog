@@ -1,0 +1,55 @@
+'use client';
+
+// Activity and health per agent (card «iPhone activity and health per agent, PRs today against the
+// target»): on top, today's merges as a line against the target; then one card per agent with what
+// it works on, its state, when it was last heard, and its last merge. GET /api/health and
+// /api/prs-today (which now also says when each merge happened).
+import type { HealthReport } from '../../lib/health';
+import type { PrsTodayReport } from '../../lib/prs-today';
+import { shortAgo, sparkPoints } from '../../lib/phone';
+import { Dot, Notice, Title, colourOf, usePoll, type ApiFn } from './ui';
+
+const BEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
+const WORD_COLOUR: Record<string, string> = { building: 'var(--color-accent)', reviewing: 'var(--color-accent)', waiting: 'var(--color-bad)', resting: 'var(--color-decision)' };
+
+export function ActivityTab({ api, repo, onPaging }: { api: ApiFn; repo: string | null; onPaging: () => void }) {
+  const health = usePoll<HealthReport>(api, '/api/health', 15_000);
+  const prs = usePoll<PrsTodayReport>(api, '/api/prs-today', 60_000);
+  const now = health.data ? Date.parse(health.data.now) : Date.now();
+  const dayStart = new Date(now); dayStart.setHours(0, 0, 0, 0);
+  const count = prs.data?.count ?? null;
+  const goal = prs.data?.goal ?? 0;
+  const expected = goal * ((now - dayStart.getTime()) / 86_400_000);
+  const pace = count === null ? '' : count >= expected ? 'on track' : 'behind';
+  return (
+    <div className="grid gap-2">
+      <Title aside="today">Activity</Title>
+      <div className="grid gap-1.5 rounded-2xl border border-line bg-panel px-3 py-2.5">
+        <div className="flex justify-between text-[11.5px] text-muted"><span>PRs merged today</span><span>target {goal || '–'}</span></div>
+        <svg viewBox="0 0 200 34" preserveAspectRatio="none" className="block h-[34px] w-full" aria-label={`${count ?? 'unknown'} of ${goal} merged today`}>
+          <line x1="0" y1="2" x2="200" y2="2" stroke="var(--color-line)" strokeDasharray="3 3" />
+          <polyline points={sparkPoints(prs.data?.merged_at ?? [], dayStart.getTime(), now, goal)} fill="none" stroke="var(--color-ok)" strokeWidth="2" />
+        </svg>
+        <span className="text-[12px] text-muted">{count ?? '–'} of {goal || '–'} by {new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}{pace ? ` · ${pace}` : ''}</span>
+        {prs.data?.problem ? <span className="text-[11.5px] text-muted">{prs.data.problem}</span> : null}
+      </div>
+      <Notice text={health.error} />
+      {(health.data?.agents ?? []).map((a) => (
+        <div key={a.participant} className="grid gap-1.5 rounded-2xl border border-line bg-panel px-3 py-2.5 text-[13px]">
+          <div className="flex items-center justify-between">
+            <b className="inline-flex items-center gap-1.5 text-[14.5px]"><Dot colour={BEAT[a.heartbeat]} />{a.emoji} {a.participant[0].toUpperCase() + a.participant.slice(1)}</b>
+            <span className="rounded-full border px-2 text-[10.5px] font-semibold" style={{ color: WORD_COLOUR[a.word], borderColor: 'currentColor' }}>{a.word}</span>
+          </div>
+          <span>{a.text || 'Nothing in flight.'}</span>
+          {a.blocked ? <span className="text-[12px] text-bad">Waits on {a.blocked.on}: {a.blocked.text}</span> : null}
+          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px] text-muted tabular-nums">
+            <span>heard {shortAgo(a.heard_ago_ms)} ago</span>
+            {a.last_merge ? (repo ? <a className="text-accent" href={`https://github.com/${repo}/pull/${a.last_merge.pr}`}>last merge PR {a.last_merge.pr}</a> : <span>last merge PR {a.last_merge.pr}</span>) : <span>no merge yet</span>}
+          </div>
+          <span aria-hidden="true" className="h-[3px] rounded" style={{ background: colourOf(a.participant), opacity: 0.5 }} />
+        </div>
+      ))}
+      <button type="button" onClick={onPaging} className="min-h-11 cursor-pointer rounded-xl border border-line bg-transparent text-[13px] text-accent">How paging works →</button>
+    </div>
+  );
+}

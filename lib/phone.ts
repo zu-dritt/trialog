@@ -111,3 +111,14 @@ export function phoneColumns(items: readonly RoadmapItem[]): Record<'now' | 'nex
   const done = items.filter((i) => i.column === 'done').sort((a, b) => (b.moved_at ?? b.updated_at).localeCompare(a.moved_at ?? a.updated_at));
   return { now: by('now'), next: by('next'), done, later: by('later') };
 }
+
+/** Points for a small «PRs today» line: one per merge, from midnight to now, rising to the goal line. */
+export function sparkPoints(mergedAt: readonly string[], dayStart: number, now: number, goal: number, width = 200, height = 34): string {
+  const span = Math.max(1, now - dayStart);
+  const top = Math.max(goal, mergedAt.length, 1);
+  const y = (n: number) => (height - 2 - (n / top) * (height - 4)).toFixed(1);
+  const pts = [`0,${y(0)}`];
+  [...mergedAt].map((t) => Date.parse(t)).filter((t) => t >= dayStart && t <= now).sort((a, b) => a - b)
+    .forEach((t, i) => pts.push(`${(((t - dayStart) / span) * width).toFixed(1)},${y(i + 1)}`));
+  return pts.join(' ');
+}
