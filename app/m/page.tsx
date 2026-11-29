@@ -13,6 +13,7 @@ import { labelOf, type Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { closeStep, historyStep, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { REPO } from '../links';
+import { nativeBridge } from '../dictation';
 import { Notice, makeApi } from './ui';
 import { VoiceScreen } from './voice';
 import { SearchScreen } from './search';
@@ -78,6 +79,9 @@ export default function PhonePage() {
   // Counts up to make the chat load again at once (after a voice message was sent).
   const [reload, setReload] = useState(0);
   const [to, setTo] = useState<string | null>(null);
+  // Inside the iPhone app: «Switch hub…» is asked of the app (ios/Trialog/HubView.swift, «switchHub»).
+  const [inApp, setInApp] = useState(false);
+  useEffect(() => { setInApp(!!nativeBridge()); }, []);
   // Images picked for the next message, kept here with the draft: leaving the Chat tab doesn't drop them.
   const [picked, setPicked] = useState<PickedImage[]>([]);
   const pickedRef = useRef(picked);
@@ -178,8 +182,14 @@ export default function PhonePage() {
       {/* The chat scrolls its own list and keeps its message bar at the bottom; the other tabs scroll as a page. */}
       <main className={`min-h-0 flex-1 ${tab === 'chat' ? '' : 'grid content-start gap-3 overflow-y-auto px-3 pb-4'}`}>
         {tab === 'needs' ? (
-          <NeedsMe api={api} me={me} participants={participants} answered={answered} onAnswered={onAnswered} paused={!!screen}
-            onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
+          <>
+            <NeedsMe api={api} me={me} participants={participants} answered={answered} onAnswered={onAnswered} paused={!!screen}
+              onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
+            {inApp ? (
+              <button type="button" onClick={() => nativeBridge()?.postMessage({ type: 'switchHub' })}
+                className="mt-4 min-h-11 w-full cursor-pointer rounded-xl border border-line bg-transparent text-[13px] text-muted">⇄ Switch hub…</button>
+            ) : null}
+          </>
         ) : tab === 'chat' ? (
           <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
             draft={draft} setDraft={setDraft} to={to} setTo={setTo} picked={picked} setPicked={setPicked} onOpenDecision={openDecision} reload={reload}
