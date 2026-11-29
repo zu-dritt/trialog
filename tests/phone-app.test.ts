@@ -2,7 +2,9 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { CHAT_KEEP, SCREEN_ENTRY, bubbleIsCut, bubbleText, clock, closeStep, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, brainOf, bubbleIsCut, bubbleText, clock, closeStep, dayStartIn, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, pollsWaitingOn, prOf, screenParam, settledBy, shortAgo, sparkPoints, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
+import { mergeTimesOnDay } from '../lib/prs-today';
+import type { RoadmapItem } from '../lib/roadmap';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
 import type { Poll } from '../lib/shared';
@@ -167,6 +169,55 @@ test('history: a screen pushes a marked entry; screen to screen keeps the mark; 
   assert.equal(closeStep(null), 'replace');
   assert.equal(closeStep({ other: true }), 'replace');
   assert.equal(closeStep(historyStep(decision, search, null).state), 'replace');
+});
+
+test('a card note gives its brain and its pull request', () => {
+  assert.equal(brainOf('Brain: Opus 5.5 · High'), 'Opus 5.5 · High');
+  assert.equal(brainOf('PR 190, in review | Brain: Sonnet 5.5 · Medium'), 'Sonnet 5.5 · Medium');
+  assert.equal(brainOf('no brain here'), null);
+  assert.equal(prOf('PR 190, in review'), 190);
+  assert.equal(prOf('live (PR #77)'), 77);
+  assert.equal(prOf('mock 3'), null);
+  assert.equal(noteWithoutBrain('PR 190, in review | Brain: Opus 5.5 · High'), 'PR 190, in review');
+});
+
+test('the roadmap on a phone: Now and Next in board order, Done newest first', () => {
+  const card = (id: string, column: RoadmapItem['column'], position: number, moved_at: string | null = null) =>
+    ({ id, column, position, title: id, note: '', owner: null, updated_by: 'grok', updated_at: '2026-11-01T00:00:00Z', moved_at } as unknown as RoadmapItem);
+  const cols = phoneColumns([card('b', 'now', 2), card('a', 'now', 1), card('old', 'done', 0, '2026-11-01T00:00:00Z'), card('new', 'done', 1, '2026-11-29T00:00:00Z'), card('n', 'next', 0)]);
+  assert.deepEqual(cols.now.map((c) => c.id), ['a', 'b']);
+  assert.deepEqual(cols.done.map((c) => c.id), ['new', 'old']);
+  assert.deepEqual(cols.next.map((c) => c.id), ['n']);
+});
+
+test('the PRs-today line', () => {
+  const start = Date.parse('2026-11-29T00:00:00Z');
+  // No merges: a flat baseline across the whole width.
+  assert.equal(sparkPoints([], start, start + 1000, 4), '0,32.0 200,32.0');
+  // One merge at noon of a full day: up a step at the middle, then flat to now.
+  assert.equal(sparkPoints(['2026-11-29T12:00:00Z'], start, start + 86_400_000, 2), '0,32.0 100.0,17.0 200,17.0');
+  // Yesterday's merge is left out; the line still reaches the right edge.
+  assert.equal(sparkPoints(['2026-11-28T23:00:00Z'], start, start + 1000, 2), '0,32.0 200,32.0');
+  // A merge a little after `now` (the hub's clock ahead): kept, and it sets the right edge.
+  const now = start + 3_600_000;
+  assert.equal(sparkPoints([new Date(now + 60_000).toISOString()], start, now, 1), '0,32.0 200.0,2.0 200,2.0');
+  assert.deepEqual(mergeTimesOnDay([{ number: 1, title: '', merged_at: '2026-11-29T09:00:00Z' }, { number: 2, title: '', merged_at: '2026-11-28T09:00:00Z' }], Date.parse('2026-11-29T12:00:00Z')), ['2026-11-29T09:00:00Z']);
+});
+
+test('«today» starts at midnight in Zurich, whatever zone the phone is in', () => {
+  const iso = (t: number) => new Date(t).toISOString();
+  // Winter (UTC+1), summer (UTC+2).
+  assert.equal(iso(dayStartIn(Date.parse('2026-11-29T12:00:00Z'))), '2026-11-28T23:00:00.000Z');
+  assert.equal(iso(dayStartIn(Date.parse('2026-07-01T12:00:00Z'))), '2026-06-30T22:00:00.000Z');
+  // 23:30 UTC is already the next day in Zurich.
+  assert.equal(iso(dayStartIn(Date.parse('2026-11-29T23:30:00Z'))), '2026-11-29T23:00:00.000Z');
+  // The days the clocks change: midnight is still on the old time.
+  assert.equal(iso(dayStartIn(Date.parse('2026-03-29T12:00:00Z'))), '2026-03-28T23:00:00.000Z');
+  assert.equal(iso(dayStartIn(Date.parse('2026-10-25T12:00:00Z'))), '2026-10-24T22:00:00.000Z');
+  // The day the hub counted wins over the clock (a report from just before midnight).
+  assert.equal(iso(dayStartIn(Date.parse('2026-11-30T00:10:00Z'), 'Europe/Zurich', '2026-11-29')), '2026-11-28T23:00:00.000Z');
+  // Another zone, for the helper itself.
+  assert.equal(iso(dayStartIn(Date.parse('2026-11-29T12:00:00Z'), 'America/New_York')), '2026-11-29T05:00:00.000Z');
 });
 
 test('at the chat\'s limit the count stays put but the newest id moves: the scroll follows the id', () => {
