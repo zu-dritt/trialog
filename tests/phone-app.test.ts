@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { bubbleText, decisionText, focusIn, hubMessageHref, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting } from '../lib/phone';
+import { SCREEN_ENTRY, bubbleText, closeStep, decisionText, focusIn, historyStep, hubMessageHref, mergeMessages, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting } from '../lib/phone';
 import { agentChip } from '../app/m/needs-me';
 import type { ForYouItem } from '../lib/for-you';
 import type { Poll } from '../lib/shared';
@@ -24,6 +24,11 @@ test('only known screens open; a decision id must look like one', () => {
   assert.equal(parseScreen('decision:'), null);
   assert.equal(parseScreen('native:siri'), null);
   assert.equal(parseScreen('watch'), null);
+  // Every part counts.
+  assert.equal(parseScreen('voice:extra'), null);
+  assert.equal(parseScreen('search:'), null);
+  assert.equal(parseScreen('decision:dc_1:junk'), null);
+  assert.equal(parseScreen('decision:dc_1x2:'), null);
   for (const s of ['voice', 'search', 'paging', 'decision:dc_1x2']) assert.equal(screenParam(parseScreen(s)), s);
   assert.equal(screenParam(null), null);
 });
@@ -135,4 +140,20 @@ test('a linked message is shown, elsewhere (older or another room), or still loa
   assert.equal(focusIn(list, 41, true), 'shown');
   assert.equal(focusIn(list, 3, true), 'elsewhere');
   assert.equal(focusIn([], 3, false), 'loading');
+});
+
+test('history: a screen pushes a marked entry; screen to screen keeps the mark; only a marked entry closes by going back', () => {
+  const search = { kind: 'search' } as const;
+  const decision = { kind: 'decision', id: 'dc_1x2' } as const;
+  // Opened from a tab: a new entry, marked as ours. A tab change: a new entry, unmarked.
+  assert.deepEqual(historyStep(null, decision, null), { how: 'push', state: SCREEN_ENTRY });
+  assert.deepEqual(historyStep(decision, null, SCREEN_ENTRY), { how: 'push', state: null });
+  // Screen to screen takes the entry and keeps whatever mark it had.
+  assert.deepEqual(historyStep(decision, search, SCREEN_ENTRY), { how: 'replace', state: SCREEN_ENTRY });
+  // A screen that came by a link (no mark) stays unmarked, so it never closes by stepping out of /m.
+  assert.deepEqual(historyStep(decision, search, null), { how: 'replace', state: null });
+  assert.equal(closeStep(SCREEN_ENTRY), 'back');
+  assert.equal(closeStep(null), 'replace');
+  assert.equal(closeStep({ other: true }), 'replace');
+  assert.equal(closeStep(historyStep(decision, search, null).state), 'replace');
 });
