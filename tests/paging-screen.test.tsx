@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { PagingView } from '../app/m/paging';
-import { PAGES_PER_HOUR, URGENT_PER_HOUR, levelForItem, pagingSettings, resetPagingForTests, type PagingSettings } from '../lib/paging';
+import { forYou } from '../lib/for-you';
+import { PAGES_PER_HOUR, URGENT_PER_HOUR, levelFor, levelForItem, pagingSettings, resetPagingForTests, type PagingSettings } from '../lib/paging';
 
 const TOKENS = { ana: 'ana-paging-token-0123456789abcd' };
 type Handler = (request: Request) => Promise<Response>;
@@ -56,7 +57,8 @@ test('an item on «Needs me» is shown at the level its push had', () => {
   assert.equal(levelForItem({ kind: 'card', text: 'Card: Ship (waiting on Ana)' }, false), 'needs-you');
   assert.equal(levelForItem({ kind: 'card', text: 'Card: Ship (waiting on Ana)' }, true), 'fyi', 'quiet hours');
   assert.equal(levelForItem({ kind: 'flight', text: 'Grok waits: the hub is down' }, true), 'urgent', 'urgent rings in quiet hours');
-  assert.equal(levelForItem({ kind: 'decision', text: 'Agree or Object: ship v0.3?' }, false), null, 'a decision card sends no push');
+  assert.equal(levelForItem({ kind: 'decision', text: 'Agree or Object: ship v0.3?' }, false), null, 'a decision card from the decision button sends no push');
+  assert.equal(levelForItem({ kind: 'flight', text: 'Grok waits: go for a rollback?', level: 'urgent' }, false), 'urgent', 'the level judged on the whole flight wins over the shown step');
   assert.equal(levelForItem({ kind: 'silent', text: 'Grok silent 40 min' }, false), null);
 });
 
@@ -74,11 +76,29 @@ test('the Paging screen shows the levels, both budgets, quiet hours and what wou
   assert.match(html, /22:00–07:00 \(Europe\/Zurich\).*On now\./);
   assert.match(html, /<b[^>]*>Urgent<\/b><span>Grok waits: the hub is down<\/span>/);
   assert.match(html, /<b[^>]*>FYI<\/b><span>Card: Ship \(waiting on Ana\)<\/span>/, 'a card at night goes out quiet');
-  assert.doesNotMatch(html, /ship v0\.3/, 'a decision card sends no push, so it is not listed');
+  assert.doesNotMatch(html, /ship v0\.3/, 'a decision card from the decision button sends no push, so it is not listed');
+  assert.match(html, /Waiting on you now<\/h2><p[^>]*>As each one pushed, before the hourly limit\./);
 });
 
 test('the Paging screen says when quiet hours are unset or unreadable, and when nothing would page you', () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   assert.match(renderToStaticMarkup(<PagingView settings={pagingSettings(noon, undefined)} items={[]} />), /Not set \(TRIALOG_QUIET_HOURS on the server\)\..*Nothing that would page you\./);
   assert.match(renderToStaticMarkup(<PagingView settings={pagingSettings(noon, '10pm-7am')} items={[]} />), /«10pm-7am» can(&#x27;|')t be read/);
+});
+
+test('a wait with several steps is listed at the level its push had, judged on the whole flight text', () => {
+  const text = 'Grok: the hub is down, check the logs; Ana: go for a rollback?';
+  assert.equal(levelFor({ kind: 'flight', text }), 'urgent', 'the push sender judges the whole text');
+  const items = forYou({
+    me: 'ana',
+    participants: [{ name: 'ana', kind: 'human', color: 0, label: 'Ana' }, { name: 'scout', kind: 'agent', color: 1, label: 'Scout' }],
+    decisions: [], roadmap: [], merged: new Set(), repo: null, now: noon,
+    flights: [{ participant: 'scout', state: 'waiting', text, since: '2026-11-29T10:00:00.000Z', updated_at: '2026-11-29T10:00:00.000Z', last_message_at: null }],
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].text, 'Scout waits: go for a rollback?', 'only the step for Ana is shown');
+  assert.equal(items[0].level, 'urgent');
+  assert.equal(levelForItem(items[0], false), 'urgent');
+  const html = renderToStaticMarkup(<PagingView settings={pagingSettings(noon, undefined)} items={items} />);
+  assert.match(html, /<b[^>]*>Urgent<\/b><span>Scout waits: go for a rollback\?<\/span>/);
 });

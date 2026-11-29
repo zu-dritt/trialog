@@ -21,7 +21,7 @@ function quietText(q: PagingSettings['quiet_hours']): string {
 }
 
 /** The screen itself, from what the hub answered; kept apart from the polling so it renders in a test. */
-export function PagingView({ settings, items }: { settings: PagingSettings; items: readonly Pick<ForYouItem, 'key' | 'kind' | 'text'>[] }) {
+export function PagingView({ settings, items }: { settings: PagingSettings; items: readonly Pick<ForYouItem, 'key' | 'kind' | 'text' | 'level'>[] }) {
   const paged = items.map((i) => ({ ...i, level: levelForItem(i, settings.quiet_hours.now) })).filter((i): i is typeof i & { level: PageLevel } => i.level !== null);
   return (
     <>
@@ -39,6 +39,7 @@ export function PagingView({ settings, items }: { settings: PagingSettings; item
       <Section>Quiet hours</Section>
       <p className="m-0 text-[13px]">{quietText(settings.quiet_hours)}</p>
       <Section>Waiting on you now</Section>
+      <p className="m-0 text-[11.5px] text-muted">As each one pushed, before the hourly limit. A decision card from the decision button sends no push, so it isn&rsquo;t listed.</p>
       {paged.length ? paged.map((i) => (
         <div key={i.key} className="grid grid-cols-[84px_1fr] gap-2 text-[12.5px]">
           <b style={{ color: LEVEL_TEXT[i.level].colour }}>{LEVEL_TEXT[i.level].name}</b><span>{i.text}</span>

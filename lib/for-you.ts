@@ -6,6 +6,7 @@
 // Each item says what to do and links to where it is done.
 import { settledByMerge, waitingOn } from '../app/waits';
 import { openDecisionsFor, promptPreview, type DecisionListing } from './open-decisions';
+import { levelFor, type PageLevel } from './paging';
 import { cardStatus, unblockHref, type RoadmapItem } from './roadmap';
 import type { Flight, Participant } from './shared';
 import { silentAgents } from './silent';
@@ -25,6 +26,8 @@ export interface ForYouItem {
   message?: { id: number; room: string };
   /** For a decision: its card, so the list can Agree or Object in place. */
   decision?: { id: string };
+  /** For a wait: how loud its push was asked to be, judged on the whole flight text as the push sender does (lib/push.ts), not on the one step shown here. */
+  level?: PageLevel;
 }
 
 export function forYou(input: {
@@ -57,7 +60,8 @@ export function forYou(input: {
     }
     for (const w of waitingOn(flights, person, merged, repo)) {
       const label = participants.find((p) => p.name === w.by)?.label ?? w.by;
-      items.push({ kind: 'flight', key: `flight-${w.by}`, text: `${label} waits: ${w.text}`, href: null, since: w.since });
+      const flight = flights.find((f) => f.participant === w.by);
+      items.push({ kind: 'flight', key: `flight-${w.by}`, text: `${label} waits: ${w.text}`, href: null, since: w.since, level: levelFor({ kind: 'flight', text: flight?.text ?? w.text }) });
     }
     for (const s of silentAgents(messages, participants, now)) {
       const label = participants.find((p) => p.name === s.agent)?.label ?? s.agent;

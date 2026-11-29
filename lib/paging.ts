@@ -90,12 +90,14 @@ export function pagingSettings(now: number = Date.now(), range: string | undefin
 }
 
 /**
- * How loud an item on «Needs me» pushed, by the push sender's rules (lib/push.ts): a wait by
- * levelFor, a card waiting on you as needs-you. A decision card (POST /api/decisions) and a silent
- * agent send no push (null). In quiet hours needs-you is fyi. The hourly budget isn't known here.
+ * How loud an item on «Needs me» pushed, by the push sender's rules (lib/push.ts): a wait at the
+ * level lib/for-you.ts judged on the whole flight text (its `level`; the shown step alone only when
+ * that is missing), a card waiting on you as needs-you. A decision card from the decision button
+ * (POST /api/decisions) and a silent agent send no push (null). In quiet hours needs-you is fyi.
+ * The hourly budget isn't known here.
  */
-export function levelForItem(item: { kind: 'decision' | 'card' | 'flight' | 'silent'; text: string }, quietNow: boolean): PageLevel | null {
-  const level = item.kind === 'flight' ? levelFor({ kind: 'flight', text: item.text })
+export function levelForItem(item: { kind: 'decision' | 'card' | 'flight' | 'silent'; text: string; level?: PageLevel }, quietNow: boolean): PageLevel | null {
+  const level = item.kind === 'flight' ? (item.level ?? levelFor({ kind: 'flight', text: item.text }))
     : item.kind === 'card' ? 'needs-you'
     : null;
   return level === 'needs-you' && quietNow ? 'fyi' : level;
