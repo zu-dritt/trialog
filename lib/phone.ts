@@ -1,0 +1,65 @@
+// The phone-first app (/m): small pure helpers its screens share, kept here so they can be tested
+// without a browser. Nothing in this file talks to the network or the store.
+
+/** The four tabs at the bottom of the phone app, in order. */
+export const PHONE_TABS = ['needs', 'chat', 'roadmap', 'activity'] as const;
+export type PhoneTab = (typeof PHONE_TABS)[number];
+
+/** Screens that open over a tab: a decision, the voice recorder, search, paging. */
+export type PhoneScreen =
+  | { kind: 'decision'; id: string }
+  | { kind: 'voice' }
+  | { kind: 'search' }
+  | { kind: 'paging' };
+
+/** `?tab=roadmap&screen=decision:dc_abc&msg=42` → what to show. Unknown values fall back to «Needs me». */
+export function phoneRoute(search: string): { tab: PhoneTab; screen: PhoneScreen | null; msg: number | null } {
+  const p = new URLSearchParams(search);
+  const tabValue = p.get('tab');
+  const tab = (PHONE_TABS as readonly string[]).includes(tabValue ?? '') ? (tabValue as PhoneTab) : 'needs';
+  const msgValue = Number(p.get('msg'));
+  const msg = Number.isInteger(msgValue) && msgValue > 0 ? msgValue : null;
+  return { tab: msg ? 'chat' : tab, screen: parseScreen(p.get('screen')), msg };
+}
+
+export function parseScreen(value: string | null): PhoneScreen | null {
+  if (!value) return null;
+  const [kind, arg = ''] = value.split(':', 2);
+  if (kind === 'decision' && /^[a-z0-9_]{3,64}$/i.test(arg)) return { kind, id: arg };
+  if (kind === 'voice' || kind === 'search' || kind === 'paging') return { kind };
+  return null;
+}
+
+export function screenParam(screen: PhoneScreen | null): string | null {
+  if (!screen) return null;
+  if (screen.kind === 'decision') return `decision:${screen.id}`;
+  return screen.kind;
+}
+
+/** The address of a place in the phone app: `/m`, `/m?tab=roadmap`, `/m?msg=42`, `/m?screen=search`. */
+export function phoneHref(tab: PhoneTab, screen: PhoneScreen | null, msg: number | null): string {
+  const p = new URLSearchParams();
+  if (tab !== 'needs' && !(msg && tab === 'chat')) p.set('tab', tab);
+  const sp = screenParam(screen);
+  if (sp) p.set('screen', sp);
+  if (msg && tab === 'chat') p.set('msg', String(msg));
+  const query = p.toString();
+  return `/m${query ? `?${query}` : ''}`;
+}
+
+/** The same message on the full hub page (app/page.tsx jumps to `#m-<id>`). */
+export function hubMessageHref(id: number): string {
+  return `/#m-${id}`;
+}
+
+/** «12 s», «4 min», «3 h», «2 d»: how long ago, for a phone's narrow rows. */
+export function shortAgo(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return '—';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h`;
+  return `${Math.round(h / 24)} d`;
+}
