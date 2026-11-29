@@ -3,7 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AcpAgent, defaultPolicy, eventOf, type AgentEvent } from '../bridge/acp.ts';
+import { AcpAgent, defaultPolicy, eventOf, textOf, type AgentEvent } from '../bridge/acp.ts';
 import { Bridge } from '../bridge/bridge.ts';
 import { Batch, backoffMs, budgetFor, flightText, parseSse, probeReply, promptFor, replyOf, wakes, type HubMessage } from '../bridge/core.ts';
 import { sentryTarget } from '../bridge/sentry.ts';
@@ -100,10 +100,22 @@ describe('ACP', () => {
     expect(eventOf({ sessionUpdate: 'something_new' })).toEqual({ kind: 'other', type: 'something_new' });
   });
 
+  it('finds the text however the agent shapes it', () => {
+    expect(textOf({ type: 'text', text: 'a' })).toBe('a');
+    expect(textOf([{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }])).toBe('ab');
+    expect(textOf('plain')).toBe('plain');
+    expect(textOf({ type: 'content', content: { type: 'text', text: 'wrapped' } })).toBe('wrapped');
+    expect(textOf({ type: 'image', data: 'x' })).toBe('');
+    expect(eventOf({ sessionUpdate: 'agent_message', content: [{ type: 'text', text: 'whole' }] })).toEqual({ kind: 'text', text: 'whole' });
+  });
+
   it('allows looking and Trialog tools, refuses the rest', () => {
     const options = [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }];
     expect(defaultPolicy({ toolCall: { title: 'trialog: send_message', kind: 'other' }, options })).toBe('y');
     expect(defaultPolicy({ toolCall: { title: 'cat x', kind: 'read' }, options })).toBe('y');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool read_messages', kind: 'other' }, options })).toBe('y'); // how agy titles them (#1751)
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool decide' }, options })).toBe('y');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool undecided_thing' }, options })).toBe('n');
     expect(defaultPolicy({ toolCall: { title: 'rm -rf /', kind: 'execute' }, options })).toBe('n');
     expect(defaultPolicy({ toolCall: { title: 'rm', kind: 'execute' }, options: [] })).toBeNull();
   });

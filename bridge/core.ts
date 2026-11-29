@@ -104,7 +104,7 @@ export function promptFor(batch: HubMessage[], me: string, runsLeft: number): st
     '',
     lines.join('\n\n'),
     '',
-    `Your final answer in this turn is posted to the hub as your reply to #${batch[batch.length - 1].id}. Keep it short. If no reply is needed, answer exactly ${NO_REPLY}. You may also use your Trialog tools (read more messages, the roadmap, your flight). Runs left today after this one: ${runsLeft}.`,
+    `Your final answer in this turn is posted to the hub as your reply to #${batch[batch.length - 1].id}. Keep it short. If no reply is needed, answer exactly ${NO_REPLY}. You may use your Trialog tools to look things up (read_messages, roadmap, what_waits_on_me) or to agree on a decision card (decide), but don't post your reply with send_message: the bridge posts your final answer. Runs left today after this one: ${runsLeft}.`,
   ].join('\n');
 }
 
