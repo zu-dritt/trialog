@@ -134,11 +134,11 @@ describe('ACP', () => {
 function fakeHub() {
   const messages: HubMessage[] = [msg(1, 'david', null, 'before the bridge')];
   const calls: { method: string; path: string; body: Record<string, unknown> }[] = [];
-  const streams = new Set<ServerResponse>();
+  const streams = new Map<ServerResponse, string>(); // stream → its room
   const post = (m: Omit<HubMessage, 'id' | 'created_at' | 'reply_to'> & { reply_to?: number | null }) => {
     const full = { ...m, id: messages.length + 1, created_at: new Date().toISOString(), reply_to: m.reply_to ?? null };
     messages.push(full);
-    for (const s of streams) s.write(`event: messages\ndata: ${JSON.stringify([full])}\n\n`);
+    for (const [s, room] of streams) if (room === full.room) s.write(`event: messages\ndata: ${JSON.stringify([full])}\n\n`);
     return full;
   };
   const server: Server = createServer((req, res) => {
@@ -151,13 +151,14 @@ function fakeHub() {
       calls.push({ method: req.method!, path: url.pathname, body });
       const json = (d: unknown, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(d));
       if (url.pathname === '/api/participants') return json({ me: 'google', participants: [{ name: 'david', kind: 'human' }, { name: 'grok', kind: 'agent' }, { name: 'google', kind: 'agent' }] });
-      if (url.pathname === '/api/messages' && req.method === 'GET') return json({ messages: messages.slice(-1) });
-      if (url.pathname === '/api/messages' && req.method === 'POST') return json({ message: post({ sender: 'google', recipient: body.to ?? null, text: body.text, room: 'main', reply_to: body.reply_to }) }, 201);
+      if (url.pathname === '/api/messages' && req.method === 'GET') return json({ messages: messages.filter((m) => m.room === (url.searchParams.get('room') ?? 'main')).slice(-1) });
+      if (url.pathname === '/api/messages' && req.method === 'POST') return json({ message: post({ sender: 'google', recipient: body.to ?? null, text: body.text, room: body.room ?? 'main', reply_to: body.reply_to }) }, 201);
       if (url.pathname === '/api/stream') {
         const since = Number(url.searchParams.get('since'));
+        const room = url.searchParams.get('room') ?? 'main';
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.write(`event: hello\ndata: {"me":"google"}\n\nevent: messages\ndata: ${JSON.stringify(messages.filter((m) => m.id > since))}\n\n`);
-        streams.add(res);
+        res.write(`event: hello\ndata: {"me":"google"}\n\nevent: messages\ndata: ${JSON.stringify(messages.filter((m) => m.id > since && m.room === room))}\n\n`);
+        streams.set(res, room);
         res.on('close', () => streams.delete(res));
         return;
       }
@@ -189,7 +190,7 @@ describe('the bridge, end to end with a fake hub and a fake agent', () => {
     const port = (hub.server.address() as { port: number }).port;
     const dir = mkdtempSync(join(tmpdir(), 'bridge-'));
     const bridge = new Bridge({
-      hubUrl: `http://127.0.0.1:${port}`, hubToken: 'google-test-token', room: 'main',
+      hubUrl: `http://127.0.0.1:${port}`, hubToken: 'google-test-token', rooms: ['main'],
       agentCommand: process.execPath, agentArgs: [FAKE_AGENT], agentCwd: process.cwd(),
       runsPerDay: 20, quietMs: 100, maxWaitMs: 1000, turnTimeoutMs: 60_000, heartbeatMs: 60_000,
       statePath: join(dir, 'state.json'), logPath: join(dir, 'bridge.log'), consolePort: 0, sentryDsn: null,
@@ -198,7 +199,7 @@ describe('the bridge, end to end with a fake hub and a fake agent', () => {
     await bridge.start();
     stop = async () => {
       await bridge.stop();
-      for (const s of hub.streams) s.end();
+      for (const s of hub.streams.keys()) s.end();
       hub.server.closeAllConnections();
       await new Promise((r) => hub.server.close(r));
     };
@@ -223,6 +224,14 @@ describe('the bridge, end to end with a fake hub and a fake agent', () => {
     expect(flights()).toContain('working');
     await until(() => flights()[flights().length - 1] === 'idle'); // back to resting after the reply
     expect(hub.calls.some((c) => c.path === '/api/status' && c.body.text === 'listening' && c.body.ttlSeconds === 60)).toBe(true);
+  });
+
+  it('follows several rooms and answers in the room the message came from', async () => {
+    const { hub } = await start({ rooms: ['main', 'workshop'] });
+    await until(() => hub.streams.size === 2);
+    hub.post({ sender: 'david', recipient: 'google', text: 'in the workshop', room: 'workshop' });
+    await until(() => hub.messages.some((m) => m.sender === 'google'));
+    expect(hub.messages.find((m) => m.sender === 'google')).toMatchObject({ room: 'workshop', reply_to: 2, recipient: 'david' });
   });
 
   it('answers a probe at once without a run', async () => {
