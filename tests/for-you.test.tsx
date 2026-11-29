@@ -3,7 +3,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { forYou, forYouPushText } from '../lib/for-you';
-import { ForYouList, forYouLabel, newWaits } from '../app/for-you';
+import { ForYouList, castVote, forYouLabel, newWaits, objectReason, withoutItem } from '../app/for-you';
 import type { RoadmapItem } from '../lib/roadmap';
 
 const people = [
@@ -77,4 +77,59 @@ test('the sound rings only for a wait that is new since the last poll, never for
   const seen = new Set(items.slice(0, 2).map((i) => i.key));
   assert.equal(newWaits(seen, items), 1, 'the card that joined');
   assert.equal(newWaits(new Set(items.map((i) => i.key)), items.slice(1)), 0, 'one went away: quiet');
+});
+
+// Answer in place (roadmap card «iPhone «Needs me» home»): Agree, or Object… with a one-line reason.
+test('a decision carries its card id, so it can be answered in place', () => {
+  const items = forYou({ ...base, me: 'david' });
+  assert.deepEqual(items[0].decision, { id: 'd10' });
+  assert.equal(items.find((i) => i.kind !== 'decision')?.decision, undefined);
+});
+
+test('with onVote, each decision gets Agree and Object…; other items don\'t', () => {
+  const items = forYou({ ...base, me: 'david' });
+  const html = renderToStaticMarkup(<ForYouList items={items} onMessage={() => {}} onVote={async () => {}} />);
+  assert.equal(html.match(/data-agree="d10"/g)?.length, 1);
+  assert.equal(html.match(/data-object="d10"/g)?.length, 1);
+  assert.match(html, />Agree<\/button>/);
+  assert.match(html, />Object…<\/button>/);
+  assert.equal(html.match(/data-agree=/g)?.length, 1, 'only the one decision');
+  // Phone-first: rows and buttons are at least 44 px on a narrow screen.
+  assert.match(html, /data-agree="d10"[^>]*max-sm:min-h-11/);
+  const without = renderToStaticMarkup(<ForYouList items={items} onMessage={() => {}} />);
+  assert.doesNotMatch(without, /data-agree|data-object/, 'no buttons without a way to vote');
+});
+
+test('Object… opens a one-line reason field; Object stays off until there is a reason', () => {
+  const items = forYou({ ...base, me: 'david' });
+  const html = renderToStaticMarkup(<ForYouList items={items} onMessage={() => {}} onVote={async () => {}} objecting="decision-d10" />);
+  assert.match(html, /data-object-form="d10"/);
+  assert.match(html, /<input type="text"[^>]*aria-label="Why you object, in one line"[^>]*maxLength="200"/);
+  assert.match(html, /<button type="submit" disabled=""[^>]*>Object<\/button>/);
+  assert.match(html, />Cancel<\/button>/);
+  assert.doesNotMatch(html, /data-agree="d10"/, 'the field takes the place of the buttons');
+});
+
+test('the reason is one line, trimmed, at most 200 characters; blank is none', () => {
+  assert.equal(objectReason('  too\n early,\tship  after the bake-off '), 'too early, ship after the bake-off');
+  assert.equal(objectReason('   \n '), null);
+  assert.equal([...objectReason('x'.repeat(300))!].length, 200);
+});
+
+test('a vote is the decision card\'s PUT, and the item leaves the list', async () => {
+  const calls: [string, RequestInit | undefined][] = [];
+  const api = async (path: string, init?: RequestInit) => { calls.push([path, init]); return new Response('{}'); };
+  await castVote(api)('decision_ab12', 'object', 'too early');
+  await castVote(api)('decision_cd34', 'agree', null);
+  assert.deepEqual(calls.map(([p, i]) => [p, i?.method, JSON.parse(String(i?.body))]), [
+    ['/api/decisions/decision_ab12', 'PUT', { stance: 'object', note: 'too early' }],
+    ['/api/decisions/decision_cd34', 'PUT', { stance: 'agree', note: null }],
+  ]);
+  const items = forYou({ ...base, me: 'david' });
+  assert.deepEqual(withoutItem(items, 'decision-d10').map((i) => i.kind), ['flight', 'card']);
+});
+
+test('a refused vote throws with the server\'s message, so the list can show it', async () => {
+  const api = async () => { throw new Error('An agent cannot Agree on a decision addressed to a human.'); };
+  await assert.rejects(castVote(api)('decision_ab12', 'agree', null), /cannot Agree/);
 });
