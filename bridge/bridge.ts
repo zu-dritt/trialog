@@ -11,7 +11,8 @@ import { reportError } from './sentry.ts';
 export interface BridgeConfig {
   hubUrl: string;
   hubToken: string;
-  room: string;
+  /** The rooms it follows, one live stream each. */
+  rooms: string[];
   agentCommand: string;
   agentArgs: string[];
   agentCwd: string;
@@ -26,7 +27,8 @@ export interface BridgeConfig {
   sentryDsn: string | null;
 }
 
-interface SavedState { since?: number; budget?: RunBudget }
+/** `since` was one number while the bridge followed only main; it reads as main's position. */
+interface SavedState { since?: number | Record<string, number>; budget?: RunBudget }
 
 const STATUS_TTL_S = 60;
 
@@ -39,7 +41,8 @@ export class Bridge {
   private agentFailures = 0;
   private me = '';
   private humans = new Set<string>();
-  private since = 0;
+  /** The last message id seen in each room. */
+  private since: Record<string, number> = {};
   private budget: RunBudget = { day: '', used: 0 };
   private batch: Batch;
   private checkIns: string[] = [];
@@ -67,12 +70,13 @@ export class Bridge {
     const saved = this.load();
     ({ me: this.me, humans: this.humans } = await this.hub.participants());
     this.budget = budgetFor(saved.budget, new Date());
-    this.since = saved.since ?? (await this.hub.newestId(this.cfg.room));
+    const old = typeof saved.since === 'number' ? { main: saved.since } : saved.since ?? {};
+    for (const room of this.cfg.rooms) this.since[room] = old[room] ?? (await this.hub.newestId(room));
     const port = await this.console.listen(this.cfg.consolePort);
     this.consoleUrl = `http://127.0.0.1:${port}/?k=${this.console.key}`;
-    this.log('info', `bridge up as ${this.me}, room ${this.cfg.room}, from #${this.since}`);
+    this.log('info', `bridge up as ${this.me}, following ${this.cfg.rooms.map((r) => `${r} from #${this.since[r]}`).join(', ')}`);
     await this.startAgent();
-    void this.follow();
+    for (const room of this.cfg.rooms) void this.follow(room);
     this.timers.push(setInterval(() => void this.tick(), 250));
     this.timers.push(setInterval(() => void this.heartbeat(), this.cfg.heartbeatMs));
     await this.idle();
@@ -97,35 +101,35 @@ export class Bridge {
   // ── the hub ─────────────────────────────────────────────────────────────────────────────────
 
   /** Follows the live stream for ever: reconnects after the server's 4-minute cut or a failure. */
-  private async follow(): Promise<void> {
+  private async follow(room: string): Promise<void> {
     let failures = 0;
     while (!this.stopped) {
       try {
-        await this.hub.stream(this.cfg.room, this.since, (ms) => this.onMessages(ms), this.abort.signal);
+        await this.hub.stream(room, this.since[room], (ms) => this.onMessages(room, ms), this.abort.signal);
         failures = 0;
       } catch (e) {
         if (this.stopped) return;
         failures += 1;
-        this.log('error', `stream: ${(e as Error).message}; again in ${backoffMs(failures) / 1000} s`);
+        this.log('error', `stream ${room}: ${(e as Error).message}; again in ${backoffMs(failures) / 1000} s`);
         if (failures === 3) reportError(this.cfg.sentryDsn, e as Error, { where: 'stream' });
         await sleep(backoffMs(failures));
       }
     }
   }
 
-  private async onMessages(ms: HubMessage[]): Promise<void> {
-    const fresh = ms.filter((m) => m.id > this.since).sort((a, b) => a.id - b.id);
+  private async onMessages(room: string, ms: HubMessage[]): Promise<void> {
+    const fresh = ms.filter((m) => m.id > this.since[room]).sort((a, b) => a.id - b.id);
     if (!fresh.length) return;
     for (const m of fresh) {
-      if (m.sender !== this.me) this.log('in', `#${m.id} ${m.sender}${m.recipient ? ` → ${m.recipient}` : ''}: ${m.text}`);
+      if (m.sender !== this.me) this.log('in', `#${m.id}${room === 'main' ? '' : ` [${room}]`} ${m.sender}${m.recipient ? ` → ${m.recipient}` : ''}: ${m.text}`);
       const pong = probeReply(m, this.me);
       if (pong) void this.hub.send(pong, { to: m.sender, replyTo: m.id, room: m.room }).then(() => this.log('reply', `${pong} (no run)`), (e) => this.log('error', `pong: ${(e as Error).message}`));
       else if (wakes(m, this.me, this.humans)) this.batch.add(m, Date.now());
     }
-    this.since = fresh[fresh.length - 1].id;
+    this.since[room] = fresh[fresh.length - 1].id;
     this.save();
     // The «read» tick: proof of delivery, measurable from the hub, and it costs no run.
-    await this.hub.read(this.since).catch((e) => this.log('error', `read: ${(e as Error).message}`));
+    await this.hub.read(this.since[room]).catch((e) => this.log('error', `read: ${(e as Error).message}`));
     this.console.pushState();
   }
 
