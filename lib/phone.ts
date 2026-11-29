@@ -1,5 +1,7 @@
 // The phone-first app (/m): small pure helpers its screens share, kept here so they can be tested
 // without a browser. Nothing in this file talks to the network or the store.
+import type { RoadmapItem } from './roadmap';
+import { PRS_TODAY_TZ, dayInZone } from './prs-today';
 import type { ForYouItem } from './for-you';
 import type { Message } from './core';
 import type { Poll } from './shared';
@@ -91,6 +93,68 @@ export function shortAgo(ms: number | null): string {
   return `${Math.round(h / 24)} d`;
 }
 
+/** «Brain: Opus 5.5 · High» from a card's note, or null. The roadmap keeps the brain in the note (no column yet). */
+export function brainOf(note: string): string | null {
+  const m = /Brain:\s*([^|;\n]+?)(?:\s*[|;]|$)/i.exec(note);
+  return m ? m[1].trim() : null;
+}
+
+/** The pull request a card's note names («PR 190, in review»), or null. */
+export function prOf(note: string): number | null {
+  const m = /\bPR\s*#?(\d{1,6})\b/i.exec(note);
+  return m ? Number(m[1]) : null;
+}
+
+/** A card's note without the «Brain: …» part, for the line under the title. */
+export function noteWithoutBrain(note: string): string {
+  return note.replace(/Brain:\s*[^|;\n]+/i, '').replace(/^[\s|;·,]+|[\s|;·,]+$/g, '').trim();
+}
+
+/** The roadmap on a phone: Now, Next, Done (newest first), Later. Each in its board order. */
+export function phoneColumns(items: readonly RoadmapItem[]): Record<'now' | 'next' | 'done' | 'later', RoadmapItem[]> {
+  const by = (column: RoadmapItem['column']) => items.filter((i) => i.column === column).sort((a, b) => a.position - b.position);
+  const done = items.filter((i) => i.column === 'done').sort((a, b) => (b.moved_at ?? b.updated_at).localeCompare(a.moved_at ?? a.updated_at));
+  return { now: by('now'), next: by('next'), done, later: by('later') };
+}
+
+/**
+ * Points for a small «PRs today» line: one step up per merge, from midnight on, carried on flat to
+ * the right edge (now), so a day without merges still shows its baseline. The right edge is now, or
+ * the latest merge if the hub's clock is a little ahead of the one `now` came from.
+ */
+export function sparkPoints(mergedAt: readonly string[], dayStart: number, now: number, goal: number, width = 200, height = 34): string {
+  const times = mergedAt.map((t) => Date.parse(t)).filter((t) => Number.isFinite(t) && t >= dayStart).sort((p, q) => p - q);
+  const end = Math.max(now, times.at(-1) ?? now);
+  const span = Math.max(1, end - dayStart);
+  const top = Math.max(goal, times.length, 1);
+  const x = (t: number) => (((t - dayStart) / span) * width).toFixed(1);
+  const y = (n: number) => (height - 2 - (n / top) * (height - 4)).toFixed(1);
+  const pts = [`0,${y(0)}`];
+  times.forEach((t, i) => pts.push(`${x(t)},${y(i + 1)}`));
+  pts.push(`${width},${y(times.length)}`);
+  return pts.join(' ');
+}
+
+/** How far the wall clock in `timeZone` is ahead of UTC at `at`, in ms (+3_600_000 for Zurich in winter). */
+export function zoneOffsetMs(at: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(at));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second')) - Math.floor(at / 1000) * 1000;
+}
+
+/**
+ * Midnight of `now`'s day in `timeZone`, as a time: where «today» starts for the PRs-today count
+ * (lib/prs-today.ts counts the day in Europe/Zurich, whatever zone the phone is in). `day` is the
+ * day the hub counted («YYYY-MM-DD», PrsTodayReport.day) when it is known.
+ */
+export function dayStartIn(now: number, timeZone: string = PRS_TODAY_TZ, day: string = dayInZone(now, timeZone)): number {
+  const [y, m, d] = day.split('-').map(Number);
+  const guess = Date.UTC(y, m - 1, d);
+  // Twice: the offset at midnight can differ from the one at the first guess on a day the clocks change.
+  const first = guess - zoneOffsetMs(guess, timeZone);
+  return guess - zoneOffsetMs(first, timeZone);
+}
+
 /** A decision's prompt without the «@name » it is addressed to: the question itself. */
 export function decisionText(prompt: string): string {
   // Names may have hyphens (NAME_PATTERN in lib/shared.ts).
@@ -139,7 +203,7 @@ export function mergeMessages<T extends Pick<Message, 'id'>>(list: readonly T[],
   return [...byId.values()].sort((a, b) => a.id - b.id).slice(-keep);
 }
 
-/** Longer messages are cut on a phone, with «…»; the full text is on the hub page. */
+/** Longer messages are cut on a phone, with «…» and a «More» that opens the rest in place. */
 export const BUBBLE_MAX_CHARS = 600;
 
 /** What a chat bubble says: a decision without its «@name », long text cut unless `full`, nothing for an image alone. */
