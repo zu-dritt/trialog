@@ -116,6 +116,12 @@ export function emptyRetryPrompt(last: HubMessage, runsLeft: number): string {
   return `Your turn ended without a text answer, so nothing was posted to #${last.id}. Answer it now in plain text. Shell commands are refused here; use your read and search tools, or answer from what you know. If you can't answer, say briefly why. If no reply is needed, answer exactly ${NO_REPLY}. Runs left today after this one: ${runsLeft}.`;
 }
 
+/** A refused tool's title, fit for the hub: without the token, on one line, at most 40 characters. */
+export function safeTitle(title: string, token: string): string {
+  const clean = (token.length >= 8 ? title.split(token).join('…') : title).replace(/\s+/g, ' ').trim();
+  return clean.length > 40 ? `${clean.slice(0, 39)}…` : clean;
+}
+
 /** What the bridge posts when the agent stays silent even after the follow-up, so the asker isn't left waiting. */
 export function silentNote(stopReason: string, refused: string[]): string {
   const why = refused.length ? `a tool was refused (${refused.slice(0, 3).join(', ')})` : `my turn ended without text (${stopReason})`;

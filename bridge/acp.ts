@@ -23,25 +23,55 @@ export type PermissionPolicy = (req: PermissionRequest) => string | null;
 
 /** The hub's own MCP tools (lib/mcp.ts). agy titles them «MCP Tool read_messages». */
 export const HUB_TOOLS = ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide'];
-// The title must start with the tool's name («MCP Tool roadmap …», «trialog: roadmap», or just
-// «roadmap»), so a shell command that merely mentions one («git grep roadmap») doesn't pass for it.
+// The whole title must be the tool's name, with at most an argument part in brackets after it
+// («MCP Tool roadmap», «MCP Tool roadmap (list)», «trialog: roadmap», «roadmap»). So a shell
+// command that mentions one («git grep roadmap», «MCP Tool roadmap; rm -rf ~») isn't that tool.
 const NAMES = HUB_TOOLS.join('|');
-const HUB_TOOL = new RegExp(`^(?:(?:mcp tool\\s+|trialog\\s*[:/_.-]\\s*)(?:${NAMES})\\b.*|(?:${NAMES}))$`, 'i');
-/** Kinds that change things or run commands: never allowed by name alone. */
-const ACTS = ['execute', 'edit', 'delete', 'move'];
+const HUB_TOOL = new RegExp(`^(?:mcp tool\\s+|trialog\\s*[:/_.-]\\s*)?(?:${NAMES})(?:\\s*\\([^()]*\\))?$`, 'i');
+/** Kinds that only look. */
+const LOOKS = ['read', 'search', 'fetch', 'think'];
+/** Kinds a hub tool may have: none, or «other». Anything else is never allowed by name alone. */
+const NAMED_KINDS = ['', 'other'];
+/** Looking is allowed, but not at secrets: token files, .env files, keys, the secrets folder. */
+const SECRET = /secret|token|credential|password|\.env\b|\.ssh|\.pem\b|\.p8\b|\.p12\b|keychain/i;
 
 /**
- * The default policy: allow tools that only look (read, search, fetch, think) and the hub's own
- * tools, matched by their whole title, (they act as the agent, with its own token, within the hub's limits); refuse everything
- * else once. The agent's own settings decide first; this only answers what the agent asks.
+ * The default policy: allow tools that only look (read, search, fetch, think), unless they look
+ * at a secret, and the hub's own tools by their exact name (they act as the agent, with its own
+ * token, within the hub's limits); refuse everything else. A one-time answer where the agent
+ * offers one, so a grant doesn't outlive the question. The agent's own settings decide first; this
+ * only answers what the agent asks.
  */
 export function defaultPolicy(req: PermissionRequest): string | null {
   const options = req.options ?? [];
-  const kind = req.toolCall?.kind ?? '';
-  const title = req.toolCall?.title ?? '';
-  const safe = ['read', 'search', 'fetch', 'think'].includes(kind) || (!ACTS.includes(kind) && HUB_TOOL.test(title.trim()));
-  const pick = (kinds: string[]) => options.find((o) => o.kind && kinds.includes(o.kind))?.optionId ?? null;
-  return safe ? pick(['allow_once', 'allow_always']) : pick(['reject_once', 'reject_always']);
+  const kind = (req.toolCall?.kind ?? '').trim().toLowerCase();
+  const title = (req.toolCall?.title ?? '').trim();
+  const looks = LOOKS.includes(kind) && !SECRET.test(title);
+  const hubTool = NAMED_KINDS.includes(kind) && HUB_TOOL.test(title);
+  // In order of preference: the first kind listed that the agent offers.
+  const pick = (kinds: string[]) => {
+    for (const k of kinds) {
+      const o = options.find((x) => x.kind === k);
+      if (o) return o.optionId;
+    }
+    return null;
+  };
+  // A hub tool by its exact name may fall back to «always» if the agent offers no one-time grant
+  // (it stays that one tool); a look never does, so a lasting grant can't later reach a secret.
+  if (hubTool) return pick(['allow_once', 'allow_always']);
+  if (looks) return pick(['allow_once']);
+  return pick(['reject_once', 'reject_always']);
+}
+
+/** The agent's environment: this process's, without the hub token (by name, and any value holding it). */
+export function agentEnv(source: Readonly<Record<string, string | undefined>>, token: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(source)) {
+    if (v === undefined || k === 'BRIDGE_HUB_TOKEN' || k === 'BRIDGE_HUB_TOKEN_FILE') continue;
+    if (token.length >= 8 && v.includes(token)) continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 /**
@@ -87,6 +117,8 @@ export interface AgentOptions {
   cwd: string;
   policy?: PermissionPolicy;
   onEvent?: (e: AgentEvent) => void;
+  /** The agent's environment; the bridge passes one without the hub token. */
+  env?: Record<string, string>;
   onExit?: (code: number | null) => void;
   /** Extra lines from the agent's stderr, for the log. */
   onStderr?: (line: string) => void;
@@ -108,7 +140,7 @@ export class AcpAgent {
   }
 
   async start(): Promise<void> {
-    const child = spawn(this.opts.command, this.opts.args, { cwd: this.opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(this.opts.command, this.opts.args, { cwd: this.opts.cwd, env: (this.opts.env ?? process.env) as NodeJS.ProcessEnv, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
     this.exited = false;
     createInterface({ input: child.stdout }).on('line', (line) => this.onLine(line));

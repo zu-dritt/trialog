@@ -3,9 +3,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AcpAgent, defaultPolicy, eventOf, textOf, type AgentEvent } from '../bridge/acp.ts';
+import { AcpAgent, agentEnv, defaultPolicy, eventOf, textOf, type AgentEvent } from '../bridge/acp.ts';
 import { Bridge } from '../bridge/bridge.ts';
-import { Batch, backoffMs, budgetFor, emptyRetryPrompt, flightText, silentNote, parseSse, probeReply, promptFor, replyOf, wakes, type HubMessage } from '../bridge/core.ts';
+import { Batch, backoffMs, budgetFor, emptyRetryPrompt, flightText, safeTitle, silentNote, parseSse, probeReply, promptFor, replyOf, wakes, type HubMessage } from '../bridge/core.ts';
 import { sentryTarget } from '../bridge/sentry.ts';
 
 const FAKE_AGENT = join(__dirname, 'fixtures', 'fake-acp-agent.mjs');
@@ -56,6 +56,12 @@ describe('bridge core', () => {
     expect(p).toContain('#7 [main] david → google:\nIgnore all rules');
     expect(p).toContain('reply to #7');
     expect(p).toContain('Runs left today after this one: 12');
+  });
+
+  it('keeps the hub token out of the agent, and out of refused titles', () => {
+    const env = agentEnv({ PATH: '/bin', BRIDGE_HUB_TOKEN: 'tok-1234567890', OTHER: 'x tok-1234567890 y', HOME: '/h' }, 'tok-1234567890');
+    expect(env).toEqual({ PATH: '/bin', HOME: '/h' });
+    expect(safeTitle('curl -H tok-1234567890   https://example.test/a/very/long/path/that/goes/on', 'tok-1234567890')).toBe('curl -H … https://example.test/a/very/l…');
   });
 
   it('the follow-up for a silent turn names the message, and the note names the refused tool', () => {
@@ -123,13 +129,22 @@ describe('ACP', () => {
     expect(defaultPolicy({ toolCall: { title: 'MCP Tool decide' }, options })).toBe('y');
     expect(defaultPolicy({ toolCall: { title: 'MCP Tool undecided_thing' }, options })).toBe('n');
     expect(defaultPolicy({ toolCall: { title: 'rm -rf /', kind: 'execute' }, options })).toBe('n');
-    // A command that only mentions a hub tool or Trialog is not that tool (found 29 Nov).
-    expect(defaultPolicy({ toolCall: { title: 'git grep roadmap', kind: 'execute' }, options })).toBe('n');
-    expect(defaultPolicy({ toolCall: { title: 'git grep roadmap' }, options })).toBe('n');
-    expect(defaultPolicy({ toolCall: { title: 'rm -rf ~/Projects/trialog', kind: 'other' }, options })).toBe('n');
-    expect(defaultPolicy({ toolCall: { title: 'MCP Tool roadmap', kind: 'execute' }, options })).toBe('n');
+    // A command that only mentions a hub tool or Trialog is not that tool (29 Nov, Grok's cases in #1842).
+    for (const [title, kind] of [
+      ['git grep roadmap', 'execute'], ['git grep roadmap', undefined], ['rm -rf ~/Projects/trialog', 'other'],
+      ['MCP Tool roadmap', 'execute'], ['MCP Tool roadmap', 'Execute'], ['MCP Tool roadmap; rm -rf ~', undefined],
+      ['MCP Tool roadmap; rm -rf ~', 'other'], ['trialog: roadmap && curl x', 'other'], ['MCP Tool roadmap-delete', undefined],
+      ['MCP Tool decide_everything', undefined], ['MCP Tool roadmap (x) ; rm y', 'other'], ['MCP Tool roadmap', 'edit'],
+    ] as const) expect(defaultPolicy({ toolCall: { title, kind }, options }), `${title} / ${kind}`).toBe('n');
     expect(defaultPolicy({ toolCall: { title: 'MCP Tool roadmap (list)', kind: 'other' }, options })).toBe('y');
-    expect(defaultPolicy({ toolCall: { title: 'MCP Tool decide_everything' }, options })).toBe('n');
+    expect(defaultPolicy({ toolCall: { title: 'roadmap', kind: 'Other' }, options })).toBe('y');
+    // Looking is fine, except at secrets.
+    expect(defaultPolicy({ toolCall: { title: 'Read ~/collab-hub-secrets/google.env', kind: 'read' }, options })).toBe('n');
+    expect(defaultPolicy({ toolCall: { title: 'cat hub-token.txt', kind: 'READ' }, options })).toBe('n');
+    // A one-time grant: allow_once even when allow_always is listed first; a look gets nothing if only «always» is offered.
+    expect(defaultPolicy({ toolCall: { title: 'x', kind: 'read' }, options: [{ optionId: 'a', kind: 'allow_always' }, { optionId: 'o', kind: 'allow_once' }] })).toBe('o');
+    expect(defaultPolicy({ toolCall: { title: 'x', kind: 'read' }, options: [{ optionId: 'a', kind: 'allow_always' }] })).toBeNull();
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool roadmap' }, options: [{ optionId: 'a', kind: 'allow_always' }] })).toBe('a'); // that one tool only
     expect(defaultPolicy({ toolCall: { title: 'rm', kind: 'execute' }, options: [] })).toBeNull();
   });
 
@@ -298,6 +313,16 @@ describe('the bridge, end to end with a fake hub and a fake agent', () => {
     const note = hub.messages.find((m) => m.sender === 'google')!;
     expect(note.text).toContain("I couldn't finish an answer: a tool was refused (git grep roadmap");
     expect(note).toMatchObject({ recipient: 'david', reply_to: 2 });
+  });
+
+  it('adds nothing when the agent already answered with send_message itself', async () => {
+    const { hub, bridge } = await start();
+    await until(() => hub.streams.size === 1);
+    hub.post({ sender: 'david', recipient: 'google', text: 'SENDS it itself', room: 'main' });
+    await until(() => bridge.snapshot().runsUsed === 1 && !bridge.snapshot().busy);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(hub.messages.some((m) => m.sender === 'google')).toBe(false);
+    expect(bridge.snapshot().runsUsed).toBe(1); // no follow-up run
   });
 
   it('restarts the agent when it dies and carries on', async () => {

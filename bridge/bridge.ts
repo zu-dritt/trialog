@@ -2,9 +2,9 @@
 // set from what really happens. See bridge/README.md.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { AcpAgent, type AgentEvent } from './acp.ts';
+import { AcpAgent, agentEnv, type AgentEvent } from './acp.ts';
 import { ConsoleServer } from './console.ts';
-import { Batch, backoffMs, budgetFor, emptyRetryPrompt, flightText, silentNote, probeReply, promptFor, replyOf, statusLine, wakes, type HubMessage, type RunBudget } from './core.ts';
+import { Batch, backoffMs, budgetFor, emptyRetryPrompt, flightText, safeTitle, silentNote, probeReply, promptFor, replyOf, statusLine, wakes, type HubMessage, type RunBudget } from './core.ts';
 import { Hub } from './hub.ts';
 import { reportError } from './sentry.ts';
 
@@ -50,6 +50,8 @@ export class Bridge {
   private doing = '';
   /** Tools the agent was refused in the current turn, for the note when it stays silent. */
   private refused: string[] = [];
+  /** Whether the agent posted with send_message itself in the current turn (then the bridge adds nothing). */
+  private sentItself = false;
   private stopped = false;
   private abort = new AbortController();
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -157,6 +159,7 @@ export class Bridge {
         command: this.cfg.agentCommand,
         args: this.cfg.agentArgs,
         cwd: this.cfg.agentCwd,
+        env: agentEnv(process.env, this.cfg.hubToken),
         onEvent: (e) => this.onAgentEvent(e),
         onStderr: (line) => this.writeLog(`agent: ${line}`),
         onExit: (code) => {
@@ -197,6 +200,7 @@ export class Bridge {
         break;
       case 'tool':
         if (e.title) this.doing = e.title;
+        if (/\bsend_message\b/.test(e.title)) this.sentItself = true;
         this.console.push('tool', `${e.status ? `[${e.status}] ` : ''}${e.title}`);
         break;
       case 'plan':
@@ -204,7 +208,7 @@ export class Bridge {
         break;
       case 'permission':
         this.console.push('tool', `permission for «${e.title}»: ${e.outcome}`);
-        if (!e.allowed && e.title) this.refused.push(e.title);
+        if (!e.allowed && e.title) this.refused.push(safeTitle(e.title, this.cfg.hubToken));
         break;
       default:
         // An update we don't know yet: logged once per kind, so a new agent shows what it sends.
@@ -250,12 +254,13 @@ export class Bridge {
         this.agent?.cancel();
       }, this.cfg.turnTimeoutMs);
       this.refused = [];
+      this.sentItself = false;
       let result: { stopReason: string; text: string };
       try {
         result = await this.agent!.prompt(prompt);
         // A turn that ends without any text gets one follow-up in the same session (it costs a
         // run), so a refused tool doesn't leave the asker without an answer.
-        if (batch && !result.text.trim() && result.stopReason !== 'cancelled') {
+        if (batch && !result.text.trim() && result.stopReason !== 'cancelled' && !this.sentItself) {
           this.log('error', `the agent ended its turn (${result.stopReason}) without writing any text${this.refused.length ? ` after a refused tool (${this.refused.join(', ')})` : ''}; asking once more`);
           this.budget = budgetFor(this.budget, new Date());
           if (this.budget.used < this.cfg.runsPerDay) {
@@ -271,7 +276,7 @@ export class Bridge {
       const reply = replyOf(result.text);
       const last = batch?.[batch.length - 1];
       // Still silent: say so in the hub, so the asker isn't left waiting for nothing.
-      const post = batch && !reply && !result.text.trim() ? silentNote(result.stopReason, this.refused) : reply;
+      const post = batch && !reply && !result.text.trim() && !this.sentItself ? silentNote(result.stopReason, this.refused) : reply;
       if (batch && last && post) {
         const res = await this.hub.send(post, { to: last.sender, replyTo: last.id, room: last.room });
         if (res.status >= 400) this.log('error', `reply refused: ${res.status} ${JSON.stringify(res.data).slice(0, 200)}`);

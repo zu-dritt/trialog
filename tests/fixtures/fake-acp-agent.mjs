@@ -2,7 +2,7 @@
 // prompt sends a thought, a tool call (asking permission first) and some text, then ends the turn.
 // A prompt containing «SILENT» ends with NO_REPLY; one containing «CRASH» exits the process.
 // «EMPTY» asks to run a shell command and ends the turn with no text (the next prompt answers);
-// «MUTE» does the same and keeps every later turn empty too.
+// «SENDS» reports a send_message call and ends with no text; «MUTE» does the same as «EMPTY» and keeps every later turn empty too.
 import { createInterface } from 'node:readline';
 
 const out = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
@@ -25,6 +25,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     const text = m.params.prompt.map((p) => p.text).join('');
     if (text.includes('CRASH')) process.exit(3);
     const update = (u) => out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'fake-session', update: u } });
+    if (text.includes('SENDS')) {
+      update({ sessionUpdate: 'tool_call', toolCallId: 't3', title: 'MCP Tool send_message', status: 'completed' });
+      return out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+    }
     if (text.includes('MUTE')) mute = true;
     if (mute || text.includes('EMPTY')) {
       const askId = nextId++;
