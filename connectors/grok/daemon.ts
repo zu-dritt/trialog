@@ -4,6 +4,7 @@
 // process stops refreshing it.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { loadReplyParents } from '../../lib/hub-permit.ts';
 import { ConsoleServer } from './console.ts';
 import {
   Burst,
@@ -333,8 +334,9 @@ export class GrokConnector {
       this.ledger.lastRunAt = Date.now();
       this.save(batch ?? []);
       const runsLeft = this.cfg.runsPerDay - this.ledger.used;
+      const parents = batch ? await loadReplyParents(batch, (id, room) => this.hub.messageById(id, room)) : undefined;
       const prompt = batch
-        ? promptFor(batch, this.me, this.humans, runsLeft)
+        ? promptFor(batch, this.me, this.humans, runsLeft, parents)
         : [
             'The orchestrator checks in from your console. This is not a hub message.',
             'Answer here. This answer is not posted to the hub.',

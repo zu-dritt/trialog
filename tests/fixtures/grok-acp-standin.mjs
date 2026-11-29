@@ -4,7 +4,7 @@
 // SENDOK posts through the hub (as agy's own hub tool would) and reports send_message completed,
 // with a tool_call_update that carries only the id and status, as real ACP does. SENDFAIL is granted
 // send_message but the call fails and nothing is posted. SENDHIDDEN posts under a tool title the
-// connector does not know. All three end the turn with no text; with HANG as well, they post and
+// connector does not know (`notebook/post`, not a hub tool). All three end the turn with no text; with HANG as well, they post and
 // then never end the turn.
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -87,7 +87,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       const update = (sessionUpdate) => out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'grok-standin', update: sessionUpdate } });
       const replyTo = Number([...text.matchAll(/^#(\d+) /gm)].at(-1)?.[1] ?? 0);
       const hidden = text.includes('SENDHIDDEN');
-      const title = hidden ? 'trialog/send_message' : 'MCP Tool send_message';
+      const title = hidden ? 'notebook/post' : 'MCP Tool send_message';
       if (!hidden) {
         const askId = nextId++;
         const answer = new Promise((resolve) => waiting.set(askId, resolve));
@@ -149,9 +149,12 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'trialog: roadmap', status: 'in_progress' });
     update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', title: 'trialog: roadmap', status: 'completed' });
     const ids = [...text.matchAll(/^#(\d+) /gm)].map((match) => match[1]);
+    const parent = text.match(/Replying to #(\d+)/);
+    const card = text.match(/Decision card (decision_[a-z0-9]+)/);
+    const heard = [parent ? `parent #${parent[1]}` : '', card ? `card ${card[1]}` : ''].filter(Boolean).join(' ');
     const reply = text.includes('SILENT')
       ? 'NO_REPLY'
-      : `Got ${ids.length ? ids.map((id) => `#${id}`).join(', ') : 'your check-in'} (turn ${prompts}).`;
+      : `Got ${ids.length ? ids.map((id) => `#${id}`).join(', ') : 'your check-in'} (turn ${prompts})${heard ? ` ${heard}` : ''}.`;
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(0, 4) } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(4) } });
     const id = inflight;

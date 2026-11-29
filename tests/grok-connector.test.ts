@@ -121,7 +121,13 @@ describe('decisions', () => {
     expect(permit({ toolCall: { title: 'git grep roadmap', kind: 'execute' }, options })).toBe('n');
     expect(permit({ toolCall: { title: 'git grep roadmap', kind: '' }, options })).toBe('n');
     expect(permit({ toolCall: { title: 'MCP Tool roadmap; rm -rf ~', kind: 'other' }, options })).toBe('n');
-    expect(permit({ toolCall: { title: 'MCP Tool roadmap', kind: 'Execute' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'MCP Tool roadmap', kind: 'Execute' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'trialog/roadmap', kind: 'execute' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'MCP Tool read_messages', kind: 'execute' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'MCP Tool decide', kind: 'execute' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'MCP Tool send_message', kind: 'execute' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'MCP Tool propose_decision', kind: 'execute' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'roadmap', kind: 'execute' }, options })).toBe('n');
     expect(permit({ toolCall: { title: 'trialog: roadmap && curl example', kind: 'other' }, options })).toBe('n');
     expect(permit({ toolCall: { title: 'MCP Tool roadmap-delete', kind: 'other' }, options })).toBe('n');
     expect(permit({ toolCall: { title: 'roadmap', kind: 'edit' }, options })).toBe('n');
@@ -208,6 +214,7 @@ function fakeHub(initial: HubMessage[] = []) {
       room: partial.room,
       reply_to: partial.reply_to,
       created_at: partial.created_at ?? new Date().toISOString(),
+      decision: partial.decision ?? null,
     };
     messages.push(full);
     const frame = `event: messages\ndata: ${JSON.stringify([full])}\n\n`;
@@ -262,8 +269,10 @@ function fakeHub(initial: HubMessage[] = []) {
       if (url.pathname === '/api/messages' && req.method === 'GET') {
         const room = url.searchParams.get('room') ?? 'main';
         const since = url.searchParams.get('since');
+        const limit = Number(url.searchParams.get('limit') ?? (since === null ? '1' : '200'));
         const inRoom = messages.filter((m) => m.room === room);
-        return json({ messages: since === null ? inRoom.slice(-1) : inRoom.filter((m) => m.id > Number(since)) });
+        const list = since === null ? inRoom.slice(-Math.max(1, limit)) : inRoom.filter((m) => m.id > Number(since)).slice(0, Math.max(1, limit));
+        return json({ messages: list });
       }
       if (url.pathname === '/api/messages' && req.method === 'POST') {
         return json({
@@ -420,6 +429,25 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     await until(() => hub.calls.some((c) => c.path === '/api/read' && Number(c.body.upTo) >= 3 && c.body.room === 'main'));
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(connector.snapshot().runsUsed).toBe(0);
+  });
+
+  it('includes the replied-to message and its decision card in the turn', async () => {
+    const { hub, connector } = await start({ quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    const card = hub.add({
+      sender: 'grok',
+      recipient: 'claude',
+      text: 'Keep both connectors behind one permission switch.',
+      room: 'main',
+      reply_to: null,
+      decision: { id: 'decision_bakeoff01', prompt: 'Keep both connectors behind one permission switch.' },
+    });
+    hub.add({ sender: 'david', recipient: 'google', text: 'Please vote on that card.', room: 'main', reply_to: card.id });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.includes('decision_bakeoff01')));
+    const reply = hub.messages.find((m) => m.sender === 'google' && m.text.includes('decision_bakeoff01'))!;
+    expect(reply.text).toContain(`parent #${card.id}`);
+    expect(reply.text).toContain('card decision_bakeoff01');
+    expect(connector.snapshot().runsUsed).toBe(1);
   });
 
   it('sends one turn for a burst and a second turn after the quiet spell', async () => {
