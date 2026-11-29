@@ -1,7 +1,10 @@
-// The phone app's pure helpers (lib/phone.ts): where an address leads, and back.
+// The phone app's pure helpers (lib/phone.ts): where an address leads, and back; what «Needs me» shows.
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { hubMessageHref, parseScreen, phoneHref, phoneRoute, screenParam, shortAgo } from '../lib/phone';
+import { decisionText, hubMessageHref, parseScreen, phoneHref, phoneRoute, pollsWaitingOn, screenParam, settledBy, shortAgo, stillWaiting } from '../lib/phone';
+import { agentChip } from '../app/m/needs-me';
+import type { ForYouItem } from '../lib/for-you';
+import type { Poll } from '../lib/shared';
 
 test('the address picks the tab and the screen; a message link opens the chat', () => {
   assert.deepEqual(phoneRoute(''), { tab: 'needs', screen: null, msg: null });
@@ -56,4 +59,48 @@ test('short ages for narrow rows', () => {
   assert.equal(shortAgo(3 * 86_400_000), '3 d');
   assert.equal(shortAgo(null), '—');
   assert.equal(shortAgo(-1), '—');
+});
+
+test('a decision prompt without the name it is addressed to', () => {
+  assert.equal(decisionText('@david Ship v0.3 build 52?'), 'Ship v0.3 build 52?');
+  assert.equal(decisionText('Ship v0.3 build 52 to @grok?'), 'Ship v0.3 build 52 to @grok?');
+});
+
+test('polls wait on me while they are open, not mine and not voted on; oldest first', () => {
+  const poll = (id: string, creator: string, created_at: string, voters: string[] = [], closed_at: string | null = null): Poll =>
+    ({ id, message_id: 1, creator, question: id, options: [{ text: 'a', voters }], closed_at, created_at } as unknown as Poll);
+  const polls = [
+    poll('newer', 'grok', '2026-11-29T10:00:00Z'),
+    poll('older', 'claude', '2026-11-29T09:00:00Z'),
+    poll('mine', 'david', '2026-11-29T08:00:00Z'),
+    poll('voted', 'grok', '2026-11-29T08:00:00Z', ['david']),
+    poll('closed', 'grok', '2026-11-29T08:00:00Z', [], '2026-11-29T11:00:00Z'),
+  ];
+  assert.deepEqual(pollsWaitingOn(polls, 'david').map((p) => p.id), ['older', 'newer']);
+});
+
+test('an answer hides the decision and the wait its creator set with it, until the hub lists them anew', () => {
+  const item = (kind: ForYouItem['kind'], key: string, since: string): ForYouItem => ({ kind, key, text: key, href: null, since });
+  const decision = { ...item('decision', 'decision-dc_8', '2026-11-29T10:00:00Z'), decision: { id: 'dc_8' } };
+  const googleWait = item('flight', 'flight-google', '2026-11-29T10:02:00Z');
+  const grokWait = item('flight', 'flight-grok', '2026-11-29T10:01:00Z');
+  const items = [decision, googleWait, grokWait];
+
+  const settled = settledBy(items, decision, 'google');
+  assert.deepEqual(settled.map((s) => s.key), ['decision-dc_8', 'flight-google']);
+  assert.deepEqual(stillWaiting(items, settled).map((i) => i.key), ['flight-grok']);
+  // Google sets a new flight: its wait is back.
+  const later = item('flight', 'flight-google', '2026-11-29T10:30:00Z');
+  assert.deepEqual(stillWaiting([decision, later], settled).map((i) => i.key), ['flight-google']);
+
+  // A wait set long before the decision is about something else: it stays.
+  const oldWait = item('flight', 'flight-google', '2026-11-29T09:00:00Z');
+  assert.deepEqual(settledBy([decision, oldWait], decision, 'google').map((s) => s.key), ['decision-dc_8']);
+  // Unknown creator: only the decision.
+  assert.deepEqual(settledBy(items, decision, null).map((s) => s.key), ['decision-dc_8']);
+});
+
+test('an agent chip says silent when its heartbeat is grey', () => {
+  assert.equal(agentChip({ participant: 'grok', word: 'working', heartbeat: 'green' } as never), 'Grok · working');
+  assert.equal(agentChip({ participant: 'claude', word: 'working', heartbeat: 'grey' } as never, 'Claude'), 'Claude · silent');
 });

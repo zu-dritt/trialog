@@ -6,13 +6,15 @@
 // the exact message and Back works. The token is the hub page's own (localStorage «collabHubToken»),
 // which the iPhone app hands over from the Keychain.
 //
-// This is the shell only. Each tab and screen arrives in its own pull request; until then it shows
-// a plain «coming» note with a way to the same place on the full hub page.
+// «Needs me» and the decision screen are built; every other tab and screen arrives in its own pull
+// request and until then shows a plain «coming» note with a way to the same place on the full hub page.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
-import { hubMessageHref, phoneHref, phoneRoute, type PhoneScreen, type PhoneTab } from '../../lib/phone';
+import { hubMessageHref, phoneHref, phoneRoute, type Answered, type PhoneScreen, type PhoneTab } from '../../lib/phone';
 import { Notice, Sheet, Title, makeApi } from './ui';
+import { NeedsMe } from './needs-me';
+import { DecisionScreen } from './decision';
 
 const TOKEN_KEY = 'collabHubToken';
 
@@ -23,7 +25,7 @@ const TABS: { id: PhoneTab; icon: string; label: string; hub: string }[] = [
   { id: 'activity', icon: '◔', label: 'Activity', hub: '/' },
 ];
 
-const SCREEN_TITLE: Record<PhoneScreen['kind'], string> = { decision: 'Decision', voice: 'Voice', search: 'Search', paging: 'Paging' };
+const SCREEN_TITLE: Record<Exclude<PhoneScreen['kind'], 'decision'>, string> = { voice: 'Voice', search: 'Search', paging: 'Paging' };
 
 function SignIn({ onToken, refused }: { onToken: (t: string) => void; refused: boolean }) {
   const [value, setValue] = useState('');
@@ -58,7 +60,8 @@ export default function PhonePage() {
   const [token, setToken] = useState<string | null>(null);
   const [refused, setRefused] = useState(false);
   const [me, setMe] = useState<string | null>(null);
-  const [, setParticipants] = useState<Participant[]>([]);
+  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [answered, setAnswered] = useState<Answered[]>([]);
   const [failed, setFailed] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [tab, setTab] = useState<PhoneTab>('needs');
@@ -114,15 +117,21 @@ export default function PhonePage() {
   }
 
   const current = TABS.find((t) => t.id === tab) ?? TABS[0];
+  const openMessage = (id: number) => go({ tab: 'chat', screen: null, msg: id });
+  const openDecision = (id: string) => go({ screen: { kind: 'decision', id } });
+  const onAnswered = (settled: Answered[]) => setAnswered((a) => [...a, ...settled]);
 
   return (
     <div className="flex h-dvh flex-col bg-bg text-fg" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
       <main className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-3 pb-4">
-        <Title>{current.label}</Title>
-        {tab === 'chat' && msg ? (
+        {tab === 'needs' ? (
+          <NeedsMe api={api} me={me} participants={participants} answered={answered} onAnswered={onAnswered}
+            onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
+        ) : <Title>{current.label}</Title>}
+        {tab === 'needs' ? null : tab === 'chat' && msg ? (
           <Coming what={`The chat, opened at message #${msg},`} hub={hubMessageHref(msg)} hubLabel={`Open #${msg} on the full hub`} />
         ) : (
-          <Coming what={current.label === 'Needs me' ? '«Needs me»' : `The ${current.label.toLowerCase()}`} hub={current.hub} hubLabel="Open the full hub" />
+          <Coming what={`The ${current.label.toLowerCase()}`} hub={current.hub} hubLabel="Open the full hub" />
         )}
       </main>
 
@@ -135,7 +144,10 @@ export default function PhonePage() {
         ))}
       </nav>
 
-      {screen ? (
+      {screen?.kind === 'decision' ? (
+        <DecisionScreen api={api} me={me} participants={participants} id={screen.id} onClose={close} onAnswered={onAnswered}
+          onOpenMessage={openMessage} onOpenDecision={openDecision} />
+      ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
           <Coming what={SCREEN_TITLE[screen.kind]} hub="/" hubLabel="Open the full hub" />
         </Sheet>
