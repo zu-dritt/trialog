@@ -38,23 +38,69 @@ export function levelFor(cause: { kind: 'message' | 'flight' | 'card' | 'for-you
 const QUIET_RANGE = /^(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})$/;
 let warnedRange: string | null = null;
 
+/** The time zone quiet hours are read in. */
+export const PAGING_TIME_ZONE = 'Europe/Zurich';
+
+/** «22:00–7:00» → minutes of the day it starts and ends; null when it can't be read. */
+function quietRange(text: string): { from: number; to: number } | null {
+  const m = QUIET_RANGE.exec(text);
+  if (!m) return null;
+  const [fh, fm, th, tm] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (fh > 23 || th > 23 || fm > 59 || tm > 59) return null;
+  return { from: fh * 60 + fm, to: th * 60 + tm };
+}
+
 /** Quiet hours as «HH:MM–HH:MM» (or «7:00–22:00») in a time zone; overnight ranges (22:00–07:00) work. Unset or empty means none. */
-export function inQuietHours(now: Date | number, range: string | undefined, timeZone = 'Europe/Zurich'): boolean {
+export function inQuietHours(now: Date | number, range: string | undefined, timeZone = PAGING_TIME_ZONE): boolean {
   const text = range?.trim() ?? '';
   if (!text) return false;
-  const m = QUIET_RANGE.exec(text);
-  const [fh, fm, th, tm] = m ? [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])] : [NaN, NaN, NaN, NaN];
-  if (!m || !(fh <= 23 && th <= 23 && fm <= 59 && tm <= 59)) {
+  const r = quietRange(text);
+  if (!r) {
     if (warnedRange !== text) {
       warnedRange = text;
       console.warn(`[trialog] paging: quiet hours «${text}» can't be read (expected HH:MM–HH:MM); quiet hours are off`);
     }
     return false;
   }
-  const [from, to] = [fh * 60 + fm, th * 60 + tm];
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(now));
   const minute = Number(parts.find((p) => p.type === 'hour')?.value) * 60 + Number(parts.find((p) => p.type === 'minute')?.value);
-  return from <= to ? minute >= from && minute < to : minute >= from || minute < to;
+  return r.from <= r.to ? minute >= r.from && minute < r.to : minute >= r.from || minute < r.to;
+}
+
+/** What GET /api/paging answers: the rules the push sender uses, for the phone's Paging screen. */
+export interface PagingSettings {
+  levels: { level: PageLevel; interruption_level: 'active' | 'time-sensitive' | 'passive'; sound: string | null }[];
+  urgent_per_hour: number;
+  needs_you_per_hour: number;
+  /** `range` is TRIALOG_QUIET_HOURS as set (null when unset); `readable` false means it is set but ignored; `now` whether they hold at this moment. */
+  quiet_hours: { range: string | null; readable: boolean; now: boolean; time_zone: string };
+}
+
+export function pagingSettings(now: number = Date.now(), range: string | undefined = process.env.TRIALOG_QUIET_HOURS): PagingSettings {
+  const text = range?.trim() || null;
+  return {
+    levels: PAGE_LEVELS.map((level) => {
+      const { interruptionLevel, sound } = apnsForLevel(level);
+      return { level, interruption_level: interruptionLevel, sound };
+    }),
+    urgent_per_hour: URGENT_PER_HOUR,
+    needs_you_per_hour: PAGES_PER_HOUR,
+    quiet_hours: { range: text, readable: !text || quietRange(text) !== null, now: inQuietHours(now, text ?? undefined), time_zone: PAGING_TIME_ZONE },
+  };
+}
+
+/**
+ * How loud an item on «Needs me» pushed, by the push sender's rules (lib/push.ts): a wait at the
+ * level lib/for-you.ts judged on the whole flight text (its `level`; the shown step alone only when
+ * that is missing), a card waiting on you as needs-you. A decision card from the decision button
+ * (POST /api/decisions) and a silent agent send no push (null). In quiet hours needs-you is fyi.
+ * The hourly budget isn't known here.
+ */
+export function levelForItem(item: { kind: 'decision' | 'card' | 'flight' | 'silent'; text: string; level?: PageLevel }, quietNow: boolean): PageLevel | null {
+  const level = item.kind === 'flight' ? (item.level ?? levelFor({ kind: 'flight', text: item.text }))
+    : item.kind === 'card' ? 'needs-you'
+    : null;
+  return level === 'needs-you' && quietNow ? 'fyi' : level;
 }
 
 const sent = new Map<string, number[]>();
