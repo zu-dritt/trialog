@@ -1,9 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
-
-/** The hub's name in the browser tab. `HUB_NAME` tells deployments apart, e.g. «Trialog Playground». */
-const hubName = () => process.env.HUB_NAME?.trim().slice(0, 60) || 'Trialog';
+import { hubName } from '../lib/env-label';
 
 export const metadata: Metadata = {
   title: hubName(),

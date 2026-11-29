@@ -1,6 +1,7 @@
 // The phone app's pure helpers (lib/phone.ts): where an address leads, and back.
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
+import { hubName } from '../lib/env-label';
 import { hubMessageHref, parseScreen, phoneHref, phoneRoute, screenParam, shortAgo } from '../lib/phone';
 
 test('the address picks the tab and the screen; a message link opens the chat', () => {
@@ -56,4 +57,11 @@ test('short ages for narrow rows', () => {
   assert.equal(shortAgo(3 * 86_400_000), '3 d');
   assert.equal(shortAgo(null), '—');
   assert.equal(shortAgo(-1), '—');
+});
+
+test('the phone app has the hub page\'s name, so playground and live can be told apart', () => {
+  assert.equal(hubName({}), 'Trialog');
+  assert.equal(hubName({ HUB_NAME: '  Trialog Playground ' }), 'Trialog Playground');
+  assert.equal(hubName({ HUB_NAME: '   ' }), 'Trialog');
+  assert.equal(hubName({ HUB_NAME: 'x'.repeat(80) }).length, 60);
 });

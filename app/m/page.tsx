@@ -8,7 +8,7 @@
 //
 // This is the shell only. Each tab and screen arrives in its own pull request; until then it shows
 // a plain «coming» note with a way to the same place on the full hub page.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Participant } from '../../lib/shared';
 import { DEMO_BUILD, DEMO_PARTICIPANTS } from '../../lib/demo';
 import { hubMessageHref, phoneHref, phoneRoute, type PhoneScreen, type PhoneTab } from '../../lib/phone';
@@ -23,12 +23,25 @@ const TABS: { id: PhoneTab; icon: string; label: string; hub: string }[] = [
   { id: 'activity', icon: '◔', label: 'Activity', hub: '/' },
 ];
 
+/** Marks a history entry this page pushed to open a screen, so closing it can step back instead of leaving a twin entry. */
+const SCREEN_ENTRY = { phoneScreen: true } as const;
+/** How long a close waits for the browser's popstate before it lets queued taps through anyway. */
+const BACK_TIMEOUT_MS = 600;
+
+type Place = { tab: PhoneTab; screen: PhoneScreen | null; msg: number | null };
+
 const SCREEN_TITLE: Record<PhoneScreen['kind'], string> = { decision: 'Decision', voice: 'Voice', search: 'Search', paging: 'Paging' };
+
+/** Clear of the notch, the home bar and, in landscape, the rounded sides. `px-5` stays the least. */
+const INSETS = {
+  paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)',
+  paddingLeft: 'max(1.25rem, env(safe-area-inset-left))', paddingRight: 'max(1.25rem, env(safe-area-inset-right))',
+} as const;
 
 function SignIn({ onToken, refused }: { onToken: (t: string) => void; refused: boolean }) {
   const [value, setValue] = useState('');
   return (
-    <main className="grid min-h-dvh content-center gap-3 px-5" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+    <main className="grid min-h-dvh content-center gap-3 px-5" style={INSETS}>
       <h1 className="m-0 text-[28px] font-extrabold">Trialog</h1>
       <p className="m-0 text-muted">Orchestrate from your pocket. Paste your token to sign in.</p>
       {refused ? <p role="alert" className="m-0 text-bad">The hub turned that token down.</p> : null}
@@ -65,26 +78,54 @@ export default function PhonePage() {
   const [screen, setScreen] = useState<PhoneScreen | null>(null);
   const [msg, setMsg] = useState<number | null>(null);
 
+  // Where the page is, also as a ref, so a navigation queued behind a close starts from the right place.
+  const place = useRef<Place>({ tab: 'needs', screen: null, msg: null });
+  const show = useCallback((p: Place) => { place.current = p; setTab(p.tab); setScreen(p.screen); setMsg(p.msg); }, []);
+  // While a close waits for its popstate, the taps made meanwhile wait here and run after it.
+  const backing = useRef<(() => void)[] | null>(null);
+  const flushBacking = useCallback(() => { const queued = backing.current; backing.current = null; queued?.forEach((f) => f()); }, []);
+
   useEffect(() => {
     setToken(localStorage.getItem(TOKEN_KEY) || '');
-    const read = () => { const r = phoneRoute(window.location.search); setTab(r.tab); setScreen(r.screen); setMsg(r.msg); };
-    read();
-    window.addEventListener('popstate', read);
-    return () => window.removeEventListener('popstate', read);
-  }, []);
+    const onPop = () => { show(phoneRoute(window.location.search)); flushBacking(); };
+    show(phoneRoute(window.location.search));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [show, flushBacking]);
 
-  const go = useCallback((next: { tab?: PhoneTab; screen?: PhoneScreen | null; msg?: number | null }) => {
-    const t = next.tab ?? tab;
-    const s = next.screen === undefined ? screen : next.screen;
-    const m = next.msg === undefined ? (t === 'chat' ? msg : null) : next.msg;
-    window.history.pushState(null, '', phoneHref(t, s, m));
-    setTab(t); setScreen(s); setMsg(m);
-  }, [tab, screen, msg]);
-  // Closing a screen replaces the address at once. history.back() would land later (popstate) and undo a tab tapped in between.
+  const navigate = useCallback((next: Partial<Place>) => {
+    const cur = place.current;
+    const t = next.tab ?? cur.tab;
+    const s = next.screen === undefined ? cur.screen : next.screen;
+    const m = next.msg === undefined ? (t === 'chat' ? cur.msg : null) : next.msg;
+    const href = phoneHref(t, s, m);
+    // The same place again (a tab tapped twice) adds no entry. A screen opened from a screen takes its entry, so one close is enough.
+    if (href !== window.location.pathname + window.location.search) {
+      if (cur.screen && s) window.history.replaceState(SCREEN_ENTRY, '', href);
+      else window.history.pushState(s ? SCREEN_ENTRY : null, '', href);
+    }
+    show({ tab: t, screen: s, msg: m });
+  }, [show]);
+  const go = useCallback((next: Partial<Place>) => {
+    if (backing.current) backing.current.push(() => navigate(next));
+    else navigate(next);
+  }, [navigate]);
+  // A screen this page opened goes back in history, so its entry doesn't stay behind as a twin. The
+  // popstate comes later: taps made before it wait (above), or it would undo them. A screen opened
+  // by a link (no entry of ours to go back over) just drops it from the address.
   const close = useCallback(() => {
-    window.history.replaceState(null, '', phoneHref(tab, null, msg));
-    setScreen(null);
-  }, [tab, msg]);
+    const cur = place.current;
+    if (backing.current || !cur.screen) return;
+    if ((window.history.state as typeof SCREEN_ENTRY | null)?.phoneScreen) {
+      backing.current = [];
+      show({ ...cur, screen: null });
+      window.history.back();
+      setTimeout(flushBacking, BACK_TIMEOUT_MS);
+    } else {
+      window.history.replaceState(null, '', phoneHref(cur.tab, null, cur.msg));
+      show({ ...cur, screen: null });
+    }
+  }, [show, flushBacking]);
 
   const unauthorized = useCallback(() => { localStorage.removeItem(TOKEN_KEY); setRefused(true); setToken(''); setMe(null); }, []);
   const api = useMemo(() => makeApi(token ?? '', unauthorized), [token, unauthorized]);
@@ -102,7 +143,7 @@ export default function PhonePage() {
   if (!token) return <SignIn refused={refused} onToken={(t) => { localStorage.setItem(TOKEN_KEY, t); setRefused(false); setToken(t); }} />;
   if (!me) {
     return (
-      <main className="grid min-h-dvh content-center gap-3 px-5 text-muted">
+      <main className="grid min-h-dvh content-center gap-3 px-5 text-muted" style={INSETS}>
         {failed ? (
           <>
             <Notice text={`Could not reach the hub: ${failed}`} />
@@ -116,7 +157,7 @@ export default function PhonePage() {
   const current = TABS.find((t) => t.id === tab) ?? TABS[0];
 
   return (
-    <div className="flex h-dvh flex-col bg-bg text-fg" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+    <div className="flex h-dvh flex-col bg-bg text-fg" style={{ paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
       <main className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-3 pb-4">
         <Title>{current.label}</Title>
         {tab === 'chat' && msg ? (
