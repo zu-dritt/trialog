@@ -84,6 +84,7 @@ export class Hub {
   ): Promise<void> {
     const local = new AbortController();
     const stop = () => local.abort();
+    if (signal.aborted) return; // stopped before we began
     signal.addEventListener('abort', stop);
     let stalled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;

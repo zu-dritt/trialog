@@ -228,6 +228,19 @@ describe('the hub stream', () => {
     }
   });
 
+  it('does not start at all when the bridge has already stopped', async () => {
+    const srv = await streamServer({ everyMs: 100 });
+    const abort = new AbortController();
+    abort.abort();
+    try {
+      const started = Date.now();
+      await expect(new Hub(srv.url, 'fake-token').stream('main', 0, () => {}, abort.signal, 5000)).resolves.toBeUndefined();
+      expect(Date.now() - started).toBeLessThan(200);
+    } finally {
+      srv.close();
+    }
+  });
+
   it('stops quietly when the bridge itself aborts', async () => {
     const srv = await streamServer({ everyMs: 100 });
     const abort = new AbortController();
