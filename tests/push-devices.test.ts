@@ -281,7 +281,7 @@ test('an unchanged flight does not notify again; a new since does', async () => 
 type Sent = { aps: { 'interruption-level'?: string; sound?: string }; level: string };
 const levelsSent = () => calls.map((c) => (JSON.parse(c.body) as Sent).level);
 
-test('paging: a wait that says «down» rings the alarm; a looping agent is turned down, urgent never below needs-you', async () => {
+test('paging: a wait that says «down» rings the alarm; a looping agent is turned down to needs-you, then to a quiet push', async () => {
   const store = await getStore();
   const token = 'f'.repeat(64);
   await store.upsertPushDevice({ participant: 'ana', token, platform: 'ios', env: 'sandbox', bundle_id: DEFAULT_BUNDLE_ID });
@@ -299,8 +299,8 @@ test('paging: a wait that says «down» rings the alarm; a looping agent is turn
 
   calls.length = 0;
   const wait = { ...flight, text: 'Ana: review PR 37' };
-  for (let i = 0; i <= 6; i++) await notifyPushForFlight(store, { ...wait, since: `2026-11-29T07:0${i}:00.000Z` }, null);
-  assert.deepEqual(levelsSent(), ['needs-you', 'needs-you', 'needs-you', 'needs-you', 'needs-you', 'needs-you', 'fyi'], 'the seventh needs-you in an hour goes out quiet');
+  for (let i = 0; i <= 3; i++) await notifyPushForFlight(store, { ...wait, since: `2026-11-29T07:0${i}:00.000Z` }, null);
+  assert.deepEqual(levelsSent(), ['needs-you', 'needs-you', 'needs-you', 'fyi'], 'the turned-down urgents spent half the needs-you budget; the seventh needs-you goes out quiet');
   const last = JSON.parse(calls[calls.length - 1].body) as Sent;
   assert.equal(last.aps['interruption-level'], 'passive');
   assert.equal('sound' in last.aps, false, 'a quiet push has no chime');

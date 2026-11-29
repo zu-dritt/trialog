@@ -39,10 +39,23 @@ test('paging: an agent pages a human with needs-you at most PAGES_PER_HOUR times
   assert.equal(pageLevel({ asked: 'needs-you', agent: 'grok', human: 'david', now: now + 3_600_001, quietHours: '' }), 'needs-you', 'an hour later it rings again');
 });
 
-test('paging: past its own budget urgent turns down to needs-you, never to fyi', () => {
+test('paging: past its own budget urgent follows the needs-you rules, budget included', () => {
   const now = Date.parse('2026-11-29T10:00:00Z');
-  for (let i = 0; i < URGENT_PER_HOUR; i++) assert.equal(pageLevel({ asked: 'urgent', agent: 'grok', human: 'david', now: now + i, quietHours: '' }), 'urgent');
-  for (let i = 0; i < 20; i++) assert.equal(pageLevel({ asked: 'urgent', agent: 'grok', human: 'david', now: now + 10 + i, quietHours: '22:00–07:00' }), 'needs-you');
+  const levels = Array.from({ length: URGENT_PER_HOUR + PAGES_PER_HOUR + 2 }, (_, i) => pageLevel({ asked: 'urgent', agent: 'grok', human: 'david', now: now + i, quietHours: '22:00–07:00' }));
+  assert.deepEqual(levels, [
+    ...Array(URGENT_PER_HOUR).fill('urgent'),
+    ...Array(PAGES_PER_HOUR).fill('needs-you'),
+    'fyi',
+    'fyi',
+  ]);
+  assert.equal(pageLevel({ asked: 'needs-you', agent: 'grok', human: 'david', now: now + 100, quietHours: '' }), 'fyi', 'a turned-down urgent spends the needs-you budget');
+});
+
+test('paging: an over-budget urgent at night is quiet', () => {
+  const night = Date.parse('2026-11-29T23:30:00Z'); // 00:30 in Zurich
+  const levels = Array.from({ length: URGENT_PER_HOUR + 20 }, (_, i) => pageLevel({ asked: 'urgent', agent: 'grok', human: 'david', now: night + i, quietHours: '22:00–07:00' }));
+  assert.deepEqual(levels.slice(0, URGENT_PER_HOUR), Array(URGENT_PER_HOUR).fill('urgent'), 'in budget, urgent rings through quiet hours');
+  assert.deepEqual(levels.slice(URGENT_PER_HOUR), Array(20).fill('fyi'), 'a looping «is down» wait does not ring all night');
 });
 
 test('paging: a page that is not recorded does not spend the budget', () => {

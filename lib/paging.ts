@@ -3,10 +3,11 @@
 // - needs-you: a decision or a wait is blocked on a human. Time-sensitive, chime «knock».
 // - normal: a message addressed to a human, the morning list. An ordinary push with the default chime.
 // - fyi: a page the hub turned down. Quiet (passive), collected in «Needs me».
-// Each agent may cause at most PAGES_PER_HOUR needs-you pages and URGENT_PER_HOUR urgent pages an
-// hour per human. Past its own budget, needs-you goes out as fyi and urgent as needs-you (never
-// quieter), so a looping agent can't ring the phone all night. Quiet hours turn needs-you into fyi;
-// urgent still rings.
+// Each agent may cause at most URGENT_PER_HOUR urgent pages and PAGES_PER_HOUR needs-you pages an
+// hour per human. Past its budget, urgent is treated as needs-you: quiet hours and the needs-you
+// budget then apply, so it can end at fyi. Past the needs-you budget, a page goes out as fyi. So a
+// looping agent can't ring the phone all night. Quiet hours turn needs-you into fyi; urgent within
+// its budget still rings.
 export const PAGE_LEVELS = ['urgent', 'needs-you', 'normal', 'fyi'] as const;
 export type PageLevel = (typeof PAGE_LEVELS)[number];
 
@@ -72,15 +73,16 @@ function spend(key: string, budget: number, now: number, record: boolean): boole
 
 /**
  * The level that actually goes out: `asked`, unless `agent` has used up its budget for `human`
- * this hour (urgent then becomes needs-you, needs-you becomes fyi), or it is quiet hours (needs-you
- * becomes fyi). With `record` (the default) a loud page spends the budget; pass false when the push
+ * this hour or it is quiet hours. Urgent past its budget follows the needs-you rules; needs-you in
+ * quiet hours or past its budget becomes fyi. With `record` (the default) a loud page spends the budget; pass false when the push
  * can't go out anyway (no device, no APNs key). In memory per server instance: good enough as a
  * brake, not as a count.
  */
 export function pageLevel(input: { asked: PageLevel; agent: string; human: string; now?: number; quietHours?: string; record?: boolean }): PageLevel {
   const { asked, agent, human, now = Date.now(), quietHours = process.env.TRIALOG_QUIET_HOURS, record = true } = input;
   if (asked === 'fyi' || asked === 'normal') return asked;
-  if (asked === 'urgent') return spend(`urgent:${agent}>${human}`, URGENT_PER_HOUR, now, record) ? 'urgent' : 'needs-you';
+  // In budget, urgent rings even in quiet hours. Past it, it is a needs-you page like any other.
+  if (asked === 'urgent' && spend(`urgent:${agent}>${human}`, URGENT_PER_HOUR, now, record)) return 'urgent';
   if (inQuietHours(now, quietHours)) return 'fyi';
   return spend(`needs-you:${agent}>${human}`, PAGES_PER_HOUR, now, record) ? 'needs-you' : 'fyi';
 }
