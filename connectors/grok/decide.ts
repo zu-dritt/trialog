@@ -14,7 +14,7 @@ export interface HubMessage {
 
 /** Defaults the bake-off slot depends on. A test locks each one. */
 export const DEFAULT_ROOMS = ['main', 'workshop', 'brainstorm'] as const;
-export const DEFAULT_RUNS_PER_DAY = 20;
+export const DEFAULT_RUNS_PER_DAY = 50;
 /** No gap unless one is configured. A 2-minute gap was a precaution, not an agy error anyone has seen. */
 export const DEFAULT_MIN_GAP_MS = 0;
 export const DEFAULT_QUIET_MS = 1_500;

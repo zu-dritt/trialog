@@ -39,7 +39,7 @@ const cfg: BridgeConfig = {
   agentCommand: command,
   agentArgs: args,
   agentCwd: env('BRIDGE_AGENT_CWD', process.cwd()),
-  runsPerDay: num('BRIDGE_RUNS_PER_DAY', 20),
+  runsPerDay: num('BRIDGE_RUNS_PER_DAY', 50),
   quietMs: num('BRIDGE_QUIET_SECONDS', 1.5) * 1000,
   maxWaitMs: num('BRIDGE_MAX_WAIT_SECONDS', 10) * 1000,
   turnTimeoutMs: num('BRIDGE_TURN_MINUTES', 20) * 60_000,
