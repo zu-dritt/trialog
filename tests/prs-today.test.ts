@@ -58,6 +58,10 @@ test('mergeTimesOnDay lists today\'s merge times, oldest first, skipping other d
   const merges = [merge(1, '2026-11-28T10:00:00Z'), merge(2, '2026-11-27T10:00:00Z'), merge(3, 'not-a-date'), merge(4, '2026-11-28T07:00:00Z')];
   assert.deepEqual(mergeTimesOnDay(merges, now), ['2026-11-28T07:00:00Z', '2026-11-28T10:00:00Z']);
   assert.deepEqual(mergeTimesOnDay([], now), []);
+  // Sorted by time, not as text: an offset and fractional seconds would sort wrongly as strings.
+  const mixed = [merge(5, '2026-11-28T10:00:00.123Z'), merge(6, '2026-11-28T10:30:00+01:00'), merge(7, '2026-11-28T10:00:00Z')];
+  assert.deepEqual(mergeTimesOnDay(mixed, now), ['2026-11-28T10:30:00+01:00', '2026-11-28T10:00:00Z', '2026-11-28T10:00:00.123Z']);
+  assert.equal(mergeTimesOnDay([...merges, ...mixed], now).length, countMergesOnDay([...merges, ...mixed], now));
 });
 
 beforeEach(() => clearPrsTodayCache());

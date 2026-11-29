@@ -121,11 +121,12 @@ export async function loadPrsToday(
     }
   }
   if (problem && merges.length === 0) return { count: null, goal, day, repo, problem, merged_at: [] };
-  return { count: countMergesOnDay(merges, now), goal, day, repo, problem, merged_at: mergeTimesOnDay(merges, now) };
+  const merged_at = mergeTimesOnDay(merges, now);
+  return { count: merged_at.length, goal, day, repo, problem, merged_at };
 }
 
 /** The `merged_at` of each merge on the same calendar day as `now`, oldest first. */
 export function mergeTimesOnDay(merges: readonly Merge[], now: Date | number, timeZone: string = PRS_TODAY_TZ): string[] {
   const day = dayInZone(now, timeZone);
-  return merges.map((m) => m.merged_at).filter((t) => Number.isFinite(Date.parse(t)) && dayInZone(t, timeZone) === day).sort();
+  return merges.map((m) => m.merged_at).filter((t) => Number.isFinite(Date.parse(t)) && dayInZone(t, timeZone) === day).sort((a, b) => Date.parse(a) - Date.parse(b));
 }
