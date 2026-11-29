@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { CHAT_KEEP, SCREEN_ENTRY, brainOf, bubbleIsCut, bubbleText, closeStep, dayStartIn, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, pollsWaitingOn, prOf, screenParam, settledBy, shortAgo, sparkPoints, stillWaiting, uploadFailed } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, brainOf, bubbleIsCut, bubbleText, clock, closeStep, dayStartIn, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, pollsWaitingOn, prOf, screenParam, settledBy, shortAgo, sparkPoints, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
 import { mergeTimesOnDay } from '../lib/prs-today';
 import type { RoadmapItem } from '../lib/roadmap';
 import { agentChip } from '../app/m/needs-me';
@@ -235,6 +235,29 @@ test('an image the hub won\'t take is named before it is uploaded; a refused upl
   assert.match(imageProblem({ name: '', type: 'application/pdf' }) ?? '', /^«This file»/);
   assert.equal(uploadFailed('big.jpg', 'The image has more than 40 million pixels.'), '«big.jpg» wasn\'t sent: The image has more than 40 million pixels.');
   assert.equal(uploadFailed('', 'x'), '«The image» wasn\'t sent: x');
+});
+
+test('tidying marks only the words it added or changed', () => {
+  const runs = tidyMarks('uh grok start round two tomorrow like nine', 'Grok, start round 2 tomorrow at 09:00.');
+  assert.deepEqual(runs.filter((r) => r.changed).map((r) => r.text.trim()), ['2', 'at 09:00.']);
+  assert.equal(runs.map((r) => r.text).join(''), 'Grok, start round 2 tomorrow at 09:00.');
+});
+
+test('a spoken search loses its filler and finds the agent named', async () => {
+  const { spokenQuery } = await import('../app/m/search');
+  const names = [{ name: 'grok', label: 'Grok' }, { name: 'claude', label: 'Claude' }];
+  assert.deepEqual(spokenQuery('What did Grok say about the probes?', names), { words: 'probes', from: 'grok' });
+  assert.deepEqual(spokenQuery('migration snapshot', names), { words: 'migration snapshot', from: null });
+  assert.deepEqual(spokenQuery("what did Grok's probes say", names), { words: 'probes', from: 'grok' }, 'a possessive names the agent');
+  assert.deepEqual(spokenQuery('what did Grok say', names), { words: '', from: 'grok' }, 'only the agent: no words left');
+  assert.equal(spokenQuery('one two three four five six seven eight nine ten', names).words.split(' ').length, 8, 'at most as many words as the API takes');
+});
+
+test('the recording timer reads m:ss', () => {
+  assert.equal(clock(0), '0:00');
+  assert.equal(clock(7), '0:07');
+  assert.equal(clock(65), '1:05');
+  assert.equal(clock(600), '10:00');
 });
 
 test('a long bubble is cut with «More», and opened in full; a short one is never cut', () => {

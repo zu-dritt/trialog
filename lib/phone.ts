@@ -242,3 +242,26 @@ export function imageProblem(file: { name: string; type: string }): string | nul
 export function uploadFailed(name: string, reason: string): string {
   return `«${name || 'The image'}» wasn't sent: ${reason}`;
 }
+
+/**
+ * The words of `tidied` that are not in `raw` (ignoring case and punctuation): what tidying made
+ * exact, for a highlight. Returns the text as runs, each marked or not.
+ */
+export function tidyMarks(raw: string, tidied: string): { text: string; changed: boolean }[] {
+  const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const said = new Set(raw.split(/\s+/).map(norm).filter(Boolean));
+  const runs: { text: string; changed: boolean }[] = [];
+  for (const part of tidied.split(/(\s+)/)) {
+    if (!part) continue;
+    const changed = /\S/.test(part) && !!norm(part) && !said.has(norm(part));
+    const last = runs[runs.length - 1];
+    if (last && (last.changed === changed || !/\S/.test(part))) last.text += part;
+    else runs.push({ text: part, changed });
+  }
+  return runs;
+}
+
+/** Seconds as m:ss («0:07», «1:05»). */
+export function clock(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
