@@ -199,7 +199,7 @@ export default function PhonePage() {
 
       {screen?.kind === 'decision' ? (
         // A key per decision: what was typed or sent on one card never carries over to the next.
-        <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} onClose={close} onAnswered={onAnswered}
+        <DecisionScreen key={screen.id} api={api} me={me} participants={participants} id={screen.id} answered={answered} onClose={close} onAnswered={onAnswered}
           onOpenMessage={openMessage} onOpenDecision={openDecision} />
       ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
