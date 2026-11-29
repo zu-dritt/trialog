@@ -7,6 +7,8 @@ next-env.d.ts
 *.tsbuildinfo
 AGENTS.md
 .claude/
+# Public diffs the grok connector writes into its working folder (connectors/grok).
+/reviews/*.diff
 # iOS: your own team and signing settings stay on your Mac (ios/README.md)
 ios/Local.xcconfig
 ios/build/
