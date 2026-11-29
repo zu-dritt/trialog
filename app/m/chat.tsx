@@ -6,13 +6,14 @@
 // to change. + opens a sheet: Camera, Photos, Files; picked images sit above the bar until sent.
 // Polls can be voted on in place. A link to one message (/m?msg=42) scrolls to it and marks it.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Message } from '../../lib/core';
 import type { Attachment, Participant } from '../../lib/shared';
 import { MAIN_ROOM, MAX_ATTACHMENTS_PER_MESSAGE, labelOf } from '../../lib/shared';
-import { bubbleText, focusIn, hubMessageHref, imageProblem, mergeMessages, uploadFailed } from '../../lib/phone';
+import { BUBBLE_MAX_CHARS, bubbleIsCut, bubbleText, focusIn, hubMessageHref, imageProblem, mergeMessages, uploadFailed } from '../../lib/phone';
 import type { Poll } from '../../lib/shared';
 import { withPolls } from '../polls';
-import { uploadRequest, useImageLoader } from '../attachments';
+import { Lightbox, uploadRequest, useImageLoader, viewedAttachment, type Viewed } from '../attachments';
 import { colourOf, haptic, Notice, Title, type ApiFn } from './ui';
 
 /** How many messages the first load brings; later polls bring what is new. */
@@ -21,16 +22,21 @@ const POLL_MS = 4000;
 /** Within this many pixels of the end counts as «at the end»: new messages then keep the view there. */
 const AT_END_PX = 80;
 
-function Img({ load, a, onLoad }: { load: (id: string) => Promise<string>; a: Attachment; onLoad?: () => void }) {
+/** An image in a bubble, whole (a screenshot isn't cropped); a tap opens it large, as on the hub page. */
+function Img({ load, a, onLoad, onOpen }: { load: (id: string) => Promise<string>; a: Attachment; onLoad?: () => void; onOpen: () => void }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => { let alive = true; load(a.id).then((u) => alive && setUrl(u), () => {}); return () => { alive = false; }; }, [load, a.id]);
   const ratio = a.height / Math.max(1, a.width);
   return url
-    ? <img src={url} onLoad={onLoad} alt={`Attached image, ${a.width}×${a.height}`} className="block max-h-64 w-full rounded-xl border border-line object-cover" />
+    ? (
+      <button type="button" onClick={onOpen} aria-label={`Open the image, ${a.width}×${a.height}`} className="block cursor-zoom-in border-0 bg-transparent p-0">
+        <img src={url} onLoad={onLoad} alt={`Attached image, ${a.width}×${a.height}`} className="block max-h-64 w-full rounded-xl border border-line bg-panel object-contain" />
+      </button>
+    )
     : <span className="block w-full rounded-xl border border-line bg-panel" style={{ aspectRatio: `1/${Math.min(1.5, ratio)}` }} />;
 }
 
-export function Chat({ api, token, me, participants, focus, onUnauthorized, draft, setDraft, to, setTo, onVoice, onSearch }: {
+export function Chat({ api, token, me, participants, focus, onUnauthorized, draft, setDraft, to, setTo, onVoice, onSearch, onOpenDecision }: {
   api: ApiFn; token: string; me: string; participants: readonly Participant[];
   /** A message to scroll to and mark (a link like /m?msg=1839). */
   focus: number | null;
@@ -41,6 +47,8 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
   onVoice?: () => void;
   /** The search screen. Without it, there is no search button. */
   onSearch?: () => void;
+  /** A tap on a decision's bubble opens its screen. */
+  onOpenDecision?: (id: string) => void;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -51,6 +59,11 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
   // Picked images; `id` once uploaded, so a retry after a failed send doesn't upload them again.
   const [picked, setPicked] = useState<{ file: File; url: string; id?: string }[]>([]);
   const [sending, setSending] = useState(false);
+  // Long messages opened in full («More»), by id.
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (id: number) => setExpanded((cur) => { const next = new Set(cur); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  // The images of one message, opened large.
+  const [viewing, setViewing] = useState<{ items: Viewed[]; index: number } | null>(null);
   const listRef = useRef<HTMLOListElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const load = useImageLoader(token, onUnauthorized);
@@ -136,7 +149,9 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
     const problems = all.map(imageProblem).filter((x): x is string => !!x);
     const chosen = all.filter((f) => !imageProblem(f));
     setActionError(problems.join(' '));
-    setPicked((p) => [...p, ...chosen.slice(0, MAX_ATTACHMENTS_PER_MESSAGE - p.length).map((file) => ({ file, url: URL.createObjectURL(file) }))]);
+    // The object URLs are made here, once: an updater can run twice (StrictMode), which would leak one.
+    const added = chosen.slice(0, Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - picked.length)).map((file) => ({ file, url: URL.createObjectURL(file) }));
+    setPicked((p) => [...p, ...added]);
     setSheet(false);
   };
 
@@ -173,6 +188,13 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
     } catch (e) { setActionError(e instanceof Error ? e.message : String(e)); } finally { setSending(false); }
   };
 
+  const openImages = async (m: Message, index: number) => {
+    try {
+      const urls = await Promise.all(m.attachments.map((a) => load(a.id)));
+      setViewing({ items: m.attachments.map((a, i) => viewedAttachment(a, urls[i])), index });
+    } catch (e) { setActionError(e instanceof Error ? e.message : String(e)); }
+  };
+
   const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   return (
@@ -190,7 +212,10 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
         {loaded && !messages.length ? <li className="text-center text-[13px] text-muted">No messages yet. Say hello.</li> : null}
         {messages.map((m) => {
           const mine = m.sender === me;
-          const text = bubbleText(m);
+          const full = expanded.has(m.id);
+          const text = bubbleText(m, BUBBLE_MAX_CHARS, full);
+          const cut = bubbleIsCut(m);
+          const decisionId = m.decision?.id;
           return (
             <li key={m.id} data-id={m.id} className={`grid max-w-[88%] gap-0.5 ${mine ? 'justify-self-end' : ''} ${focus === m.id ? 'rounded-2xl ring-2 ring-accent ring-offset-2 ring-offset-bg' : ''}`}>
               <span className={`text-[11px] text-muted ${mine ? 'text-right' : ''}`}>
@@ -199,8 +224,22 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
               {text.trim() ? (
                 <div className={`whitespace-pre-wrap break-words rounded-2xl border px-3 py-2 text-[14px] ${mine ? 'border-accent bg-accent text-bg' : 'border-line bg-panel'}`}
                   style={mine ? undefined : { borderLeft: `3px solid ${colourOf(m.sender)}` }}>
-                  {m.decision ? <b className={`mb-0.5 block text-[11px] uppercase tracking-wider ${mine ? '' : 'text-decision'}`}>Decision</b> : null}
-                  {text}
+                  {decisionId && onOpenDecision ? (
+                    // A decision's bubble opens its screen, where it can be answered.
+                    <button type="button" onClick={() => onOpenDecision(decisionId)} className="grid w-full cursor-pointer gap-0.5 border-0 bg-transparent p-0 text-left text-inherit">
+                      <b className={`block text-[11px] uppercase tracking-wider ${mine ? '' : 'text-decision'}`}>Decision · open →</b>
+                      <span className="whitespace-pre-wrap">{text}</span>
+                    </button>
+                  ) : (
+                    <>
+                      {m.decision ? <b className={`mb-0.5 block text-[11px] uppercase tracking-wider ${mine ? '' : 'text-decision'}`}>Decision</b> : null}
+                      {text}
+                    </>
+                  )}
+                  {cut ? (
+                    <button type="button" aria-expanded={full} onClick={() => toggle(m.id)}
+                      className={`mt-1 block cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold ${mine ? 'text-bg underline' : 'text-accent'}`}>{full ? 'Less' : 'More'}</button>
+                  ) : null}
                 </div>
               ) : null}
               {m.poll ? (
@@ -218,7 +257,7 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
                   <span className="text-[11px] text-muted">{m.poll.closed_at ? 'Closed.' : 'Tap to vote; tap your vote to take it back. A vote is an opinion, not a decision.'}</span>
                 </div>
               ) : null}
-              {m.attachments.map((a) => <Img key={a.id} load={load} a={a} onLoad={pinToEnd} />)}
+              {m.attachments.map((a, i) => <Img key={a.id} load={load} a={a} onLoad={pinToEnd} onOpen={() => void openImages(m, i)} />)}
             </li>
           );
         })}
@@ -241,8 +280,8 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
             {picked.map((p, i) => (
               <span key={p.url} className="relative">
                 <img src={p.url} alt={`Picked image ${i + 1}`} className="h-14 w-14 rounded-lg border border-line object-cover" />
-                <button type="button" aria-label={`Remove image ${i + 1}`} onClick={() => { URL.revokeObjectURL(p.url); setPicked((l) => l.filter((x) => x !== p)); }}
-                  className="absolute -right-1.5 -top-1.5 h-6 w-6 cursor-pointer rounded-full border border-line bg-bg text-[12px] text-fg">×</button>
+                <button type="button" aria-label={`Remove image ${i + 1}`} disabled={sending} onClick={() => { URL.revokeObjectURL(p.url); setPicked((l) => l.filter((x) => x !== p)); }}
+                  className="absolute -right-1.5 -top-1.5 h-6 w-6 cursor-pointer rounded-full border border-line bg-bg text-[12px] text-fg disabled:opacity-40">×</button>
               </span>
             ))}
           </div>
@@ -280,6 +319,11 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
             <button type="button" onClick={() => setSheet(false)} className="min-h-12 cursor-pointer border-0 bg-transparent text-[15px] text-muted">Cancel</button>
           </div>
         </div>
+      ) : null}
+      {/* The image view lies over the whole page, so it goes to the end of the page, as on the hub page. */}
+      {viewing && typeof document !== 'undefined' ? createPortal(
+        <Lightbox items={viewing.items} index={viewing.index} onIndex={(i) => setViewing((v) => (v ? { ...v, index: i } : v))} onClose={() => setViewing(null)} />,
+        document.body,
       ) : null}
     </div>
   );

@@ -9,15 +9,17 @@ import type { ForYouItem } from '../../lib/for-you';
 import type { Participant } from '../../lib/shared';
 import { labelOf } from '../../lib/shared';
 import { castVote, objectReason } from '../for-you';
-import { decisionText, settledBy, shortAgo, type Answered } from '../../lib/phone';
+import { decisionText, settledBy, shortAgo, stillWaiting, type Answered } from '../../lib/phone';
 import { useSpeech } from './speech';
 import { Btn, Card, Notice, Section, Sheet, haptic, usePoll, type ApiFn } from './ui';
 
-export function DecisionScreen({ api, me, participants, id, onClose, onAnswered, onOpenMessage, onOpenDecision }: {
+export function DecisionScreen({ api, me, participants, id, answered = [], onClose, onAnswered, onOpenMessage, onOpenDecision }: {
   api: ApiFn; me: string; participants: readonly Participant[]; id: string;
   onClose: () => void;
   /** What this answer settles on «Needs me» (lib/phone.ts, settledBy). */
   onAnswered: (settled: Answered[]) => void;
+  /** What was answered on the phone already: left out of «Also open». */
+  answered?: readonly Answered[];
   onOpenMessage: (id: number) => void;
   onOpenDecision: (id: string) => void;
 }) {
@@ -32,7 +34,8 @@ export function DecisionScreen({ api, me, participants, id, onClose, onAnswered,
   const d = listing?.decision;
   const mine = d?.positions.find((p) => p.participant === me);
   const items = forYou.data?.items ?? [];
-  const others = items.filter((i) => i.decision && i.decision.id !== id);
+  // «Also open» leaves out what was answered on the phone, until the hub lists it anew.
+  const others = stillWaiting(items, answered).filter((i) => i.decision && i.decision.id !== id);
   const name = (participant: string) => (participant === me ? 'you' : labelOf(participant, participants));
 
   const send = async (stance: 'agree' | 'object') => {
