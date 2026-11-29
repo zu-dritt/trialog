@@ -1,0 +1,529 @@
+// The connector: one room's stream per room, a free probe answer, and at most one warm agent
+// turn at a time. Flight and status follow that turn, so the hub's chip says building only while
+// a turn is really running, and resting after it. The chip line expires on its own if this
+// process stops refreshing it.
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { ConsoleServer } from './console.ts';
+import {
+  Burst,
+  FLIGHT_BUILDING,
+  STATUS_RESTING,
+  agentEnvironment,
+  ledgerToday,
+  newest,
+  pongFor,
+  promptFor,
+  redact,
+  replyOf,
+  retryDelay,
+  shouldWake,
+  statusForTurn,
+  waitForGap,
+  type HubMessage,
+  type Ledger,
+} from './decide.ts';
+import { HubClient } from './hubclient.ts';
+import { Journal } from './journal.ts';
+import { AcpWorker, type WorkerEvent } from './worker.ts';
+
+export interface GrokConfig {
+  hubUrl: string;
+  hubToken: string;
+  rooms: string[];
+  agentCommand: string;
+  agentArgs: string[];
+  agentCwd: string;
+  runsPerDay: number;
+  minGapMs: number;
+  quietMs: number;
+  maxWaitMs: number;
+  turnTimeoutMs: number;
+  heartbeatMs: number;
+  statusTtlSeconds: number;
+  statePath: string;
+  logPath: string | null;
+  consolePort: number;
+}
+
+interface Saved {
+  cursors?: Record<string, number>;
+  ledger?: Ledger;
+  noticeDay?: string;
+  /** Received, not yet started. Kept across a restart so a saved cursor does not drop them. */
+  queued?: HubMessage[];
+  /** A turn that started and did not finish. */
+  inflight?: HubMessage[];
+  retried?: number[];
+}
+
+export class GrokConnector {
+  readonly cfg: GrokConfig;
+  readonly hub: HubClient;
+  readonly console: ConsoleServer;
+  private journal: Journal;
+  private worker: AcpWorker | null = null;
+  private workerGen = 0;
+  private me = '';
+  private humans = new Set<string>();
+  private cursors: Record<string, number> = {};
+  private ledger: Ledger = { day: '', used: 0, lastRunAt: 0 };
+  private noticeDay = '';
+  /** Messages that already killed the agent once. A second death drops them. */
+  private failedOnce = new Set<number>();
+  private burst: Burst;
+  private later: HubMessage[] = [];
+  private checkIns: string[] = [];
+  private mode: 'building' | 'resting' = 'resting';
+  private activity = '';
+  private busy = false;
+  private ticking = false;
+  private agentUp = false;
+  private stopped = false;
+  private dropInflight = false;
+  private sawOutput = false;
+  private gapLoggedFor = 0;
+  private abort = new AbortController();
+  private timers: ReturnType<typeof setInterval>[] = [];
+  private writer: Promise<void> = Promise.resolve();
+  private lastStatusAt = 0;
+
+  constructor(cfg: GrokConfig) {
+    this.cfg = cfg;
+    this.hub = new HubClient(cfg.hubUrl, cfg.hubToken);
+    this.journal = new Journal(cfg.logPath, [cfg.hubToken]);
+    this.burst = new Burst(cfg.quietMs, cfg.maxWaitMs);
+    this.console = new ConsoleServer((text) => this.checkIn(text), () => this.cancel(), () => this.snapshot());
+  }
+
+  snapshot() {
+    const ledger = ledgerToday(this.ledger, new Date());
+    return {
+      me: this.me,
+      runsUsed: ledger.used,
+      runsPerDay: this.cfg.runsPerDay,
+      busy: this.busy,
+      phase: this.agentUp ? this.mode : 'resting',
+      agentUp: this.agentUp,
+      queued: this.burst.size + this.later.length + this.checkIns.length,
+      cursors: { ...this.cursors },
+      gapMs: waitForGap(ledger.lastRunAt, Date.now(), this.cfg.minGapMs),
+    };
+  }
+
+  get consoleUrl(): string {
+    return this.console.url();
+  }
+
+  get consoleKey(): string {
+    return this.console.key;
+  }
+
+  /** The address the console socket bound. It is 127.0.0.1. */
+  get consoleHost(): string {
+    return this.console.host;
+  }
+
+  async start(): Promise<void> {
+    const saved = this.load();
+    ({ me: this.me, humans: this.humans } = await this.hub.participants());
+    this.ledger = ledgerToday(saved.ledger, new Date());
+    this.noticeDay = saved.noticeDay ?? '';
+    for (const id of saved.retried ?? []) this.failedOnce.add(id);
+    for (const room of this.cfg.rooms) {
+      this.cursors[room] = saved.cursors && room in saved.cursors ? saved.cursors[room] : await this.hub.newestId(room);
+    }
+    const pending = [...(saved.queued ?? []), ...(saved.inflight ?? [])];
+    for (const m of pending) this.burst.push(m, Date.now());
+    await this.console.listen(this.cfg.consolePort);
+    if (this.console.host !== '127.0.0.1') throw new Error(`console bound ${this.console.host}, expected 127.0.0.1`);
+    this.journal.write({ kind: 'up', me: this.me, rooms: this.cursors });
+    void this.ensureWorker();
+    for (const room of this.cfg.rooms) void this.follow(room);
+    this.timers.push(setInterval(() => void this.tick(), 200));
+    this.timers.push(setInterval(() => void this.publish(), this.cfg.heartbeatMs));
+    this.save();
+    await this.publish();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.abort.abort();
+    for (const timer of this.timers) clearInterval(timer);
+    this.timers = [];
+    this.worker?.stop();
+    this.console.close();
+    await this.hub.clearStatus().catch(() => {});
+    await this.hub.flight('idle').catch(() => {});
+  }
+
+  /** A line from the console. It costs a run and is not posted to the hub. */
+  checkIn(text: string): void {
+    const line = text.trim();
+    if (!line) return;
+    this.checkIns.push(line);
+    this.note('you', line);
+  }
+
+  cancel(): void {
+    this.dropInflight = true;
+    this.worker?.cancel();
+    this.note('info', 'cancel');
+  }
+
+  // ── hub intake ──────────────────────────────────────────────────────────────────────────────
+
+  private async follow(room: string): Promise<void> {
+    let failures = 0;
+    while (!this.stopped) {
+      const since = this.cursors[room] ?? 0;
+      const started = Date.now();
+      try {
+        this.journal.write({ kind: 'stream', room, since });
+        await this.hub.stream(room, since, (ms) => this.ingest(room, ms), this.abort.signal);
+        failures = 0;
+        // A hub that closes at once would otherwise spin. A normal 4-minute cut reconnects now.
+        if (!this.stopped && Date.now() - started < 1000) await this.sleep(200);
+      } catch (e) {
+        if (this.stopped || this.abort.signal.aborted) return;
+        const message = (e as Error).message;
+        if (message.includes('(404)')) {
+          this.note('error', `room ${room} is not on the hub; not following it`);
+          return;
+        }
+        failures += 1;
+        this.note('error', `stream ${room} failed; again in ${retryDelay(failures) / 1000}s`);
+        await this.sleep(retryDelay(failures));
+      }
+    }
+  }
+
+  private async ingest(room: string, incoming: HubMessage[]): Promise<void> {
+    const seen = new Set<number>();
+    const fresh: HubMessage[] = [];
+    for (const m of incoming) {
+      if (m.id <= (this.cursors[room] ?? 0) || seen.has(m.id)) continue;
+      seen.add(m.id);
+      fresh.push(m);
+    }
+    fresh.sort((a, b) => a.id - b.id);
+    if (!fresh.length) return;
+    const pongs: Promise<void>[] = [];
+    for (const m of fresh) {
+      this.journal.write({ kind: 'received', id: m.id, room: m.room || room, sender: m.sender, created_at: m.created_at });
+      if (m.sender !== this.me) this.note('in', `#${m.id} ${m.sender}${m.recipient ? ` → ${m.recipient}` : ''}: ${m.text}`);
+      const pong = pongFor(m, this.me);
+      if (pong) {
+        pongs.push(this.sendPong(m, pong));
+        continue;
+      }
+      if (shouldWake(m, this.me, this.humans)) {
+        this.burst.push(m, Date.now());
+        this.journal.write({ kind: 'queued', id: m.id });
+      }
+    }
+    this.cursors[room] = fresh[fresh.length - 1].id;
+    this.save();
+    const read = this.hub.read(this.cursors[room], room).then((res) => {
+      if (res.status >= 400) this.note('error', `read tick failed (${res.status})`);
+      else this.journal.write({ kind: 'ack', id: this.cursors[room], room });
+    }).catch((e: Error) => this.note('error', `read tick failed: ${e.message}`));
+    await Promise.all([read, ...pongs]);
+    this.console.pushState();
+  }
+
+  private async sendPong(m: HubMessage, pong: string): Promise<void> {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await this.hub.postMessage(pong, { to: m.sender, replyTo: m.id, room: m.room || 'main' });
+        if (res.status < 400) {
+          this.note('pong', `${pong} ↳ #${m.id}`);
+          return;
+        }
+        this.note('error', `pong refused (${res.status})`);
+      } catch (e) {
+        this.note('error', `pong failed: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  // ── turns ───────────────────────────────────────────────────────────────────────────────────
+
+  private async tick(): Promise<void> {
+    if (this.ticking || this.busy || this.stopped) return;
+    this.ticking = true;
+    try {
+      const now = Date.now();
+      const rolled = this.ledger.day;
+      this.ledger = ledgerToday(this.ledger, new Date(now));
+      if (this.ledger.day !== rolled) this.noticeDay = '';
+      if (this.later.length && this.ledger.used < this.cfg.runsPerDay) {
+        for (const m of this.later) this.burst.push(m, now);
+        this.later = [];
+      }
+      const gap = waitForGap(this.ledger.lastRunAt, now, this.cfg.minGapMs);
+      const due = this.burst.remaining(now) === 0;
+      const checkIn = this.checkIns.length > 0;
+      if (!due && !checkIn) return;
+      if (gap > 0) {
+        if (this.gapLoggedFor !== this.ledger.lastRunAt) {
+          this.gapLoggedFor = this.ledger.lastRunAt;
+          this.journal.write({ kind: 'gap', waitMs: gap, queued: this.burst.size + this.checkIns.length });
+        }
+        return;
+      }
+      if (!this.agentUp) return;
+      if (this.ledger.used >= this.cfg.runsPerDay) {
+        if (due) await this.outOfRuns(this.burst.take());
+        return;
+      }
+      if (due) await this.runTurn(this.burst.take(), []);
+      else await this.runTurn(null, this.checkIns.splice(0));
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async runTurn(batch: HubMessage[] | null, checkIns: string[]): Promise<void> {
+    this.busy = true;
+    this.dropInflight = false;
+    this.sawOutput = false;
+    try {
+      this.ledger = ledgerToday(this.ledger, new Date());
+      if (this.ledger.used >= this.cfg.runsPerDay) {
+        if (batch) await this.outOfRuns(batch);
+        return;
+      }
+      this.mode = 'building';
+      this.activity = 'thinking';
+      this.ledger.used += 1;
+      this.ledger.lastRunAt = Date.now();
+      this.save(batch ?? []);
+      const runsLeft = this.cfg.runsPerDay - this.ledger.used;
+      const prompt = batch
+        ? promptFor(batch, this.me, this.humans, runsLeft)
+        : [
+            'The orchestrator checks in from your console. This is not a hub message.',
+            'Answer here. This answer is not posted to the hub.',
+            '',
+            checkIns.join('\n\n'),
+            '',
+            `Runs left today after this one: ${runsLeft}.`,
+          ].join('\n');
+      this.journal.write({ kind: 'turn', ids: batch?.map((m) => m.id) ?? [], run: this.ledger.used, checkIn: !batch });
+      await this.publish();
+      this.console.pushState();
+      const timer = setTimeout(() => {
+        this.dropInflight = true;
+        this.note('error', 'turn timed out');
+        this.worker?.stop();
+      }, this.cfg.turnTimeoutMs);
+      let result: { stopReason: string; text: string };
+      try {
+        result = await this.worker!.prompt(prompt);
+      } finally {
+        clearTimeout(timer);
+      }
+      this.journal.write({ kind: 'done', stop: result.stopReason, ids: batch?.map((m) => m.id) ?? [] });
+      const reply = replyOf(result.text);
+      if (batch && reply) {
+        const target = newest(batch);
+        const res = await this.hub.postMessage(reply, { to: target.sender, replyTo: target.id, room: target.room });
+        if (res.status >= 400) this.note('error', `reply refused (${res.status})`);
+        else this.note('reply', `↳ #${target.id}: ${reply}`);
+      } else if (batch && !result.text.trim()) {
+        this.note('error', `turn ended (${result.stopReason}) with no text, so nothing was posted`);
+      } else if (batch) {
+        this.note('info', 'no reply');
+      }
+    } catch (e) {
+      this.note('error', `turn failed: ${(e as Error).message}`);
+      if (batch && !this.agentUp && !this.dropInflight) {
+        const retry: HubMessage[] = [];
+        const drop: HubMessage[] = [];
+        for (const m of batch) {
+          if (this.failedOnce.has(m.id)) drop.push(m);
+          else {
+            this.failedOnce.add(m.id);
+            retry.push(m);
+          }
+        }
+        for (const m of retry) this.burst.push(m, Date.now());
+        if (drop.length) this.note('error', `dropped ${drop.length} message(s) that stopped the agent twice`);
+      }
+    } finally {
+      this.mode = 'resting';
+      this.activity = '';
+      this.save([]);
+      await this.publish();
+      this.busy = false;
+      this.console.pushState();
+    }
+  }
+
+  private async outOfRuns(batch: HubMessage[]): Promise<void> {
+    this.later.push(...batch);
+    this.save([]);
+    if (this.noticeDay === this.ledger.day) return;
+    this.noticeDay = this.ledger.day;
+    this.save([]);
+    this.note('error', `all ${this.cfg.runsPerDay} runs used today`);
+    const last = batch.length ? newest(batch) : undefined;
+    await this.hub.postMessage(
+      `I've used all ${this.cfg.runsPerDay} runs for today, so I'll answer after midnight. The message is read and kept.`,
+      { to: last?.sender, replyTo: last?.id, room: last?.room },
+    ).catch((e: Error) => this.note('error', `could not say the runs are used: ${e.message}`));
+  }
+
+  // ── status ──────────────────────────────────────────────────────────────────────────────────
+
+  /** Writes the current mode to the hub. Calls are queued so a late "building" cannot land after "resting". */
+  private publish(): Promise<void> {
+    const job = this.writer.then(() => this.writeMode());
+    this.writer = job.catch(() => {});
+    return job;
+  }
+
+  private async writeMode(): Promise<void> {
+    if (this.stopped) return;
+    const building = this.mode === 'building';
+    const up = this.agentUp;
+    try {
+      if (building) {
+        await this.hub.flight('working', FLIGHT_BUILDING);
+        if (this.mode !== 'building' || this.stopped) return;
+        await this.hub.status(statusForTurn(this.activity), this.cfg.statusTtlSeconds);
+        return;
+      }
+      await this.hub.flight('idle');
+      if (this.mode !== 'resting' || this.stopped) return;
+      await this.hub.status(up ? STATUS_RESTING : 'agent down', this.cfg.statusTtlSeconds);
+    } catch (e) {
+      this.note('error', `status failed: ${(e as Error).message}`);
+    }
+  }
+
+  private onWorkerEvent(event: WorkerEvent): void {
+    if (!this.sawOutput && (event.kind === 'thought' || event.kind === 'tool' || event.kind === 'text')) {
+      this.sawOutput = true;
+      this.journal.write({ kind: 'first-output', via: event.kind });
+    }
+    if (event.kind === 'thought') {
+      this.activity = 'thinking';
+      if (event.text) this.note('thought', event.text);
+    } else if (event.kind === 'tool') {
+      this.activity = event.title || 'a tool';
+      this.note('tool', `${event.status ? `[${event.status}] ` : ''}${event.title}`);
+    } else if (event.kind === 'text') {
+      this.activity = 'writing';
+      if (event.text) this.note('text', event.text);
+    } else if (event.kind === 'plan') {
+      this.note('plan', event.text);
+    } else if (event.kind === 'permission') {
+      this.note('tool', `permission for «${event.title}»: ${event.outcome}`);
+    }
+    if (this.mode === 'building' && Date.now() - this.lastStatusAt > 3000) {
+      this.lastStatusAt = Date.now();
+      void this.publish();
+    }
+    this.console.pushState();
+  }
+
+  // ── worker ──────────────────────────────────────────────────────────────────────────────────
+
+  private async ensureWorker(): Promise<void> {
+    const gen = ++this.workerGen;
+    let failures = 0;
+    while (!this.stopped && gen === this.workerGen) {
+      const worker = new AcpWorker({
+        command: this.cfg.agentCommand,
+        args: this.cfg.agentArgs,
+        cwd: this.cfg.agentCwd,
+        env: agentEnvironment(process.env, this.cfg.hubToken),
+        onEvent: (event) => this.onWorkerEvent(event),
+        onStderr: (line) => this.journal.write({ kind: 'agent', text: line }),
+        onExit: () => {
+          const wasUp = this.agentUp;
+          this.agentUp = false;
+          this.console.pushState();
+          if (this.stopped || this.worker !== worker || !wasUp) return;
+          this.note('error', 'agent exited; restarting');
+          void this.ensureWorker();
+        },
+      });
+      this.worker = worker;
+      try {
+        await worker.start();
+        if (this.stopped || gen !== this.workerGen) {
+          worker.stop();
+          return;
+        }
+        this.agentUp = true;
+        failures = 0;
+        this.journal.write({ kind: 'agent-ready' });
+        if (this.mode === 'resting') await this.publish();
+        this.console.pushState();
+        return;
+      } catch (e) {
+        worker.stop();
+        if (this.stopped || gen !== this.workerGen) return;
+        failures += 1;
+        this.note('error', `agent start failed; again in ${retryDelay(failures) / 1000}s`);
+        await this.sleep(retryDelay(failures));
+      }
+    }
+  }
+
+  // ── state ───────────────────────────────────────────────────────────────────────────────────
+
+  private load(): Saved {
+    try {
+      const parsed = JSON.parse(readFileSync(this.cfg.statePath, 'utf8')) as Saved;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private save(inflight: HubMessage[] = []): void {
+    const body: Saved = {
+      cursors: this.cursors,
+      ledger: this.ledger,
+      noticeDay: this.noticeDay,
+      queued: [...this.later, ...this.burst.peek()],
+      inflight,
+      retried: [...this.failedOnce].slice(-200),
+    };
+    try {
+      mkdirSync(dirname(this.cfg.statePath), { recursive: true });
+      const tmp = `${this.cfg.statePath}.tmp`;
+      writeFileSync(tmp, JSON.stringify(body));
+      renameSync(tmp, this.cfg.statePath);
+    } catch (e) {
+      this.journal.write({ kind: 'error', where: 'state', message: (e as Error).message });
+    }
+  }
+
+  private note(type: string, text: string): void {
+    const safe = redact(text, [this.cfg.hubToken]);
+    this.console.push(type, safe);
+    this.journal.write({ kind: type, text: safe });
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      if (this.abort.signal.aborted) {
+        resolve();
+        return;
+      }
+      let timer: ReturnType<typeof setTimeout>;
+      const finish = () => {
+        clearTimeout(timer);
+        this.abort.signal.removeEventListener('abort', finish);
+        resolve();
+      };
+      timer = setTimeout(finish, ms);
+      this.abort.signal.addEventListener('abort', finish);
+    });
+  }
+}

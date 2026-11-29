@@ -1,0 +1,98 @@
+// The hub, spoken as the agent: the live stream in, and read ticks, flight, status and replies out.
+// The token stays in memory and is only sent as the Authorization header.
+import { parseSse, type HubMessage } from './decide.ts';
+
+export class HubClient {
+  readonly url: string;
+  private token: string;
+
+  constructor(url: string, token: string) {
+    this.url = url.replace(/\/+$/, '');
+    this.token = token;
+  }
+
+  async call(method: 'GET' | 'PUT' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<{ status: number; data: unknown }> {
+    const res = await fetch(`${this.url}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    let data: unknown = text;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      /* keep the text */
+    }
+    return { status: res.status, data };
+  }
+
+  async participants(): Promise<{ me: string; humans: Set<string> }> {
+    const res = await this.call('GET', '/api/participants');
+    const data = res.data as { me?: string; participants?: { name: string; kind: string }[] };
+    if (res.status !== 200 || !data?.me) throw new Error(`participants failed (${res.status})`);
+    const humans = new Set((data.participants ?? []).filter((p) => p.kind === 'human').map((p) => p.name));
+    return { me: data.me, humans };
+  }
+
+  /** The newest message id in a room, for a first start that has no saved cursor. */
+  async newestId(room: string): Promise<number> {
+    const res = await this.call('GET', `/api/messages?room=${encodeURIComponent(room)}&limit=1`);
+    if (res.status !== 200) throw new Error(`messages failed (${res.status})`);
+    const msgs = (res.data as { messages?: HubMessage[] }).messages ?? [];
+    return msgs.length ? msgs[msgs.length - 1].id : 0;
+  }
+
+  read(upTo: number, room: string) {
+    return this.call('PUT', '/api/read', { upTo, room });
+  }
+
+  flight(state: 'working' | 'idle', text?: string) {
+    return this.call('PUT', '/api/flight', state === 'idle' ? { state } : { state, text });
+  }
+
+  status(text: string, ttlSeconds: number) {
+    return this.call('PUT', '/api/status', { text, ttlSeconds });
+  }
+
+  clearStatus() {
+    return this.call('DELETE', '/api/status');
+  }
+
+  postMessage(text: string, opts: { to?: string | null; replyTo?: number; room?: string }) {
+    return this.call('POST', '/api/messages', {
+      text,
+      ...(opts.to ? { to: opts.to } : {}),
+      ...(opts.replyTo ? { reply_to: opts.replyTo } : {}),
+      ...(opts.room ? { room: opts.room } : {}),
+    });
+  }
+
+  /**
+   * Follows one room from `since` until the hub says bye (it cuts the stream after about 4 minutes),
+   * the connection drops, or `signal` aborts. Each `messages` event is handed over in order.
+   */
+  async stream(room: string, since: number, onMessages: (ms: HubMessage[]) => Promise<void>, signal: AbortSignal): Promise<void> {
+    const res = await fetch(`${this.url}/api/stream?since=${since}&room=${encodeURIComponent(room)}`, {
+      headers: { Authorization: `Bearer ${this.token}`, Accept: 'text/event-stream' },
+      signal,
+    });
+    if (res.status !== 200 || !res.body) throw new Error(`stream ${room} failed (${res.status})`);
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      buffer += decoder.decode(chunk, { stream: true });
+      const { events, rest } = parseSse(buffer);
+      buffer = rest;
+      for (const e of events) {
+        if (e.event === 'messages') await onMessages(JSON.parse(e.data) as HubMessage[]);
+        else if (e.event === 'error') throw new Error(`stream ${room} sent an error`);
+        else if (e.event === 'bye') return;
+      }
+    }
+  }
+}

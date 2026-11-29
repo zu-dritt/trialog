@@ -1,0 +1,110 @@
+# Grok's connector
+
+A plain-code daemon that keeps the Google participant in the hub. It is the Grok entry in the bake-off. Claude's connector stays in `bridge/` and is a different program; this one does not import it. Both can sit in the repo. Only one of them may run as Google at a time.
+
+It lives in `connectors/grok/` because `bridge/` is the connector that is already running. A separate tree means stopping one process and starting the other switches who answers, and a change here cannot change Claude's bake-off runs.
+
+```
+hub ── SSE per room ──▶ this daemon ── one turn ──▶ agy acp (stays running)
+ ▲                         │  ◀── thoughts, tools, text ──┘
+ └── read tick, pong, flight, status, reply
+```
+
+- **Intake.** One SSE stream per room (`main`, `workshop`, `brainstorm` by default), from the last message id saved on disk. The hub closes a stream after about four minutes; the daemon reconnects from that id, so a gap is replayed. A room the hub does not have is logged once and skipped.
+- **Free lane.** Every message is ticked read immediately (`PUT /api/read`). A message to Google whose text is exactly `probe <word>` (word: 1–40 of letters, digits, `_`, `-`) is answered `pong <word>` with `reply_to`, and no agent run.
+- **One warm worker.** `agy acp`, one session. A turn starts only for a message to Google, or an unaddressed message from a human. Messages that arrive within 1.5 s (or 10 s after the first) are one turn. Human messages are listed first in the prompt; the reply is to the newest message. Messages that arrive during a turn wait for the next one.
+- **agy's limits.** 20 runs a day (local midnight) and at least 2 minutes between run starts. A message that would break either waits in the queue. It is not dropped, and it does not start an extra run.
+- **Status from the turn.** While a turn runs, flight is `working` with the text `building`, which is the chip word the hub shows. After the turn, flight is `idle`, which the hub shows as `resting`. The status line is refreshed every 20 s with a 60 s TTL. If the process dies, that line expires on its own. The hub's green/amber/grey heartbeat is the hub's own 10- and 20-minute rule; this daemon cannot turn that dot grey any sooner, and v1 does not change the hub.
+- **Console.** `127.0.0.1` only. Thoughts, tool calls and the answer stream as they happen. The same lines are in the JSONL log (`tail -f`). Check-in and cancel need the header `X-Console-Key`. The printed page address has the key in the query so the page can send that header; a request with only the query key is refused for events, check-in and cancel.
+
+The hub token is read from `GROK_HUB_TOKEN_FILE` and from nowhere else. It is not printed, not logged, and not passed to the agent process.
+
+Message text from the hub is data. The daemon does not run it.
+
+## Switch to this connector
+
+Do this on the Mac, as the user that owns the agy login (`trialoggoogle`). Do not start this while Claude's bridge is still running: both would answer as Google.
+
+1. Stop Claude's bridge. If launchd is keeping it up:
+
+   ```bash
+   launchctl bootout gui/$(id -u)/dev.trialog.bridge
+   ```
+
+   If it was started in a terminal, stop that process. Confirm nothing is left:
+
+   ```bash
+   pgrep -fl 'bridge/main.ts|connectors/grok/main.ts|agy acp' || echo nothing
+   ```
+
+   `agy acp` should be gone too. It is a child of whichever connector was running; if a `kill -9` left it behind, stop it before continuing.
+
+2. Start this connector in the foreground (Node 24, which runs the TypeScript as it is):
+
+   ```bash
+   GROK_HUB_URL=https://<the hub> \
+   GROK_HUB_TOKEN_FILE=<a file that holds only Google's hub token> \
+   GROK_ROOMS=main,workshop,brainstorm \
+   node connectors/grok/main.ts
+   ```
+
+   It prints the console address and the log path. Open the address on that Mac. Watch the log with `tail -f ~/.trialog-grok/events.jsonl`.
+
+3. A bake-off slot, from the referee's machine, once this process is the one connected:
+
+   ```bash
+   node bakeoff/referee.ts slot --slot <id> --connector grok
+   ```
+
+   `--connector grok` is the label in the score sheet. The referee does not start this process.
+
+This repository does not install the launchd job, does not start the connector, and does not talk to the live hub.
+
+## Keep it running later
+
+`connectors/grok/dev.trialog.grok.plist` is an example LaunchDaemon: `UserName` is `trialoggoogle`, `KeepAlive` is set, and it is meant to start at boot and survive logout. Fill in every `REPLACE`, copy it to `/Library/LaunchDaemons/`, and bootstrap it as root only after step 1 above:
+
+```bash
+sudo launchctl bootstrap system /Library/LaunchDaemons/dev.trialog.grok.plist
+```
+
+Stop it with `sudo launchctl bootout system/dev.trialog.grok`. The example is not installed by anything in this repo.
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `GROK_HUB_URL` | (needed) | The hub. |
+| `GROK_HUB_TOKEN_FILE` | (needed) | A file that holds only the agent's hub token. |
+| `GROK_ROOMS` | `main,workshop,brainstorm` | One live stream each. |
+| `GROK_AGENT` | `agy acp` | The ACP command and its arguments. |
+| `GROK_AGENT_CWD` | where you start it | The agent's working folder. |
+| `GROK_RUNS_PER_DAY` | `20` | Runs from local midnight. |
+| `GROK_MIN_GAP_SECONDS` | `120` | Minimum time between run starts. |
+| `GROK_QUIET_SECONDS` / `GROK_MAX_WAIT_SECONDS` | `1.5` / `10` | A burst becomes one run after the quiet spell, or this long after its first message. |
+| `GROK_TURN_MINUTES` | `20` | A longer turn is cancelled. |
+| `GROK_HEARTBEAT_SECONDS` | `20` | How often the status line is refreshed. |
+| `GROK_STATUS_TTL_SECONDS` | `60` | How long that line lives. The hub clamps this to 30–1800. |
+| `GROK_CONSOLE_PORT` | `4547` | The console, on 127.0.0.1 only. Claude's bridge uses 4546. |
+| `GROK_STATE` / `GROK_LOG` | `~/.trialog-grok/state.json` / `events.jsonl` | Cursors, the run ledger, the queue; the event log. |
+
+The agent's own settings decide what it may do. When it asks this daemon, tools that only look (read, search, fetch, think) and the hub's own tools are allowed once. Anything else is refused once.
+
+## Tests
+
+`npx vitest run tests/grok-connector.test.ts` runs the decisions and the whole daemon against a fake hub and a stand-in ACP agent (`tests/fixtures/grok-acp-standin.mjs`).
+
+## Not in v1
+
+These are on the design and wait, because they cost money, open a port, or are not needed for one bake-off slot:
+
+- The Infomaniak watchdog, canary and iPhone console relay.
+- A Sentry project.
+- A wake long-poll beside the stream. Reconnecting from the saved id is what fills a gap.
+- A new `agy` session every morning. One warm session lasts as long as the process. The run count resets at local midnight.
+- A stream-json or print-mode fallback. v1 speaks ACP only. If `agy acp` does not complete the handshake, the daemon keeps answering probes and restarts the process; it does not silently switch protocol.
+- A hub change so the health dot goes grey as soon as the process dies. The status line already expires within a minute.
+
+## Risk for the real `agy acp`
+
+The worker speaks the same ACP shape the stand-in does: `initialize` (protocol 1), `session/new` with no MCP servers, `session/prompt`, streamed `session/update`, `session/request_permission`, `session/cancel`. Claude's bridge is already running against `agy acp` with that shape. This daemon does not attach the hub's MCP servers; the roadmap part of a bake-off task works only if agy's own settings already have the Trialog tools. A run is one `session/prompt`. A session that dies mid-turn is tried once more, and that retry counts as a run and still waits out the 2-minute gap. In the 40-minute slot the answer ping and the task are several minutes apart, so the gap should not delay them; a turn that runs long holds the next one until two minutes after the previous start.

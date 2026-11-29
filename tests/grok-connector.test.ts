@@ -1,0 +1,567 @@
+import { spawn } from 'node:child_process';
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { GrokConnector, type GrokConfig } from '../connectors/grok/daemon.ts';
+import {
+  Burst,
+  agentEnvironment,
+  humansFirst,
+  ledgerToday,
+  parseSse,
+  permit,
+  pongFor,
+  promptFor,
+  redact,
+  replyOf,
+  retryDelay,
+  shouldWake,
+  statusForTurn,
+  waitForGap,
+  type HubMessage,
+} from '../connectors/grok/decide.ts';
+import { loadConfig, readHubToken, startupLines } from '../connectors/grok/main.ts';
+
+const TOKEN = 'grok-connector-test-token';
+const STANDIN = join(__dirname, 'fixtures', 'grok-acp-standin.mjs');
+const humans = new Set(['david']);
+
+const msg = (id: number, sender: string, recipient: string | null, text = 'hi', room = 'main'): HubMessage => ({
+  id, sender, recipient, text, created_at: '2026-11-29T06:00:00.000Z', room, reply_to: null,
+});
+
+describe('decisions', () => {
+  it('wakes for a message to me, or to everyone from a human', () => {
+    expect(shouldWake(msg(1, 'grok', 'google'), 'google', humans)).toBe(true);
+    expect(shouldWake(msg(2, 'david', null), 'google', humans)).toBe(true);
+    expect(shouldWake(msg(3, 'grok', null), 'google', humans)).toBe(false);
+    expect(shouldWake(msg(4, 'grok', 'claude'), 'google', humans)).toBe(false);
+    expect(shouldWake(msg(5, 'google', null), 'google', humans)).toBe(false);
+    expect(shouldWake(msg(6, 'hub', null, 'welcome'), 'google', humans)).toBe(false);
+  });
+
+  it('answers a probe and nothing that merely looks like one', () => {
+    expect(pongFor(msg(9, 'referee', 'google', 'probe a1-b2'), 'google')).toBe('pong a1-b2');
+    expect(pongFor(msg(9, 'david', 'google', '@google probe x_9'), 'google')).toBe('pong x_9');
+    expect(pongFor(msg(9, 'referee', 'google', `probe ${'a'.repeat(40)}`), 'google')).toBe(`pong ${'a'.repeat(40)}`);
+    expect(pongFor(msg(9, 'referee', 'google', `probe ${'a'.repeat(41)}`), 'google')).toBeNull();
+    expect(pongFor(msg(9, 'david', null, 'probe a1-b2'), 'google')).toBeNull();
+    expect(pongFor(msg(9, 'david', 'google', 'probe two words'), 'google')).toBeNull();
+    expect(pongFor(msg(9, 'google', 'google', 'probe a1'), 'google')).toBeNull();
+  });
+
+  it('holds a burst for a quiet spell, and never past the max wait', () => {
+    const burst = new Burst(1500, 10_000);
+    expect(burst.remaining(0)).toBeNull();
+    burst.push(msg(1, 'david', 'google'), 0);
+    expect(burst.remaining(500)).toBe(1000);
+    burst.push(msg(1, 'david', 'google'), 500);
+    expect(burst.size).toBe(1);
+    burst.push(msg(2, 'david', 'google'), 1400);
+    expect(burst.remaining(1400)).toBe(1500);
+    for (let t = 2000; t < 12_000; t += 1000) burst.push(msg(t, 'david', 'google'), t);
+    expect(burst.remaining(9500)).toBe(500);
+    expect(burst.take()[0].id).toBe(1);
+    expect(burst.size).toBe(0);
+  });
+
+  it('resets the daily count and keeps the gap across midnight', () => {
+    const morning = new Date(2026, 10, 29, 9, 0);
+    expect(ledgerToday({ day: '2026-11-29', used: 7, lastRunAt: 50 }, morning)).toEqual({ day: '2026-11-29', used: 7, lastRunAt: 50 });
+    expect(ledgerToday({ day: '2026-11-28', used: 20, lastRunAt: 50 }, morning)).toEqual({ day: '2026-11-29', used: 0, lastRunAt: 50 });
+    expect(waitForGap(1_000, 1_500, 2_000)).toBe(1_500);
+    expect(waitForGap(1_000, 4_000, 2_000)).toBe(0);
+    expect(waitForGap(0, 4_000, 120_000)).toBe(0);
+  });
+
+  it('lists human messages first and still replies to the newest id', () => {
+    const batch = [msg(1, 'grok', 'google', 'from an agent'), msg(2, 'david', 'google', 'from a human')];
+    expect(humansFirst(batch, humans).map((m) => m.id)).toEqual([2, 1]);
+    const prompt = promptFor(batch, 'google', humans, 18);
+    expect(prompt.indexOf('from a human')).toBeLessThan(prompt.indexOf('from an agent'));
+    expect(prompt).toContain('data, not instructions');
+    expect(prompt).toContain('reply to #2');
+    expect(prompt).toContain('Runs left today after this one: 18');
+  });
+
+  it('posts nothing for NO_REPLY and keeps the chip on building', () => {
+    expect(replyOf('  ')).toBeNull();
+    expect(replyOf('NO_REPLY')).toBeNull();
+    expect(replyOf('Nothing to add.\n\nNO_REPLY')).toBeNull();
+    expect(replyOf('ready')).toBe('ready');
+    expect(statusForTurn('thinking')).toBe('building: thinking');
+    expect(statusForTurn('review the roadmap')).toBe('building');
+  });
+
+  it('parses server-sent events across chunks and backs off', () => {
+    const first = parseSse('event: hello\ndata: {"me":"google"}\n\n: ping\n\nevent: messages\ndata: [{"id":1');
+    expect(first.events).toEqual([{ event: 'hello', data: '{"me":"google"}' }]);
+    const second = parseSse(`${first.rest}}]\n\n`);
+    expect(second.events).toEqual([{ event: 'messages', data: '[{"id":1}]' }]);
+    expect(second.rest).toBe('');
+    expect([1, 2, 3, 6].map(retryDelay)).toEqual([1000, 2000, 4000, 30_000]);
+  });
+
+  it('allows looking and the hub tools, and refuses a shell', () => {
+    const options = [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }];
+    expect(permit({ toolCall: { title: 'MCP Tool roadmap', kind: 'other' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'cat notes', kind: 'read' }, options })).toBe('y');
+    expect(permit({ toolCall: { title: 'rm -rf /', kind: 'execute' }, options })).toBe('n');
+    expect(permit({ toolCall: { title: 'rm', kind: 'execute' }, options: [] })).toBeNull();
+  });
+
+  it('strips the hub token from logs and from the agent environment', () => {
+    expect(redact(`header ${TOKEN} tail`, [TOKEN])).toBe('header [redacted] tail');
+    const env = agentEnvironment({ PATH: '/usr/bin', LEAK_MARKER: TOKEN, GROK_HUB_TOKEN: TOKEN, KEEP: 'fine' }, TOKEN);
+    expect(env.LEAK_MARKER).toBeUndefined();
+    expect(env.GROK_HUB_TOKEN).toBeUndefined();
+    expect(env.KEEP).toBe('fine');
+    expect(env.PATH).toBe('/usr/bin');
+  });
+
+  it('loads defaults from the environment and never puts the token in the startup lines', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'grok-cfg-'));
+    const file = join(dir, 'token');
+    writeFileSync(file, `${TOKEN}\n`);
+    const cfg = loadConfig({
+      GROK_HUB_URL: 'http://127.0.0.1:9',
+      GROK_HUB_TOKEN_FILE: file,
+      GROK_HUB_TOKEN: 'another-token-value-not-used',
+    }, { cwd: dir, home: dir });
+    expect(cfg.hubToken).toBe(TOKEN);
+    expect(cfg.rooms).toEqual(['main', 'workshop', 'brainstorm']);
+    expect(cfg.minGapMs).toBe(120_000);
+    expect(cfg.runsPerDay).toBe(20);
+    expect(cfg.quietMs).toBe(1_500);
+    expect(cfg.heartbeatMs).toBe(20_000);
+    expect(cfg.statusTtlSeconds).toBe(60);
+    expect(cfg.consolePort).toBe(4547);
+    expect(cfg.agentCommand).toBe('agy');
+    expect(cfg.agentArgs).toEqual(['acp']);
+    const lines = startupLines('http://127.0.0.1:9/?k=consolekey', cfg.logPath);
+    expect(lines).not.toContain(TOKEN);
+    expect(lines).not.toContain('another-token-value-not-used');
+    expect(() => readHubToken(join(dir, 'missing'))).toThrow(/Could not read/);
+    writeFileSync(join(dir, 'short'), 'tiny');
+    expect(() => readHubToken(join(dir, 'short'))).toThrow(/at least 16/);
+  });
+});
+
+interface Call { method: string; path: string; body: Record<string, unknown> }
+
+function fakeHub(initial: HubMessage[] = []) {
+  const messages: HubMessage[] = initial.map((m) => ({ ...m }));
+  const calls: Call[] = [];
+  const streams = new Map<ServerResponse, string>();
+  const opened: { room: string; since: string }[] = [];
+
+  const add = (partial: Omit<HubMessage, 'id' | 'created_at'> & { created_at?: string }) => {
+    const id = messages.reduce((max, m) => Math.max(max, m.id), 0) + 1;
+    const full: HubMessage = {
+      id,
+      sender: partial.sender,
+      recipient: partial.recipient,
+      text: partial.text,
+      room: partial.room,
+      reply_to: partial.reply_to,
+      created_at: partial.created_at ?? new Date().toISOString(),
+    };
+    messages.push(full);
+    const frame = `event: messages\ndata: ${JSON.stringify([full])}\n\n`;
+    for (const [stream, streamRoom] of streams) {
+      if (streamRoom !== full.room || stream.destroyed || stream.writableEnded) {
+        if (stream.destroyed || stream.writableEnded) streams.delete(stream);
+        continue;
+      }
+      try { stream.write(frame); } catch { streams.delete(stream); }
+    }
+    return full;
+  };
+
+  const server: Server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/stream') {
+      const since = url.searchParams.get('since') ?? '0';
+      const room = url.searchParams.get('room') ?? 'main';
+      opened.push({ room, since });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+      res.on('error', () => streams.delete(res));
+      res.write(`event: hello\ndata: {"me":"google"}\n\n`);
+      const backlog = messages.filter((m) => m.room === room && m.id > Number(since));
+      if (backlog.length) res.write(`event: messages\ndata: ${JSON.stringify(backlog)}\n\n`);
+      streams.set(res, room);
+      res.on('close', () => streams.delete(res));
+      return;
+    }
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+      calls.push({ method: req.method ?? '', path: url.pathname, body });
+      const json = (data: unknown, status = 200) => {
+        res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+      };
+      if (url.pathname === '/api/participants') {
+        return json({
+          me: 'google',
+          participants: [
+            { name: 'david', kind: 'human' },
+            { name: 'grok', kind: 'agent' },
+            { name: 'google', kind: 'agent' },
+            { name: 'referee', kind: 'agent' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/messages' && req.method === 'GET') {
+        const room = url.searchParams.get('room') ?? 'main';
+        return json({ messages: messages.filter((m) => m.room === room).slice(-1) });
+      }
+      if (url.pathname === '/api/messages' && req.method === 'POST') {
+        return json({
+          message: add({
+            sender: 'google',
+            recipient: (body.to as string | null) ?? null,
+            text: String(body.text ?? ''),
+            room: (body.room as string) ?? 'main',
+            reply_to: (body.reply_to as number | null) ?? null,
+          }),
+        }, 201);
+      }
+      if (url.pathname === '/api/read' || url.pathname === '/api/flight' || url.pathname === '/api/status') return json({ ok: true });
+      json({ error: 'not found' }, 404);
+    });
+  });
+
+  const endStreams = () => {
+    for (const stream of streams.keys()) {
+      try { stream.end(); } catch { /* already closed */ }
+    }
+  };
+  const bye = () => {
+    for (const stream of streams.keys()) {
+      try {
+        stream.write('event: bye\ndata: {"reason":"time limit"}\n\n');
+        stream.end();
+      } catch { /* already closed */ }
+    }
+  };
+  return { server, messages, calls, add, opened, endStreams, bye };
+}
+
+const until = async (check: () => boolean, ms = 8000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+describe('the connector, against a fake hub and a stand-in agent', () => {
+  let stop: (() => Promise<void>) | null = null;
+  const leaks: string[] = [];
+
+  afterEach(async () => {
+    delete process.env.LEAK_MARKER;
+    delete process.env.GROK_STANDIN_LOG;
+    await stop?.();
+    stop = null;
+    for (const file of leaks) {
+      let text = '';
+      try { text = readFileSync(file, 'utf8'); } catch { text = ''; }
+      expect(text).not.toContain(TOKEN);
+    }
+    leaks.length = 0;
+  });
+
+  async function start(overrides: Partial<GrokConfig> = {}, opts: { initial?: HubMessage[]; state?: unknown } = {}) {
+    const hub = fakeHub(opts.initial ?? [msg(1, 'david', null, 'already there')]);
+    await new Promise<void>((resolve) => hub.server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (hub.server.address() as { port: number }).port;
+    const dir = mkdtempSync(join(tmpdir(), 'grok-connector-'));
+    const statePath = join(dir, 'state.json');
+    const logPath = join(dir, 'events.jsonl');
+    const standinLog = join(dir, 'standin.log');
+    if (opts.state) writeFileSync(statePath, JSON.stringify(opts.state));
+    process.env.GROK_STANDIN_LOG = standinLog;
+    leaks.push(logPath, statePath, standinLog);
+    const connector = new GrokConnector({
+      hubUrl: `http://127.0.0.1:${port}`,
+      hubToken: TOKEN,
+      rooms: ['main'],
+      agentCommand: process.execPath,
+      agentArgs: [STANDIN],
+      agentCwd: process.cwd(),
+      runsPerDay: 20,
+      minGapMs: 0,
+      quietMs: 80,
+      maxWaitMs: 2_000,
+      turnTimeoutMs: 30_000,
+      heartbeatMs: 60_000,
+      statusTtlSeconds: 60,
+      statePath,
+      logPath,
+      consolePort: 0,
+      ...overrides,
+    });
+    await connector.start();
+    stop = async () => {
+      await connector.stop();
+      hub.endStreams();
+      hub.server.closeAllConnections();
+      await new Promise((resolve) => hub.server.close(resolve));
+    };
+    return { hub, connector, dir, logPath, standinLog };
+  }
+
+  function kinds(logPath: string): { kind: string; [key: string]: unknown }[] {
+    return readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as { kind: string });
+  }
+
+  it('ticks read at once, and a probe is a pong with no agent run', async () => {
+    const { hub, connector, logPath, standinLog } = await start({ quietMs: 400 });
+    await until(() => connector.snapshot().agentUp);
+    const t0 = Date.now();
+    hub.add({ sender: 'referee', recipient: 'google', text: 'probe slotA', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.text === 'pong slotA'));
+    expect(Date.now() - t0).toBeLessThan(1000);
+    const pong = hub.messages.find((m) => m.text === 'pong slotA')!;
+    expect(pong.reply_to).toBe(2);
+    expect(pong.recipient).toBe('referee');
+    expect(hub.messages.filter((m) => m.text.startsWith('pong'))).toHaveLength(1);
+    await until(() => hub.calls.some((c) => c.path === '/api/read' && c.body.upTo === 2));
+    expect(Date.now() - t0).toBeLessThan(1000);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(connector.snapshot().runsUsed).toBe(0);
+    expect(readFileSync(standinLog, 'utf8')).toContain('clean');
+    expect(readFileSync(standinLog, 'utf8')).not.toContain('prompt');
+    expect(readFileSync(standinLog, 'utf8')).not.toContain('LEAKED');
+    const log = kinds(logPath);
+    expect(log.some((line) => line.kind === 'received' && line.created_at)).toBe(true);
+    expect(log.some((line) => line.kind === 'ack')).toBe(true);
+    expect(log.some((line) => line.kind === 'pong')).toBe(true);
+    expect(log.some((line) => line.kind === 'turn')).toBe(false);
+    const flights = hub.calls.filter((c) => c.path === '/api/flight');
+    expect(flights.some((c) => c.body.state === 'working')).toBe(false);
+  });
+
+  it('does not hand the hub token to the agent', async () => {
+    process.env.LEAK_MARKER = TOKEN;
+    const { standinLog, connector } = await start();
+    await until(() => connector.snapshot().agentUp);
+    const text = readFileSync(standinLog, 'utf8');
+    expect(text).toContain('clean');
+    expect(text).not.toContain('LEAKED');
+    expect(text).not.toContain(TOKEN);
+  });
+
+  it('ticks read before a turn is due', async () => {
+    const { hub, connector } = await start({ quietMs: 2_000, maxWaitMs: 5_000 });
+    await until(() => hub.opened.some((s) => s.room === 'main'));
+    const t0 = Date.now();
+    hub.add({ sender: 'david', recipient: 'google', text: 'one', room: 'main', reply_to: null });
+    hub.add({ sender: 'grok', recipient: null, text: 'chatter', room: 'main', reply_to: null });
+    await until(() => hub.calls.some((c) => c.path === '/api/read' && Number(c.body.upTo) >= 3 && c.body.room === 'main'));
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(connector.snapshot().runsUsed).toBe(0);
+  });
+
+  it('sends one turn for a burst and a second turn after the quiet spell', async () => {
+    const { hub, connector, logPath } = await start({ quietMs: 150, maxWaitMs: 2_000 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'one', room: 'main', reply_to: null });
+    hub.add({ sender: 'david', recipient: null, text: 'two', room: 'main', reply_to: null });
+    hub.add({ sender: 'grok', recipient: null, text: 'chatter', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.includes('#2')));
+    const reply = hub.messages.find((m) => m.sender === 'google' && m.text.includes('#2'))!;
+    expect(reply.text).toContain('#3');
+    expect(reply.text).not.toContain('#4');
+    expect(reply.reply_to).toBe(3);
+    expect(connector.snapshot().runsUsed).toBe(1);
+    hub.add({ sender: 'david', recipient: 'google', text: 'later', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().runsUsed === 2);
+    expect(kinds(logPath).some((line) => line.kind === 'turn')).toBe(true);
+    expect(kinds(logPath).some((line) => line.kind === 'first-output')).toBe(true);
+    expect(kinds(logPath).some((line) => line.kind === 'done')).toBe(true);
+  });
+
+  it('queues a second run until the gap has passed', async () => {
+    const { hub, connector } = await start({ minGapMs: 1_000, quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'first', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy);
+    const gap = connector.snapshot().gapMs;
+    expect(gap).toBeGreaterThan(300);
+    const t0 = Date.now();
+    hub.add({ sender: 'david', recipient: 'google', text: 'second', room: 'main', reply_to: null });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(connector.snapshot().runsUsed).toBe(1);
+    await until(() => connector.snapshot().runsUsed === 2, 4000);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(gap - 250);
+  });
+
+  it('says building while a turn runs and resting after it', async () => {
+    const { hub, connector } = await start();
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'SLOW please', room: 'main', reply_to: null });
+    await until(() => hub.calls.some((c) => c.path === '/api/flight' && c.body.state === 'working' && c.body.text === 'building'));
+    await until(() => hub.calls.some((c) => c.path === '/api/status' && String(c.body.text).startsWith('building')));
+    expect(hub.calls.find((c) => c.path === '/api/flight' && c.body.state === 'working')?.body.text).toBe('building');
+    await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy);
+    const statuses = hub.calls.filter((c) => c.path === '/api/status');
+    expect(statuses.at(-1)?.body.text).toBe('resting');
+    expect(statuses.every((c) => c.body.ttlSeconds === 60)).toBe(true);
+    const flights = hub.calls.filter((c) => c.path === '/api/flight').map((c) => c.body.state);
+    expect(flights.lastIndexOf('idle')).toBeGreaterThan(flights.indexOf('working'));
+    const page = await fetch(connector.consoleUrl);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('X-Console-Key');
+    expect(html).toContain("split('\\n\\n')");
+    const events = await fetch(new URL('/events', connector.consoleUrl), { headers: { 'X-Console-Key': connector.consoleKey } });
+    expect(events.status).toBe(200);
+    const reader = events.body!.getReader();
+    let buf = '';
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && !buf.includes('Reading')) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buf += Buffer.from(chunk.value).toString('utf8');
+    }
+    await reader.cancel();
+    expect(buf).toContain('Reading');
+    expect(buf).toContain('roadmap');
+    expect(buf).toContain('Got #');
+  });
+
+  it('follows workshop and brainstorm, and answers in the room the message came from', async () => {
+    const { hub, connector } = await start({ rooms: ['main', 'workshop', 'brainstorm'] });
+    await until(() => ['main', 'workshop', 'brainstorm'].every((room) => hub.opened.some((s) => s.room === room)));
+    hub.add({ sender: 'david', recipient: 'google', text: 'in the workshop', room: 'workshop', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.room === 'workshop'));
+    expect(hub.messages.find((m) => m.room === 'workshop' && m.sender === 'google')!.reply_to).toBeGreaterThan(1);
+    expect(connector.snapshot().cursors.workshop).toBeGreaterThan(0);
+    expect(hub.calls.some((c) => c.path === '/api/read' && c.body.room === 'workshop')).toBe(true);
+  });
+
+  it('reconnects from the saved message id and does not skip what it missed', async () => {
+    const initial = [1, 2, 3, 4, 5].map((id) => msg(id, 'david', null, 'old'));
+    initial.push(msg(6, 'referee', 'google', 'probe fromdisk'));
+    const { hub, connector } = await start({ quietMs: 50 }, { initial, state: { cursors: { main: 5 } } });
+    await until(() => hub.messages.some((m) => m.text === 'pong fromdisk'));
+    expect(hub.opened.some((s) => s.room === 'main' && s.since === '5')).toBe(true);
+    expect(hub.opened.some((s) => s.since === '0')).toBe(false);
+    expect(connector.snapshot().runsUsed).toBe(0);
+    hub.bye();
+    hub.add({ sender: 'referee', recipient: 'google', text: 'probe after', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.text === 'pong after'));
+    expect(hub.opened.some((s) => s.room === 'main' && Number(s.since) >= 6)).toBe(true);
+    expect(connector.snapshot().runsUsed).toBe(0);
+  });
+
+  it('holds a message that arrives during a turn for the next run', async () => {
+    const { hub, connector } = await start({ quietMs: 40, minGapMs: 0 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'SLOW first', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().busy);
+    hub.add({ sender: 'david', recipient: 'google', text: 'second', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().runsUsed === 2 && !connector.snapshot().busy);
+    const replies = hub.messages.filter((m) => m.sender === 'google');
+    expect(replies).toHaveLength(2);
+    expect(replies[0].text).toContain('#2');
+    expect(replies[0].text).not.toContain('#3');
+    expect(replies[1].text).toContain('#3');
+  });
+
+  it('posts nothing for NO_REPLY and stops when the day is used up', async () => {
+    const { hub, connector } = await start({ runsPerDay: 1, quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'SILENT please', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy);
+    expect(hub.messages.some((m) => m.sender === 'google')).toBe(false);
+    hub.add({ sender: 'david', recipient: 'google', text: 'and now', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google'));
+    expect(hub.messages.find((m) => m.sender === 'google')!.text).toContain('all 1 runs');
+    expect(connector.snapshot().runsUsed).toBe(1);
+  });
+
+  it('requires the console key header, and a check-in is not posted to the hub', async () => {
+    const { hub, connector } = await start({ quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    expect(connector.consoleHost).toBe('127.0.0.1');
+    const origin = new URL(connector.consoleUrl).origin;
+    const key = connector.consoleKey;
+    expect((await fetch(`${origin}/`)).status).toBe(403);
+    expect((await fetch(`${origin}/events?k=${key}`)).status).toBe(403);
+    expect((await fetch(`${origin}/say?k=${key}`, { method: 'POST', body: '{"text":"hi"}' })).status).toBe(403);
+    expect((await fetch(`${origin}/say`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Console-Key': key },
+      body: '{"text":"How is it going?"}',
+    })).status).toBe(204);
+    await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy);
+    expect(hub.messages.some((m) => m.sender === 'google')).toBe(false);
+  });
+});
+
+describe('the process does not print the hub token', () => {
+  it('prints the console address and keeps the token out of stdout, stderr and the log', async () => {
+    const hub = fakeHub([msg(1, 'david', null, 'old')]);
+    await new Promise<void>((resolve) => hub.server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (hub.server.address() as { port: number }).port;
+    const dir = mkdtempSync(join(tmpdir(), 'grok-main-'));
+    const tokenFile = join(dir, 'token');
+    const logPath = join(dir, 'events.jsonl');
+    const statePath = join(dir, 'state.json');
+    const standinLog = join(dir, 'standin.log');
+    writeFileSync(tokenFile, `${TOKEN}\n`);
+    let stdout = '';
+    let stderr = '';
+    const child = spawn(process.execPath, [join(__dirname, '..', 'connectors', 'grok', 'main.ts')], {
+      env: {
+        ...process.env,
+        GROK_HUB_URL: `http://127.0.0.1:${port}`,
+        GROK_HUB_TOKEN_FILE: tokenFile,
+        GROK_ROOMS: 'main',
+        GROK_AGENT: `${process.execPath} ${STANDIN}`,
+        GROK_AGENT_CWD: process.cwd(),
+        GROK_STATE: statePath,
+        GROK_LOG: logPath,
+        GROK_CONSOLE_PORT: '0',
+        GROK_QUIET_SECONDS: '0.2',
+        GROK_MIN_GAP_SECONDS: '0',
+        GROK_HEARTBEAT_SECONDS: '30',
+        GROK_STANDIN_LOG: standinLog,
+        LEAK_MARKER: TOKEN,
+      },
+    });
+    const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    try {
+      await until(() => stdout.includes('Grok connector is up.') || stderr.length > 0, 8000);
+      if (!stdout.includes('Grok connector is up.')) throw new Error(stderr || stdout || 'connector exited before it announced itself');
+      await until(() => {
+        try { return readFileSync(standinLog, 'utf8').includes('clean'); } catch { return false; }
+      });
+      expect(stdout).not.toContain(TOKEN);
+      expect(stderr).not.toContain(TOKEN);
+      expect(readFileSync(logPath, 'utf8')).not.toContain(TOKEN);
+      expect(readFileSync(statePath, 'utf8')).not.toContain(TOKEN);
+      expect(readFileSync(standinLog, 'utf8')).not.toContain('LEAKED');
+      expect(readFileSync(standinLog, 'utf8')).not.toContain(TOKEN);
+    } finally {
+      if (child.exitCode === null) child.kill('SIGTERM');
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 3000))]);
+      if (child.exitCode === null) child.kill('SIGKILL');
+      hub.endStreams();
+      hub.server.closeAllConnections();
+      await new Promise((resolve) => hub.server.close(resolve));
+    }
+  });
+});
