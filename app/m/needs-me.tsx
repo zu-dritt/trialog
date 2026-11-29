@@ -106,15 +106,21 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         const decision = item.decision ? listings.get(item.decision.id) : undefined;
         const pos = decision?.positions ?? [];
         const from = item.kind === 'decision' ? 'Decision' : item.kind === 'card' ? 'Roadmap card' : 'Waiting';
+        const title = item.text.replace(/^Agree or Object: /, '');
+        // Where a tap leads: the decision, the message, the roadmap for a card, an agent's activity for its wait.
+        const open = item.decision ? () => onOpenDecision(item.decision!.id)
+          : item.message ? () => onOpenMessage(item.message!.id)
+            : item.kind === 'card' ? () => onOpenTab('roadmap')
+              : item.kind === 'flight' ? () => onOpenTab('activity')
+                : null;
         return (
           <Card key={item.key} tone="block">
             <div className="flex justify-between text-[11.5px] text-muted">
               <span>{from}{item.message ? ` #${item.message.id}` : ''}</span><span>{shortAgo(now - Date.parse(item.since))}</span>
             </div>
-            <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] font-semibold text-fg"
-              onClick={() => (item.decision ? onOpenDecision(item.decision.id) : item.message ? onOpenMessage(item.message.id) : item.kind === 'card' ? onOpenTab('roadmap') : undefined)}>
-              {item.text.replace(/^Agree or Object: /, '')}
-            </button>
+            {open ? (
+              <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] font-semibold text-fg" onClick={open}>{title}</button>
+            ) : <span className="text-[14px] font-semibold">{title}</span>}
             {pos.length ? <span className="text-[11.5px] text-muted">{pos.map((p) => `${labelOf(p.participant, participants)} ${p.stance === 'agree' ? '✓' : '✗'}`).join(' · ')} · waiting on you</span> : null}
             {item.decision && objecting !== item.key ? (
               <div className="flex gap-1.5">

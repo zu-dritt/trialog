@@ -70,6 +70,10 @@ test('short ages for narrow rows', () => {
 test('a decision prompt without the name it is addressed to', () => {
   assert.equal(decisionText('@david Ship v0.3 build 52?'), 'Ship v0.3 build 52?');
   assert.equal(decisionText('Ship v0.3 build 52 to @grok?'), 'Ship v0.3 build 52 to @grok?');
+  // Hyphenated names (NAME_PATTERN) and any case.
+  assert.equal(decisionText('@release-bot Tag v0.3?'), 'Tag v0.3?');
+  assert.equal(decisionText('@David Ship it?'), 'Ship it?');
+  assert.equal(decisionText('@ no name here'), '@ no name here');
 });
 
 test('polls wait on me while they are open, not mine and not voted on; oldest first', () => {

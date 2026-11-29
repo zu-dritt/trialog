@@ -93,7 +93,8 @@ export function shortAgo(ms: number | null): string {
 
 /** A decision's prompt without the «@name » it is addressed to: the question itself. */
 export function decisionText(prompt: string): string {
-  return prompt.replace(/^@\w+\s+/, '');
+  // Names may have hyphens (NAME_PATTERN in lib/shared.ts).
+  return prompt.replace(/^@[a-z0-9-]+\s+/i, '');
 }
 
 /** Polls that wait on `me`: open, raised by someone else, and not voted on yet. Oldest first. */
