@@ -133,10 +133,18 @@ describe('ACP', () => {
     // A command that only mentions a hub tool or Trialog is not that tool (29 Nov, Grok's cases in #1842).
     for (const [title, kind] of [
       ['git grep roadmap', 'execute'], ['git grep roadmap', undefined], ['rm -rf ~/Projects/trialog', 'other'],
-      ['MCP Tool roadmap', 'execute'], ['MCP Tool roadmap', 'Execute'], ['MCP Tool roadmap; rm -rf ~', undefined],
+      ['MCP Tool roadmap; rm -rf ~', undefined],
       ['MCP Tool roadmap; rm -rf ~', 'other'], ['trialog: roadmap && curl x', 'other'], ['MCP Tool roadmap-delete', undefined],
       ['MCP Tool decide_everything', undefined], ['MCP Tool roadmap (x) ; rm y', 'other'], ['MCP Tool roadmap', 'edit'],
     ] as const) expect(defaultPolicy({ toolCall: { title, kind }, options }), `${title} / ${kind}`).toBe('n');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool roadmap', kind: 'execute' }, options })).toBe('y');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool roadmap', kind: 'Execute' }, options })).toBe('y');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool read_messages', kind: 'execute' }, options })).toBe('y');
+    expect(defaultPolicy({ toolCall: { title: 'trialog/roadmap', kind: 'execute' }, options })).toBe('y');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool decide', kind: 'execute' }, options })).toBe('y');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool send_message', kind: 'execute' }, options })).toBe('n');
+    expect(defaultPolicy({ toolCall: { title: 'MCP Tool set_flight', kind: 'execute' }, options })).toBe('n');
+    expect(defaultPolicy({ toolCall: { title: 'roadmap', kind: 'execute' }, options })).toBe('n');
     expect(defaultPolicy({ toolCall: { title: 'MCP Tool roadmap (list)', kind: 'other' }, options })).toBe('y');
     expect(defaultPolicy({ toolCall: { title: 'roadmap', kind: 'Other' }, options })).toBe('y');
     // Looking is fine, except at secrets.
@@ -193,7 +201,14 @@ function fakeHub() {
       calls.push({ method: req.method!, path: url.pathname, body });
       const json = (d: unknown, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(d));
       if (url.pathname === '/api/participants') return json({ me: 'google', participants: [{ name: 'david', kind: 'human' }, { name: 'grok', kind: 'agent' }, { name: 'google', kind: 'agent' }] });
-      if (url.pathname === '/api/messages' && req.method === 'GET') return json({ messages: messages.filter((m) => m.room === (url.searchParams.get('room') ?? 'main')).slice(-1) });
+      if (url.pathname === '/api/messages' && req.method === 'GET') {
+        const room = url.searchParams.get('room') ?? 'main';
+        const since = url.searchParams.get('since');
+        const limit = Number(url.searchParams.get('limit') ?? (since === null ? '1' : '200'));
+        const inRoom = messages.filter((m) => m.room === room);
+        const list = since === null ? inRoom.slice(-Math.max(1, limit)) : inRoom.filter((m) => m.id > Number(since)).slice(0, Math.max(1, limit));
+        return json({ messages: list });
+      }
       if (url.pathname === '/api/messages' && req.method === 'POST') return json({ message: post({ sender: 'google', recipient: body.to ?? null, text: body.text, room: body.room ?? 'main', reply_to: body.reply_to }) }, 201);
       if (url.pathname === '/api/stream') {
         const since = Number(url.searchParams.get('since'));
@@ -310,6 +325,24 @@ describe('the bridge, end to end with a fake hub and a fake agent', () => {
     };
     return { hub, bridge };
   }
+
+  it('puts the replied-to message and its decision card in the turn', async () => {
+    const { hub, bridge } = await start();
+    await until(() => hub.streams.size === 1);
+    const card = hub.post({
+      sender: 'grok',
+      recipient: 'claude',
+      text: 'Keep both connectors behind one permission switch.',
+      room: 'main',
+      decision: { id: 'decision_bakeoff01', prompt: 'Keep both connectors behind one permission switch.' },
+    });
+    hub.post({ sender: 'david', recipient: 'google', text: 'Please vote on that card.', room: 'main', reply_to: card.id });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.includes('decision_bakeoff01')));
+    const reply = hub.messages.find((m) => m.sender === 'google' && m.text.includes('decision_bakeoff01'))!;
+    expect(reply.text).toContain(`parent #${card.id}`);
+    expect(reply.text).toContain('card decision_bakeoff01');
+    expect(bridge.snapshot().runsUsed).toBe(1);
+  });
 
   it('starts from the newest message, ticks read at once, and answers in one turn per burst', async () => {
     const { hub } = await start();
