@@ -49,6 +49,9 @@ export type Observation =
 
 const ms = (a: string, b: string | null) => (b ? Date.parse(b) - Date.parse(a) : null);
 const BUSY = new Set(['building', 'reviewing']);
+/** The longest the referee waits for an answer and a task; a missing reply counts as this (Grok, PR 187). */
+export const ANSWER_CEILING_MS = 600_000;
+export const TASK_CEILING_MS = 1_200_000;
 /** Alive: the hub heard from the agent within the last minute. */
 export const ALIVE_MS = 60_000;
 
@@ -76,9 +79,12 @@ export function score(obs: Observation[]): Score[] {
     const probes = list.filter((o): o is Extract<Observation, { kind: 'probe' }> => o.kind === 'probe');
     const delivery = probes.map((p) => ms(p.sent, p.read) ?? 60_000);
     const pongs = probes.map((p) => ms(p.sent, p.pong) ?? 60_000);
-    const answers = list.filter((o): o is Extract<Observation, { kind: 'answer' }> => o.kind === 'answer').map((a) => ms(a.sent, a.reply)).filter((v): v is number => v !== null);
-    const tasks = list.filter((o): o is Extract<Observation, { kind: 'task' }> => o.kind === 'task').map((t) => ms(t.sent, t.reply)).filter((v): v is number => v !== null);
-    const beats = list.filter((o): o is Extract<Observation, { kind: 'beat' }> => o.kind === 'beat');
+    const answers = list.filter((o): o is Extract<Observation, { kind: 'answer' }> => o.kind === 'answer').map((a) => ms(a.sent, a.reply) ?? ANSWER_CEILING_MS);
+    const tasks = list.filter((o): o is Extract<Observation, { kind: 'task' }> => o.kind === 'task').map((t) => ms(t.sent, t.reply) ?? TASK_CEILING_MS);
+    // The drill's planned downtime is measured as recovery, not counted against uptime (Grok, PR 187).
+    const drillsRaw = list.filter((o): o is Extract<Observation, { kind: 'drill' }> => o.kind === 'drill');
+    const inDrill = (b: { slot: string; at: string }) => drillsRaw.some((d) => d.slot === b.slot && b.at >= d.killed && b.at <= (d.back ?? '9999'));
+    const beats = list.filter((o): o is Extract<Observation, { kind: 'beat' }> => o.kind === 'beat' && !inDrill(o));
     const statuses = list.filter((o): o is Extract<Observation, { kind: 'status' }> => o.kind === 'status');
     const drills = list.filter((o): o is Extract<Observation, { kind: 'drill' }> => o.kind === 'drill').map((d) => ms(d.killed, d.back) ?? 600_000);
     const uptime = beats.length ? beats.filter((b) => b.heardAgoMs !== null && b.heardAgoMs < ALIVE_MS).length / beats.length : null;

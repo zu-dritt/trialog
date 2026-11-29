@@ -81,6 +81,23 @@ describe('scores', () => {
     expect(table(score(obs))).toContain('| **claude** (1 slots) | 1 s / 1 s |');
   });
 
+  it('a missing answer or task counts as the longest wait, not as nothing', () => {
+    const [s] = score([
+      { kind: 'answer', slot: 'a', connector: 'c', id: 1, sent: t(0), reply: t(5) },
+      { kind: 'answer', slot: 'b', connector: 'c', id: 2, sent: t(0), reply: null },
+      { kind: 'task', slot: 'a', connector: 'c', id: 3, sent: t(0), reply: null, replyText: null },
+    ]);
+    expect(s.answerS).toBe(302.5); // (5 + 600) / 2
+    expect(s.taskS).toBe(1200);
+  });
+
+  it('the drill\'s planned downtime is not counted against uptime', () => {
+    const obs: Observation[] = [{ kind: 'drill', slot: 'x', connector: 'c', killed: t(20), back: t(50) }];
+    for (let i = 0; i < 60; i += 10) obs.push({ kind: 'beat', slot: 'x', connector: 'c', at: t(i), heardAgoMs: i >= 20 && i <= 50 ? 999_999 : 1000, word: 'resting' });
+    expect(score(obs)[0].uptime).toBe(100);
+    expect(score(obs)[0].recoveryS).toBe(30);
+  });
+
   it('a drill that never came back counts as 10 minutes', () => {
     const [s] = score([{ kind: 'drill', slot: 'x', connector: 'c', killed: t(0), back: null }]);
     expect(s.recoveryS).toBe(600);
