@@ -47,6 +47,20 @@ export class HubClient {
     return msgs.length ? msgs[msgs.length - 1].id : 0;
   }
 
+  /** Whether `me` has posted a reply to any message of the batch, in that message's room. */
+  async repliedTo(me: string, batch: readonly HubMessage[]): Promise<boolean> {
+    if (!batch.length) return false;
+    const ids = new Set(batch.map((m) => m.id));
+    const since = Math.min(...ids);
+    for (const room of new Set(batch.map((m) => m.room || 'main'))) {
+      const res = await this.call('GET', `/api/messages?since=${since}&room=${encodeURIComponent(room)}`);
+      if (res.status !== 200) throw new Error(`messages failed (${res.status})`);
+      const msgs = (res.data as { messages?: HubMessage[] }).messages ?? [];
+      if (msgs.some((m) => m.sender === me && m.reply_to !== null && m.reply_to !== undefined && ids.has(m.reply_to))) return true;
+    }
+    return false;
+  }
+
   read(upTo: number, room: string) {
     return this.call('PUT', '/api/read', { upTo, room });
   }

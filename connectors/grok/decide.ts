@@ -183,6 +183,12 @@ export function silenceNote(refusedTitle: string, secrets: readonly string[]): s
   return `I could not answer: ${named} was refused. Shell and execute commands are not run from here.`;
 }
 
+/** Posted to the asker when the turn timeout stopped the agent. */
+export function timeoutNote(turnTimeoutMs: number): string {
+  const limit = turnTimeoutMs >= 60_000 ? `${Math.round(turnTimeoutMs / 60_000)} min` : `${Math.max(1, Math.round(turnTimeoutMs / 1000))} s`;
+  return `My turn timed out after ${limit}, so I have no answer. Ask again if you still need one.`;
+}
+
 /** A tool title safe to put on the hub: one line, secrets removed, at most 80 characters. */
 export function publicToolTitle(title: string, secrets: readonly string[]): string {
   const clean = redact(title, secrets).replace(/[\r\n\t]+/g, ' ').replace(/ +/g, ' ').trim();
