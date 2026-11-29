@@ -83,6 +83,8 @@ export default function PhonePage() {
   const [msg, setMsg] = useState<number | null>(null);
   // The message being written and who it is for: kept here, so they survive a switch of tab.
   const [draft, setDraft] = useState('');
+  // Counts up to make the chat load again at once (after a voice message was sent).
+  const [reload, setReload] = useState(0);
   const [to, setTo] = useState<string | null>(null);
 
   // Where the page is, also as a ref, so a navigation queued behind a close starts from the right place.
@@ -183,7 +185,7 @@ export default function PhonePage() {
             onOpenDecision={openDecision} onOpenMessage={openMessage} onOpenTab={(t) => go({ tab: t, screen: null })} />
         ) : tab === 'chat' ? (
           <Chat api={api} token={token} me={me} participants={participants} focus={msg} onUnauthorized={unauthorized}
-            draft={draft} setDraft={setDraft} to={to} setTo={setTo} onOpenDecision={openDecision}
+            draft={draft} setDraft={setDraft} to={to} setTo={setTo} onOpenDecision={openDecision} reload={reload}
             onVoice={() => go({ screen: { kind: 'voice' } })} />
         ) : (
           <>
@@ -209,8 +211,9 @@ export default function PhonePage() {
       ) : screen?.kind === 'voice' ? (
         <VoiceScreen api={api} to={to} toLabel={toLabel} hints={hints} start={draft} onClose={close}
           onLeave={setDraft}
-          // Close first (steps back over the voice entry), so Back after sending doesn't reopen it.
-          onSent={(m: Message) => { setDraft(''); close(); go({ tab: 'chat', screen: null, msg: m.id }); }} />
+          // Close first (steps back over the voice entry), so Back after sending doesn't reopen it. No
+          // message to jump to: the chat may not have it yet, so it reloads at once and ends at the newest.
+          onSent={() => { setDraft(''); setReload((n) => n + 1); close(); go({ tab: 'chat', screen: null, msg: null }); }} />
       ) : screen ? (
         <Sheet title={SCREEN_TITLE[screen.kind]} onClose={close}>
           <Coming what={SCREEN_TITLE[screen.kind]} hub="/" hubLabel="Open the full hub" />

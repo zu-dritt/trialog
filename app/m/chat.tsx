@@ -36,10 +36,12 @@ function Img({ load, a, onLoad, onOpen }: { load: (id: string) => Promise<string
     : <span className="block w-full rounded-xl border border-line bg-panel" style={{ aspectRatio: `1/${Math.min(1.5, ratio)}` }} />;
 }
 
-export function Chat({ api, token, me, participants, focus, onUnauthorized, draft, setDraft, to, setTo, onVoice, onSearch, onOpenDecision }: {
+export function Chat({ api, token, me, participants, focus, onUnauthorized, draft, setDraft, to, setTo, onVoice, onSearch, onOpenDecision, reload = 0 }: {
   api: ApiFn; token: string; me: string; participants: readonly Participant[];
   /** A message to scroll to and mark (a link like /m?msg=1839). */
   focus: number | null;
+  /** Changes when the page wants the latest messages now (not at the next poll). */
+  reload?: number;
   onUnauthorized: () => void;
   draft: string; setDraft: (t: string) => void;
   to: string | null; setTo: (t: string | null) => void;
@@ -96,7 +98,7 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
     const onVisible = () => { if (document.visibilityState === 'visible') void run(); };
     document.addEventListener('visibilitychange', onVisible);
     return () => { alive = false; clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
-  }, [api]);
+  }, [api, reload]);
 
   // Scrolling: to a linked message once, when it is there; otherwise to the end, while the reader is
   // at the end (new messages and images that finish loading keep them there).
