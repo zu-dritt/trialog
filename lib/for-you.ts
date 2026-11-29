@@ -23,6 +23,8 @@ export interface ForYouItem {
   since: string;
   /** For a decision: the message to jump to in the hub, and its room. */
   message?: { id: number; room: string };
+  /** For a decision: its card, so the list can Agree or Object in place. */
+  decision?: { id: string };
 }
 
 export function forYou(input: {
@@ -43,7 +45,7 @@ export function forYou(input: {
   const human = person?.kind === 'human';
   const items: ForYouItem[] = [];
   for (const d of openDecisionsFor(decisions, me)) {
-    items.push({ kind: 'decision', key: `decision-${d.decision.id}`, text: `Agree or Object: ${promptPreview(d.decision.prompt.replace(/^@\w+\s+/, ''), 90)}`, href: null, since: d.decision.created_at, message: { id: d.decision.message_id, room: d.room } });
+    items.push({ kind: 'decision', key: `decision-${d.decision.id}`, text: `Agree or Object: ${promptPreview(d.decision.prompt.replace(/^@\w+\s+/, ''), 90)}`, href: null, since: d.decision.created_at, message: { id: d.decision.message_id, room: d.room }, decision: { id: d.decision.id } });
   }
   if (human) {
     const humans = participants.filter((p) => p.kind === 'human').flatMap((p) => [p.name, p.label ?? '']).filter(Boolean);

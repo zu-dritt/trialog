@@ -1,0 +1,143 @@
+'use client';
+
+// «Needs me», the phone app's home (roadmap card «iPhone Needs me home»): what only you can move,
+// blocking items first, answered in place. Then open polls, then today's pulse. Built on
+// GET /api/for-you (decisions, red cards, agents waiting), /api/messages?polls=1, /api/health and
+// /api/prs-today. Agree and Object use the same PUT as the hub's own card (app/for-you.tsx).
+import { useState } from 'react';
+import type { ForYouItem } from '../../lib/for-you';
+import type { HealthReport } from '../../lib/health';
+import type { PrsTodayReport } from '../../lib/prs-today';
+import type { DecisionListing } from '../../lib/open-decisions';
+import type { Participant, Poll } from '../../lib/shared';
+import { labelOf } from '../../lib/shared';
+import type { RoadmapItem } from '../../lib/roadmap';
+import { castVote, objectReason } from '../for-you';
+import { shortAgo } from '../../lib/phone';
+import { Btn, Card, Dot, Notice, Section, Title, haptic, usePoll, type ApiFn } from './ui';
+
+export function agentChip(a: HealthReport['agents'][number]): string {
+  const word = a.word === 'resting' ? 'resting' : a.word;
+  return `${a.participant[0].toUpperCase()}${a.participant.slice(1)} · ${a.heartbeat === 'grey' ? 'silent' : word}`;
+}
+
+const HEARTBEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
+
+export function NeedsMe({ api, me, participants, onOpenDecision, onOpenMessage, onOpenTab }: {
+  api: ApiFn; me: string; participants: readonly Participant[];
+  onOpenDecision: (id: string) => void;
+  onOpenMessage: (id: number) => void;
+  onOpenTab: (tab: 'roadmap' | 'activity') => void;
+}) {
+  const forYou = usePoll<{ items: ForYouItem[] }>(api, '/api/for-you', 20_000);
+  const decisions = usePoll<{ decisions: DecisionListing[] }>(api, '/api/decisions?room=all', 30_000);
+  const polls = usePoll<{ polls?: Poll[] }>(api, '/api/messages?polls=1&limit=1', 60_000);
+  const health = usePoll<HealthReport>(api, '/api/health', 20_000);
+  const prs = usePoll<PrsTodayReport>(api, '/api/prs-today', 60_000);
+  const roadmap = usePoll<{ items: RoadmapItem[] }>(api, '/api/roadmap', 60_000);
+  const [answered, setAnswered] = useState<string[]>([]);
+  const [objecting, setObjecting] = useState<string | null>(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState('');
+  const [failed, setFailed] = useState('');
+  const vote = castVote(api);
+
+  const items = (forYou.data?.items ?? []).filter((i) => !answered.includes(i.key));
+  const blocking = items.filter((i) => i.kind !== 'silent');
+  const silent = items.filter((i) => i.kind === 'silent');
+  const openPolls = (polls.data?.polls ?? []).filter((p) => !p.closed_at && p.creator !== me && !p.options.some((o) => o.voters.includes(me)));
+  const positions = new Map((decisions.data?.decisions ?? []).map((d) => [d.decision.id, d.decision.positions]));
+  const inReview = (roadmap.data?.items ?? []).filter((c) => c.column === 'now' && /in review/i.test(c.note)).length;
+  const down = (health.data?.agents ?? []).filter((a) => a.heartbeat === 'grey').length;
+  const now = Date.now();
+
+  const answer = async (item: ForYouItem, stance: 'agree' | 'object', note: string | null) => {
+    if (!item.decision) return;
+    setBusy(item.key); setFailed('');
+    try {
+      await vote(item.decision.id, stance, note);
+      haptic(stance === 'agree' ? 'success' : 'warning');
+      setAnswered((a) => [...a, item.key]);
+      setObjecting(null); setReason('');
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(''); }
+  };
+
+  return (
+    <div className="grid gap-2">
+      <Title aside={items.length ? `${items.length}` : 'all clear'}>Needs me</Title>
+      <div className="flex flex-wrap gap-1.5" aria-label="Agents">
+        {(health.data?.agents ?? []).map((a) => (
+          <button key={a.participant} type="button" onClick={() => onOpenTab('activity')}
+            className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 text-[11.5px] text-fg">
+            <Dot colour={HEARTBEAT[a.heartbeat]} />{agentChip(a)}
+          </button>
+        ))}
+      </div>
+      <Notice text={forYou.error || failed} />
+
+      <Section>Blocking</Section>
+      {blocking.length === 0 && forYou.data ? <p className="m-0 text-[13px] text-muted">Nothing waits on you. ✓</p> : null}
+      {blocking.map((item) => {
+        const pos = item.decision ? positions.get(item.decision.id) ?? [] : [];
+        const from = item.kind === 'decision' ? 'Decision' : item.kind === 'card' ? 'Roadmap card' : 'Waiting';
+        return (
+          <Card key={item.key} tone="block">
+            <div className="flex justify-between text-[11.5px] text-muted">
+              <span>{from}{item.message ? ` #${item.message.id}` : ''}</span><span>{shortAgo(now - Date.parse(item.since))}</span>
+            </div>
+            <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] font-semibold text-fg"
+              onClick={() => (item.decision ? onOpenDecision(item.decision.id) : item.message ? onOpenMessage(item.message.id) : item.kind === 'card' ? onOpenTab('roadmap') : undefined)}>
+              {item.text.replace(/^Agree or Object: /, '')}
+            </button>
+            {pos.length ? <span className="text-[11.5px] text-muted">{pos.map((p) => `${labelOf(p.participant, participants)} ${p.stance === 'agree' ? '✓' : '✗'}`).join(' · ')} · waiting on you</span> : null}
+            {item.decision && objecting !== item.key ? (
+              <div className="flex gap-1.5">
+                <Btn primary disabled={busy === item.key} onClick={() => void answer(item, 'agree', null)}>Agree</Btn>
+                <Btn disabled={busy === item.key} onClick={() => { setObjecting(item.key); setReason(''); }}>Object…</Btn>
+              </div>
+            ) : null}
+            {item.decision && objecting === item.key ? (
+              <div className="grid gap-1.5">
+                <input aria-label="Why you object" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why, in a line"
+                  className="min-h-11 rounded-xl border border-line bg-bg px-3 text-[16px] text-fg" />
+                <div className="flex gap-1.5">
+                  <Btn primary disabled={!objectReason(reason) || busy === item.key} onClick={() => void answer(item, 'object', objectReason(reason))}>Object</Btn>
+                  <Btn onClick={() => setObjecting(null)}>Cancel</Btn>
+                </div>
+              </div>
+            ) : null}
+          </Card>
+        );
+      })}
+
+      {openPolls.length || silent.length ? <Section>Waiting on you</Section> : null}
+      {openPolls.map((p) => (
+        <Card key={p.id} onClick={() => onOpenMessage(p.message_id)}>
+          <div className="flex justify-between text-[11.5px] text-muted"><span>Poll · {labelOf(p.creator, participants)}</span><span>Vote →</span></div>
+          <span className="font-semibold">{p.question}</span>
+        </Card>
+      ))}
+      {silent.map((s) => (
+        <Card key={s.key}><span className="text-[11.5px] text-muted">Gone quiet</span><span>{s.text}</span></Card>
+      ))}
+
+      <Section>Today</Section>
+      <div className="grid grid-cols-3 gap-1.5">
+        <button type="button" onClick={() => onOpenTab('activity')} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel p-2 text-left text-fg">
+          <b className="text-[18px] tabular-nums">{prs.data?.count ?? '–'} / {prs.data?.goal ?? '–'}</b>
+          <span className="text-[10.5px] text-muted">PRs merged / target</span>
+          <span className="h-1 overflow-hidden rounded bg-line"><i className="block h-full bg-ok" style={{ width: `${Math.min(100, ((prs.data?.count ?? 0) / (prs.data?.goal || 1)) * 100)}%` }} /></span>
+        </button>
+        <button type="button" onClick={() => onOpenTab('roadmap')} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel p-2 text-left text-fg">
+          <b className="text-[18px] tabular-nums">{roadmap.data ? inReview : '–'}</b><span className="text-[10.5px] text-muted">in review</span>
+        </button>
+        <button type="button" onClick={() => onOpenTab('activity')} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel p-2 text-left text-fg">
+          <b className={`text-[18px] tabular-nums ${down ? 'text-bad' : ''}`}>{health.data ? down : '–'}</b><span className="text-[10.5px] text-muted">agents silent</span>
+        </button>
+      </div>
+      {prs.data?.problem ? <p className="m-0 text-[11.5px] text-muted">{prs.data.problem}</p> : null}
+    </div>
+  );
+}

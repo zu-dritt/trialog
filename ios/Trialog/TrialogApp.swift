@@ -42,9 +42,8 @@ struct TrialogApp: App {
     }
 }
 
-/// The hub page, with a small native switch-hub control that does not live in the web UI.
-/// It sits in the bottom-leading safe-area band (under the composer, left of the page's version
-/// line), so it never covers the header's ⋯, the demo banner, or the composer's Poll button.
+/// The hub page. «Switch hub…» is a button on the phone page that asks the app (HubView, «switchHub»);
+/// the app confirms, forgets the hub and shows Setup.
 struct HubScreen: View {
     let account: HubAccount
     var onSwitchHub: () -> Void
@@ -56,24 +55,9 @@ struct HubScreen: View {
                 .ignoresSafeArea(edges: .bottom)
                 .background(Color(red: 0.06, green: 0.07, blue: 0.08))
                 .onAppear { Push.start() }
-            Menu {
-                Button("Switch hub…", systemImage: "arrow.left.arrow.right") {
-                    confirmSwitch = true
-                }
-            } label: {
-                Image(systemName: "arrow.left.arrow.right.circle.fill")
-                    .font(.system(size: 20))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white.opacity(0.95), Color.black.opacity(0.45))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityIdentifier("hub-menu")
-            .accessibilityLabel("Hub menu")
-            .padding(.leading, 6)
-            .padding(.bottom, 8)
-            .ignoresSafeArea(edges: .bottom)
         }
+        // The phone page (app/m) has «Switch hub…» itself, so no native button covers its tab bar.
+        .onReceive(NotificationCenter.default.publisher(for: .trialogSwitchHub)) { _ in confirmSwitch = true }
         .confirmationDialog(leaveTitle, isPresented: $confirmSwitch, titleVisibility: .visible) {
             Button("Switch hub", role: .destructive, action: onSwitchHub)
             Button("Cancel", role: .cancel) {}
