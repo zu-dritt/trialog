@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, test } from 'vitest';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import type { Message } from '../lib/core';
-import { resetApnsForTests, setApnsTransportForTests, signApnsJwt, type ApnsResponse, type ApnsTransport } from '../lib/apns';
+import { resetApnsForTests, sendApnsAlert, setApnsTransportForTests, signApnsJwt, type ApnsResponse, type ApnsTransport } from '../lib/apns';
+import { resetPagingForTests } from '../lib/paging';
 import {
   DEFAULT_BUNDLE_ID,
   humansForCard,
@@ -57,6 +58,7 @@ afterEach(() => {
   calls.length = 0;
   nextResponse = { status: 200 };
   resetApnsForTests();
+  resetPagingForTests();
   delete process.env.APNS_KEY_ID;
   delete process.env.APNS_TEAM_ID;
   delete process.env.APNS_KEY_P8;
@@ -199,9 +201,11 @@ test('a 410 from Apple disables the device; the topic and host come from the dev
   assert.equal(calls[0].host, 'api.sandbox.push.apple.com');
   assert.equal(calls[0].headers['apns-topic'], 'dev.trialog.app.test');
   assert.ok(calls[0].path.endsWith(token));
-  const payload = JSON.parse(calls[0].body) as { aps: { alert: string; 'interruption-level'?: string }; message_id: number };
+  const payload = JSON.parse(calls[0].body) as { aps: { alert: string; 'interruption-level'?: string; sound?: string }; message_id: number; level: string };
   assert.match(payload.aps.alert, /Scout: can you look at this\? \(#12\)/);
   assert.equal(payload.aps['interruption-level'], 'active', 'a message is a normal notification');
+  assert.equal(payload.aps.sound, 'default', 'a message to a human has the default chime');
+  assert.equal(payload.level, 'normal');
   assert.equal(payload.message_id, 12);
   noLeak(calls[0].headers, testP8);
   assert.equal((await store.listPushDevices('ana')).some((d) => d.token === token), false);
@@ -262,13 +266,49 @@ test('an unchanged flight does not notify again; a new since does', async () => 
   const flight = { participant: 'scout' as const, state: 'waiting' as const, text: 'Ana: review the PR', since: '2026-11-28T06:00:00.000Z', updated_at: '2026-11-28T06:00:00.000Z', last_message_at: null };
   await notifyPushForFlight(store, flight, null);
   assert.equal(calls.length, 1);
-  const wait = JSON.parse(calls[0].body) as { aps: { 'interruption-level'?: string } };
+  const wait = JSON.parse(calls[0].body) as { aps: { 'interruption-level'?: string; sound?: string }; level: string };
   assert.equal(wait.aps['interruption-level'], 'time-sensitive', 'a wait on a human comes through Focus (#1036)');
+  assert.equal(wait.aps.sound, 'knock.caf');
+  assert.equal(wait.level, 'needs-you');
   await notifyPushForFlight(store, flight, flight);
   assert.equal(calls.length, 1, 'the same wait does not notify again');
   await notifyPushForFlight(store, { ...flight, since: '2026-11-28T06:05:00.000Z', text: 'Ana: look at the tests' }, flight);
   assert.equal(calls.length, 2);
   await store.deletePushDevice('ana', token);
+});
+
+test('paging: a wait that says «down» rings the alarm, and a looping agent is turned down to a quiet push', async () => {
+  const store = await getStore();
+  const token = 'f'.repeat(64);
+  await store.upsertPushDevice({ participant: 'ana', token, platform: 'ios', env: 'sandbox', bundle_id: DEFAULT_BUNDLE_ID });
+  process.env.APNS_KEY_ID = 'TESTKEYID1';
+  process.env.APNS_TEAM_ID = 'TESTTEAM01';
+  process.env.APNS_KEY_P8 = testP8;
+  delete process.env.TRIALOG_QUIET_HOURS;
+  setApnsTransportForTests(transport);
+  const flight = { participant: 'scout' as const, state: 'waiting' as const, text: 'Ana: the hub is down, go for a rollback?', since: '2026-11-29T06:00:00.000Z', updated_at: '2026-11-29T06:00:00.000Z', last_message_at: null };
+  await notifyPushForFlight(store, flight, null);
+  const urgent = JSON.parse(calls[0].body) as { aps: { 'interruption-level'?: string; sound?: string }; level: string };
+  assert.deepEqual([urgent.aps['interruption-level'], urgent.aps.sound, urgent.level], ['time-sensitive', 'alarm.caf', 'urgent']);
+  for (let i = 1; i <= 6; i++) await notifyPushForFlight(store, { ...flight, since: `2026-11-29T06:0${i}:00.000Z` }, null);
+  const last = JSON.parse(calls[calls.length - 1].body) as { aps: { 'interruption-level'?: string; sound?: string }; level: string };
+  assert.equal(last.level, 'fyi', 'the seventh loud page in an hour goes out quiet');
+  assert.equal(last.aps['interruption-level'], 'passive');
+  assert.equal('sound' in last.aps, false, 'a quiet push has no chime');
+  await store.deletePushDevice('ana', token);
+});
+
+test('an APNs alert with sound null has no sound key; without one it keeps the default chime', async () => {
+  process.env.APNS_KEY_ID = 'TESTKEYID1';
+  process.env.APNS_TEAM_ID = 'TESTTEAM01';
+  process.env.APNS_KEY_P8 = testP8;
+  setApnsTransportForTests(transport);
+  const base = { token: 'a'.repeat(64), env: 'sandbox' as const, bundleId: DEFAULT_BUNDLE_ID, alert: 'hi' };
+  await sendApnsAlert({ ...base, sound: null, interruptionLevel: 'passive' });
+  await sendApnsAlert(base);
+  const [quiet, plain] = calls.map((c) => JSON.parse(c.body) as { aps: Record<string, unknown> });
+  assert.deepEqual(quiet.aps, { alert: 'hi', 'interruption-level': 'passive' });
+  assert.deepEqual(plain.aps, { alert: 'hi', sound: 'default' });
 });
 
 test('why a push did not go out, in a few words for the log, never with a token', async () => {
