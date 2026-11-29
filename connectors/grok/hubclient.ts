@@ -1,5 +1,6 @@
 // The hub, spoken as the agent: the live stream in, and read ticks, flight, status and replies out.
 // The token stays in memory and is only sent as the Authorization header.
+import { messageByIdPath, replyParentFromList, type ReplyParent } from '../../lib/hub-permit.ts';
 import { parseSse, type HubMessage } from './decide.ts';
 
 export class HubClient {
@@ -37,6 +38,14 @@ export class HubClient {
     if (res.status !== 200 || !data?.me) throw new Error(`participants failed (${res.status})`);
     const humans = new Set((data.participants ?? []).filter((p) => p.kind === 'human').map((p) => p.name));
     return { me: data.me, humans };
+  }
+
+  /** One earlier message, for a reply's parent. Null when it is missing or the hub refuses the read. */
+  async messageById(id: number, room: string): Promise<ReplyParent | null> {
+    if (!Number.isInteger(id) || id < 1) return null;
+    const res = await this.call('GET', messageByIdPath(id, room));
+    if (res.status !== 200) return null;
+    return replyParentFromList(id, res.data);
   }
 
   /** The newest message id in a room, for a first start that has no saved cursor. */
