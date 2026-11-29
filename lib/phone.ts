@@ -1,6 +1,7 @@
 // The phone-first app (/m): small pure helpers its screens share, kept here so they can be tested
 // without a browser. Nothing in this file talks to the network or the store.
 import type { RoadmapItem } from './roadmap';
+import { PRS_TODAY_TZ, dayInZone } from './prs-today';
 
 /** The four tabs at the bottom of the phone app, in order. */
 export const PHONE_TABS = ['needs', 'chat', 'roadmap', 'activity'] as const;
@@ -121,4 +122,24 @@ export function sparkPoints(mergedAt: readonly string[], dayStart: number, now: 
   [...mergedAt].map((t) => Date.parse(t)).filter((t) => t >= dayStart && t <= now).sort((a, b) => a - b)
     .forEach((t, i) => pts.push(`${(((t - dayStart) / span) * width).toFixed(1)},${y(i + 1)}`));
   return pts.join(' ');
+}
+
+/** How far the wall clock in `timeZone` is ahead of UTC at `at`, in ms (+3_600_000 for Zurich in winter). */
+export function zoneOffsetMs(at: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(at));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second')) - Math.floor(at / 1000) * 1000;
+}
+
+/**
+ * Midnight of `now`'s day in `timeZone`, as a time: where «today» starts for the PRs-today count
+ * (lib/prs-today.ts counts the day in Europe/Zurich, whatever zone the phone is in). `day` is the
+ * day the hub counted («YYYY-MM-DD», PrsTodayReport.day) when it is known.
+ */
+export function dayStartIn(now: number, timeZone: string = PRS_TODAY_TZ, day: string = dayInZone(now, timeZone)): number {
+  const [y, m, d] = day.split('-').map(Number);
+  const guess = Date.UTC(y, m - 1, d);
+  // Twice: the offset at midnight can differ from the one at the first guess on a day the clocks change.
+  const first = guess - zoneOffsetMs(guess, timeZone);
+  return guess - zoneOffsetMs(first, timeZone);
 }

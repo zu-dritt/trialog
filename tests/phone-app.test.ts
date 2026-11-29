@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { SCREEN_ENTRY, brainOf, closeStep, historyStep, hubMessageHref, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, prOf, screenParam, shortAgo, sparkPoints } from '../lib/phone';
+import { SCREEN_ENTRY, brainOf, dayStartIn, closeStep, historyStep, hubMessageHref, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, prOf, screenParam, shortAgo, sparkPoints } from '../lib/phone';
 import { mergeTimesOnDay } from '../lib/prs-today';
 import type { RoadmapItem } from '../lib/roadmap';
 
@@ -113,4 +113,20 @@ test('the PRs-today line', () => {
   assert.equal(sparkPoints([], start, start + 1000, 4), '0,32.0');
   assert.equal(sparkPoints(['2026-11-29T12:00:00Z'], start, start + 86_400_000, 2).split(' ').length, 2);
   assert.deepEqual(mergeTimesOnDay([{ number: 1, title: '', merged_at: '2026-11-29T09:00:00Z' }, { number: 2, title: '', merged_at: '2026-11-28T09:00:00Z' }], Date.parse('2026-11-29T12:00:00Z')), ['2026-11-29T09:00:00Z']);
+});
+
+test('«today» starts at midnight in Zurich, whatever zone the phone is in', () => {
+  const iso = (t: number) => new Date(t).toISOString();
+  // Winter (UTC+1), summer (UTC+2).
+  assert.equal(iso(dayStartIn(Date.parse('2026-11-29T12:00:00Z'))), '2026-11-28T23:00:00.000Z');
+  assert.equal(iso(dayStartIn(Date.parse('2026-07-01T12:00:00Z'))), '2026-06-30T22:00:00.000Z');
+  // 23:30 UTC is already the next day in Zurich.
+  assert.equal(iso(dayStartIn(Date.parse('2026-11-29T23:30:00Z'))), '2026-11-29T23:00:00.000Z');
+  // The days the clocks change: midnight is still on the old time.
+  assert.equal(iso(dayStartIn(Date.parse('2026-03-29T12:00:00Z'))), '2026-03-28T23:00:00.000Z');
+  assert.equal(iso(dayStartIn(Date.parse('2026-10-25T12:00:00Z'))), '2026-10-24T22:00:00.000Z');
+  // The day the hub counted wins over the clock (a report from just before midnight).
+  assert.equal(iso(dayStartIn(Date.parse('2026-11-30T00:10:00Z'), 'Europe/Zurich', '2026-11-29')), '2026-11-28T23:00:00.000Z');
+  // Another zone, for the helper itself.
+  assert.equal(iso(dayStartIn(Date.parse('2026-11-29T12:00:00Z'), 'America/New_York')), '2026-11-29T05:00:00.000Z');
 });

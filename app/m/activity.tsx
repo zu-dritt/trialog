@@ -6,7 +6,7 @@
 // /api/prs-today (which now also says when each merge happened).
 import type { HealthReport } from '../../lib/health';
 import type { PrsTodayReport } from '../../lib/prs-today';
-import { shortAgo, sparkPoints } from '../../lib/phone';
+import { dayStartIn, shortAgo, sparkPoints } from '../../lib/phone';
 import { Dot, Notice, Title, colourOf, usePoll, type ApiFn } from './ui';
 
 const BEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
@@ -16,11 +16,12 @@ export function ActivityTab({ api, repo, onPaging }: { api: ApiFn; repo: string 
   const health = usePoll<HealthReport>(api, '/api/health', 15_000);
   const prs = usePoll<PrsTodayReport>(api, '/api/prs-today', 60_000);
   const now = health.data ? Date.parse(health.data.now) : Date.now();
-  const dayStart = new Date(now); dayStart.setHours(0, 0, 0, 0);
+  // «Today» is the hub's day: from midnight in Europe/Zurich, as /api/prs-today counts it, not the phone's.
+  const dayStart = dayStartIn(now, undefined, prs.data?.day || undefined);
   const count = prs.data?.count ?? null;
   const goal = prs.data?.goal ?? 0;
-  const expected = goal * ((now - dayStart.getTime()) / 86_400_000);
-  const pace = count === null ? '' : count >= expected ? 'on track' : 'behind';
+  // No «on track» or «behind»: merges come in working hours, so a pace over 24 hours would say
+  // «behind» every morning. The line and «n of goal» say enough.
   return (
     <div className="grid gap-2">
       <Title aside="today">Activity</Title>
@@ -28,9 +29,9 @@ export function ActivityTab({ api, repo, onPaging }: { api: ApiFn; repo: string 
         <div className="flex justify-between text-[11.5px] text-muted"><span>PRs merged today</span><span>target {goal || '–'}</span></div>
         <svg viewBox="0 0 200 34" preserveAspectRatio="none" className="block h-[34px] w-full" aria-label={`${count ?? 'unknown'} of ${goal} merged today`}>
           <line x1="0" y1="2" x2="200" y2="2" stroke="var(--color-line)" strokeDasharray="3 3" />
-          <polyline points={sparkPoints(prs.data?.merged_at ?? [], dayStart.getTime(), now, goal)} fill="none" stroke="var(--color-ok)" strokeWidth="2" />
+          <polyline points={sparkPoints(prs.data?.merged_at ?? [], dayStart, now, goal)} fill="none" stroke="var(--color-ok)" strokeWidth="2" />
         </svg>
-        <span className="text-[12px] text-muted">{count ?? '–'} of {goal || '–'} by {new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}{pace ? ` · ${pace}` : ''}</span>
+        <span className="text-[12px] text-muted">{count ?? '–'} of {goal || '–'} by {new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
         {prs.data?.problem ? <span className="text-[11.5px] text-muted">{prs.data.problem}</span> : null}
       </div>
       <Notice text={health.error} />
