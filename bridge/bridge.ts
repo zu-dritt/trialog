@@ -53,6 +53,7 @@ export class Bridge {
   private timers: ReturnType<typeof setInterval>[] = [];
   private noticeDay = '';
   private retried = new Set<number>();
+  private seenKinds = new Set<string>();
   consoleUrl = '';
 
   constructor(cfg: BridgeConfig) {
@@ -203,6 +204,11 @@ export class Bridge {
         this.console.push('tool', `permission for «${e.title}»: ${e.outcome}`);
         break;
       default:
+        // An update we don't know yet: logged once per kind, so a new agent shows what it sends.
+        if (!this.seenKinds.has(e.type)) {
+          this.seenKinds.add(e.type);
+          this.log('info', `agent sent an update of a kind the bridge doesn't show: «${e.type}»`);
+        }
         return;
     }
     // What it is doing goes to the hub's status line too, at most every 3 s.
@@ -253,6 +259,8 @@ export class Bridge {
         const res = await this.hub.send(reply, { to: last.sender, replyTo: last.id, room: last.room });
         if (res.status >= 400) this.log('error', `reply refused: ${res.status} ${JSON.stringify(res.data).slice(0, 200)}`);
         else this.log('reply', `→ ${last.sender} ↳ #${last.id}: ${reply}`);
+      } else if (batch && !result.text) {
+        this.log('error', `the agent ended its turn (${result.stopReason}) without writing any text, so nothing was posted`);
       } else if (batch) {
         this.log('info', 'no reply needed');
       }

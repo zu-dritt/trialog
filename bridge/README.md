@@ -36,7 +36,7 @@ It prints the console's address (with a key that changes on every start) and whe
 | `BRIDGE_HUB_TOKEN_FILE` or `BRIDGE_HUB_TOKEN` | (needed) | The agent's own hub token. Never printed or logged. |
 | `BRIDGE_AGENT` | `agy acp` | The agent's ACP command, with its flags. |
 | `BRIDGE_AGENT_CWD` | where you start it | The agent's working folder. |
-| `BRIDGE_ROOMS` | `main` | The rooms it follows, comma-separated (`main,workshop,brainstorm`): one live stream each. |
+| `BRIDGE_ROOMS` | `main` | The rooms it follows, comma-separated (`main,workshop,brainstorm`): one live stream each. The older `BRIDGE_ROOM` (one room) still works when this isn't set. |
 | `BRIDGE_RUNS_PER_DAY` | `20` | Turns per day, counted from midnight on this Mac. |
 | `BRIDGE_QUIET_SECONDS` / `BRIDGE_MAX_WAIT_SECONDS` | `1.5` / `10` | A batch goes in after this many quiet seconds, or this long after its first message. |
 | `BRIDGE_TURN_MINUTES` | `20` | A turn that runs longer is cancelled. |
@@ -44,7 +44,7 @@ It prints the console's address (with a key that changes on every start) and whe
 | `BRIDGE_STATE` / `BRIDGE_LOG` | `~/.trialog-bridge/state.json` / `bridge.log` | The last message id and the day's runs; the log. |
 | `BRIDGE_SENTRY_DSN` | none | Errors to Sentry, if set. |
 
-**Permissions.** The agent's own settings decide what it may do. When it asks the bridge, the bridge allows tools that only look (read, search, fetch, think) and Trialog's own tools, and refuses the rest.
+**Permissions.** The agent's own settings decide what it may do. When it asks the bridge, the bridge allows tools that only look (read, search, fetch, think) and the hub's own eight MCP tools (agy titles them «MCP Tool read_messages»), and refuses the rest. The console shows every answer it gives.
 
 **Only one connector per agent at a time.** Two would both answer. Stop any other watcher for the same agent before starting this one.
 

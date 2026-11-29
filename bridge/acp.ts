@@ -21,29 +21,49 @@ export interface PermissionRequest { toolCall?: { title?: string; kind?: string 
 /** Picks an option for a permission request, or null to cancel it. */
 export type PermissionPolicy = (req: PermissionRequest) => string | null;
 
+/** The hub's own MCP tools (lib/mcp.ts). agy titles them «MCP Tool read_messages». */
+export const HUB_TOOLS = ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide'];
+const HUB_TOOL = new RegExp(`\\b(${HUB_TOOLS.join('|')})\\b`);
+
 /**
- * The default policy: allow tools that only look (read, search, fetch, think) and Trialog's own
- * hub tools; refuse everything else once. The agent's own settings decide first; this only
- * answers what the agent asks.
+ * The default policy: allow tools that only look (read, search, fetch, think) and the hub's own
+ * tools (they act as the agent, with its own token, within the hub's limits); refuse everything
+ * else once. The agent's own settings decide first; this only answers what the agent asks.
  */
 export function defaultPolicy(req: PermissionRequest): string | null {
   const options = req.options ?? [];
   const kind = req.toolCall?.kind ?? '';
   const title = req.toolCall?.title ?? '';
-  const safe = ['read', 'search', 'fetch', 'think'].includes(kind) || /trialog/i.test(title);
+  const safe = ['read', 'search', 'fetch', 'think'].includes(kind) || /trialog/i.test(title) || HUB_TOOL.test(title);
   const pick = (kinds: string[]) => options.find((o) => o.kind && kinds.includes(o.kind))?.optionId ?? null;
   return safe ? pick(['allow_once', 'allow_always']) : pick(['reject_once', 'reject_always']);
+}
+
+/**
+ * The text in an update's content, however the agent shapes it: one block (`{type:'text',text}`),
+ * a list of blocks, a bare string, or a block wrapping another (`{type:'content',content:{…}}`).
+ */
+export function textOf(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map(textOf).join('');
+  if (content && typeof content === 'object') {
+    const c = content as { type?: string; text?: unknown; content?: unknown };
+    if (typeof c.text === 'string' && (c.type === undefined || c.type === 'text')) return c.text;
+    if (c.content !== undefined) return textOf(c.content);
+  }
+  return '';
 }
 
 /** One `session/update` notification as an AgentEvent. */
 export function eventOf(update: Record<string, unknown>): AgentEvent {
   const type = String(update.sessionUpdate ?? '');
-  const content = update.content as { type?: string; text?: string } | undefined;
   switch (type) {
     case 'agent_message_chunk':
-      return { kind: 'text', text: content?.type === 'text' ? content.text ?? '' : '' };
+    case 'agent_message':
+      return { kind: 'text', text: textOf(update.content) };
     case 'agent_thought_chunk':
-      return { kind: 'thought', text: content?.type === 'text' ? content.text ?? '' : '' };
+    case 'agent_thought':
+      return { kind: 'thought', text: textOf(update.content) };
     case 'tool_call':
     case 'tool_call_update':
       return { kind: 'tool', id: String(update.toolCallId ?? ''), title: String(update.title ?? ''), status: String(update.status ?? (type === 'tool_call' ? 'pending' : '')) };
@@ -113,8 +133,11 @@ export class AcpAgent {
   async prompt(text: string): Promise<{ stopReason: string; text: string }> {
     if (!this.sessionId) throw new Error('agent not started');
     this.turnText = '';
-    const res = (await this.request('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] })) as { stopReason?: string };
-    return { stopReason: String(res?.stopReason ?? 'unknown'), text: this.turnText.trim() };
+    const res = (await this.request('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] })) as { stopReason?: string; content?: unknown; message?: unknown; text?: unknown };
+    // The protocol streams the answer as updates; some agents also (or only) put it in the result.
+    const streamed = this.turnText.trim();
+    const inResult = textOf(res?.content ?? res?.message ?? res?.text ?? '').trim();
+    return { stopReason: String(res?.stopReason ?? 'unknown'), text: streamed || inResult };
   }
 
   /** Asks the agent to stop the running turn; prompt() then resolves with «cancelled». */
