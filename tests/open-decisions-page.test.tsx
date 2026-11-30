@@ -7,7 +7,7 @@ import type { DecisionListing } from '../lib/open-decisions';
 import type { DecisionCard as Card } from '../lib/shared';
 
 const card = (id: string, prompt: string, over: Partial<Card> = {}): Card => ({
-  id, message_id: Number(id.replace(/\D/g, '') || 1), creator: 'grok', prompt, created_at: 't', agreed_at: null, positions: [], ...over,
+  id, message_id: Number(id.replace(/\D/g, '') || 1), creator: 'grok', prompt, created_at: 't', agreed_at: null, positions: [], closed_at: null, closed_by: null, close_outcome: null, close_note: null, ...over,
 });
 const item = (id: string, prompt: string, recipient: string | null = 'david'): DecisionListing => ({
   decision: card(id, prompt), recipient, room: 'main',

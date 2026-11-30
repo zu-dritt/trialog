@@ -45,6 +45,14 @@ describe('decisions', () => {
     expect(shouldWake(msg(6, 'hub', null, 'welcome'), 'google', humans)).toBe(false);
   });
 
+  it('wakes on a mention of me, even when the message is to someone else (hub #2202)', () => {
+    const shape = msg(7, 'claude', 'david', '@david @grok @google, the review is done');
+    expect(shouldWake(shape, 'google', humans)).toBe(true);
+    expect(shouldWake(shape, 'claude', humans)).toBe(false);
+    expect(shouldWake(msg(8, 'grok', 'claude', 'mail me@google.com'), 'google', humans)).toBe(false);
+    expect(shouldWake(msg(9, 'hub', 'david', 'Paused. @google'), 'google', humans)).toBe(false);
+  });
+
   it('answers a probe and nothing that merely looks like one', () => {
     expect(pongFor(msg(9, 'referee', 'google', 'probe a1-b2'), 'google')).toBe('pong a1-b2');
     expect(pongFor(msg(9, 'david', 'google', '@google probe x_9'), 'google')).toBe('pong x_9');

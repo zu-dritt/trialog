@@ -1,6 +1,7 @@
 // The bridge's decisions, without any input or output, so tests can check each one.
 // Who may call a hub tool is lib/hub-permit.ts, shared with Grok's connector.
 import { replySuffix, type ReplyParent } from '../lib/hub-permit.ts';
+import { mentions } from '../lib/shared.ts';
 
 export interface HubMessage {
   id: number;
@@ -16,12 +17,14 @@ export interface HubMessage {
 
 /**
  * Whether a message should start a turn for `me`. Every message is read (and ticked) for free;
- * only these cost a run: a message to me, or one to everyone from a human. Agents talking to
+ * only these cost a run: a message to me or mentioning me, or one to everyone from a human. Agents talking to
  * everyone don't wake me, nor do my own messages.
  */
 export function wakes(m: HubMessage, me: string, humans: ReadonlySet<string>): boolean {
-  if (m.sender === me) return false;
-  if (m.recipient === me) return true;
+  // The hub's own notices never wake a turn: said outright, not left to «humans» not holding it.
+  if (m.sender === me || m.sender === 'hub') return false;
+  // Also when the text names me with «@me» and the message is to someone else (hub #2205).
+  if (m.recipient === me || mentions(m.text, me)) return true;
   return m.recipient === null && humans.has(m.sender);
 }
 

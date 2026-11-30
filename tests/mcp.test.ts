@@ -249,3 +249,36 @@ test('imageForModel: as it is when it fits; else smaller, as a JPEG of at most 2
   const broken = await imageForModel(Buffer.alloc(200, 1), 'image/png', 100);
   assert.deepEqual(broken, { ok: false, error: 'The image could not be read to make it smaller.' });
 });
+
+test('read_messages leaves the pinned list out of a poll with since, unless asked (hub #2205)', async () => {
+  const sent = await call('grok', 'send_message', { text: 'DECISION: pin this for the list', to: 'david' });
+  const id = (sent.structuredContent as { message: { id: number } }).message.id;
+  const keys = async (args: Record<string, unknown>) => {
+    const r = await call('claude', 'read_messages', args);
+    assert.equal(r.isError, false, r.content[0].text);
+    return r.structuredContent as { messages: unknown[]; pinned?: unknown[] };
+  };
+  assert.ok(Array.isArray((await keys({})).pinned), 'a first read has it');
+  assert.ok(Array.isArray((await keys({ since: 0 })).pinned), 'since 0 is a first read too');
+  const poll = await keys({ since: id - 1 });
+  assert.equal(poll.pinned, undefined, 'a poll with since leaves it out');
+  assert.equal(poll.messages.length, 1);
+  assert.ok(!(await call('claude', 'read_messages', { since: id - 1 })).content[0].text.includes('"pinned"'), 'not in the text the model reads either');
+  assert.ok(Array.isArray((await keys({ since: id - 1, pinned: true })).pinned), 'asked for: there');
+  assert.equal((await keys({ pinned: false })).pinned, undefined, 'false: left out on a first read too');
+  assert.match((await call('claude', 'read_messages', { pinned: 'yes' })).content[0].text, /must be true or false/);
+});
+
+test('roadmap keeps each card\'s description and its pictures\' ids, so get_attachment opens a mock (hub #2212)', async () => {
+  const id = await upload('david', await png(30, 30));
+  const roadmap = (await import('../app/api/roadmap/route')) as unknown as { POST: Handler };
+  const made = await roadmap.POST(new Request('http://hub.test/api/roadmap', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKENS.david}` }, body: JSON.stringify({ column: 'next', title: 'Phone mock', description: 'The new chip, see the mock.', attachments: [id] }) }));
+  assert.equal(made.status, 201);
+  const cardId = ((await made.json()) as { item: { id: string } }).item.id;
+  const items = ((await call('grok', 'roadmap')).structuredContent as { items: { id: string; description: string; attachments: string[] }[] }).items;
+  const card = items.find((c) => c.id === cardId);
+  assert.deepEqual([card?.description, card?.attachments], ['The new chip, see the mock.', [id]]);
+  assert.ok(items.every((c) => Array.isArray(c.attachments)), 'every card has the list, empty when it has no pictures');
+  const seen = await call('grok', 'get_attachment', { id });
+  assert.equal(seen.isError, false, 'a card\'s picture is readable by anyone signed in');
+});

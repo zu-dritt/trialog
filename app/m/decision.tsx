@@ -4,7 +4,7 @@
 // each participant stands, and your answer. Object asks for a reason, typed or spoken, so the agents
 // know why. Creating a card stays with the agents.
 import { useState } from 'react';
-import type { DecisionListing } from '../../lib/open-decisions';
+import { closedLine, type DecisionListing } from '../../lib/open-decisions';
 import type { ForYouItem } from '../../lib/for-you';
 import type { Participant } from '../../lib/shared';
 import { labelOf } from '../../lib/shared';
@@ -55,20 +55,22 @@ export function DecisionScreen({ api, me, participants, id, answered = [], onClo
   };
 
   return (
-    <Sheet title={d ? `Decision #${d.message_id}` : 'Decision'} onClose={onClose} aside={d ? (d.agreed_at ? 'agreed' : 'open') : ''}>
+    <Sheet title={d ? `Decision #${d.message_id}` : 'Decision'} onClose={onClose} aside={d ? (d.closed_at ? `closed · ${d.close_outcome ?? 'done'}` : d.agreed_at ? 'agreed' : 'open') : ''}>
       {!d && list.data ? <p className="m-0 text-muted">This decision is gone or not for you.</p> : null}
       {d ? (
         <>
-          <Card tone={d.agreed_at ? undefined : 'block'}>
+          <Card tone={d.agreed_at || d.closed_at ? undefined : 'block'}>
             <span className="text-[11.5px] text-muted">from {labelOf(d.creator, participants)} · {shortAgo(Date.now() - Date.parse(d.created_at))} ago</span>
             <span className="text-[15px] font-semibold">{decisionText(d.prompt)}</span>
             <ul className="m-0 grid list-none gap-0.5 p-0 text-[12.5px] text-muted">
               {d.positions.map((p) => <li key={p.participant}>{name(p.participant)} {p.stance === 'agree' ? '✓ agree' : '✗ object'}{p.note ? `: ${p.note}` : ''}</li>)}
-              {!mine ? <li>you: not yet</li> : null}
+              {!mine && !d.closed_at ? <li>you: not yet</li> : null}
             </ul>
+            {d.closed_at ? <span className="text-[12.5px] text-muted">{closedLine(d, participants)}</span> : null}
             <button type="button" onClick={() => onOpenMessage(d.message_id)} className="cursor-pointer justify-self-start border-0 bg-transparent p-0 text-[12.5px] text-accent">Open in the chat →</button>
           </Card>
           {done ? <p role="status" className="m-0 text-[13px] text-ok">{done === 'agree' ? 'You agreed.' : 'Your objection is recorded.'} The agents see it now.</p> : null}
+          {d.closed_at ? null : <>
           <Card>
             <div className="flex justify-between text-[11.5px] text-muted"><span>Your objection</span>{speech.available ? <span>{speech.via === 'app' ? '🎙 on the phone' : '🎙 in the browser'}</span> : null}</div>
             <textarea aria-label="Why you object" value={reason} onChange={(e) => setReason(e.target.value)} rows={3} placeholder="Why, in a line. Typed or spoken."
@@ -80,6 +82,7 @@ export function DecisionScreen({ api, me, participants, id, answered = [], onClo
             <Btn primary={!!objectReason(reason)} disabled={busy || !objectReason(reason)} onClick={() => void send('object')}>Object with this</Btn>
             <Btn primary={!objectReason(reason)} disabled={busy} onClick={() => void send('agree')}>{objectReason(reason) ? 'Agree instead' : 'Agree'}</Btn>
           </div>
+          </>}
           <Notice text={failed || list.error} />
         </>
       ) : null}

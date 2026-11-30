@@ -1,0 +1,431 @@
+import { test } from 'vitest';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const script = path.resolve(__dirname, '../scripts/playground-deploy.js');
+const root = path.resolve(__dirname, '..');
+const ROSTER = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent';
+const SHA = 'a'.repeat(40);
+const OTHER = 'b'.repeat(40);
+const PROJECT = 'prj_OaADmuvCS4WS2bwxWbPipBtVHGRJ';
+const ORG = 'team_F63KdIdIzcZd7AGn8hTQtxJi';
+const SUBJECT = 'Ship the badge (#2203)';
+const SECRET = 'SENTINEL-KEY-MATERIAL-0123456789';
+const PEM = '-----BEGIN PRIVATE KEY-----\nLINE-OF-KEY-MATERIAL\n-----END PRIVATE KEY-----';
+
+const SECRET_ENV = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'PLAYGROUND_AUTODEPLOY', 'INPUT_SHA', 'INPUT_ACTION', 'GITHUB_TOKEN'];
+
+function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const base: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of SECRET_ENV) delete base[key];
+  return { ...base, ...extra };
+}
+
+function run(args: string[], options: { input?: string; env?: Record<string, string>; cwd?: string } = {}) {
+  const result = spawnSync(process.execPath, [script, ...args], {
+    cwd: options.cwd ?? root,
+    encoding: 'utf8',
+    input: options.input,
+    env: env(options.env),
+  });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, text: `${result.stdout}${result.stderr}` };
+}
+
+function store(body: string): string {
+  return `const SCHEMA = [\n  \`${body}\`,\n];\nexport const SCHEMA_SQL = SCHEMA.join(';\\n\\n') + ';\\n';\n`;
+}
+
+function shared(pattern = '/^[a-z]+$/'): string {
+  return `export const NAME_PATTERN = ${pattern};\nexport const MAIN_ROOM = 'main';\nexport const MAX_ATTACHMENT_BYTES = 4;\n`;
+}
+
+function verdict(files: string[], before = store('CREATE TABLE t (id INT)'), after = before, sharedBefore = shared(), sharedAfter = sharedBefore) {
+  return run(['schema-verdict'], { input: JSON.stringify({ files, storeBefore: before, storeAfter: after, sharedBefore, sharedAfter }) });
+}
+
+function deployment(overrides: Record<string, unknown> = {}) {
+  return {
+    readyState: 'READY',
+    target: null,
+    projectId: PROJECT,
+    team: { id: ORG },
+    meta: {
+      githubCommitRef: 'playground',
+      githubCommitSha: SHA,
+      gitCommitSha: SHA,
+      githubCommitOrg: 'zu-dritt',
+      githubCommitRepo: 'trialog',
+      githubCommitMessage: SUBJECT,
+    },
+    env: ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'VERCEL_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_MESSAGE'],
+    build: { env: ['VERCEL_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_MESSAGE'] },
+    ...overrides,
+  };
+}
+
+function pull(overrides: { env?: Record<string, string>; buildEnv?: Record<string, string> } = {}) {
+  return {
+    env: {
+      APNS_KEY_ID: 'KEYIDVALUE1',
+      APNS_TEAM_ID: 'TEAMIDVALUE',
+      APNS_KEY_P8: PEM,
+      PARTICIPANTS: ROSTER,
+      VERCEL_GIT_COMMIT_SHA: SHA,
+      VERCEL_GIT_COMMIT_MESSAGE: SUBJECT,
+      ...overrides.env,
+    },
+    buildEnv: {
+      VERCEL_GIT_COMMIT_SHA: SHA,
+      VERCEL_GIT_COMMIT_MESSAGE: SUBJECT,
+      PARTICIPANTS: 'project-roster-not-the-inject',
+      ...overrides.buildEnv,
+    },
+  };
+}
+
+function preAlias(body: unknown) {
+  return run(['pre-alias-verdict'], { input: JSON.stringify(body) });
+}
+
+test('a push does not deploy unless PLAYGROUND_AUTODEPLOY is exactly true', () => {
+  for (const autodeploy of ['', 'false', 'True', 'yes', '1']) {
+    const skipped = run(['gate'], { env: { EVENT_NAME: 'push', PLAYGROUND_AUTODEPLOY: autodeploy, GITHUB_OUTPUT: '' } });
+    assert.equal(skipped.status, 0, skipped.text);
+    assert.match(skipped.stdout, /^skip: PLAYGROUND_AUTODEPLOY is not true, so this push does not deploy Playground\n$/);
+  }
+  const output = path.join(tmpdir(), `playground-gate-${process.pid}.txt`);
+  writeFileSync(output, '');
+  const go = run(['gate'], { env: { EVENT_NAME: 'push', PLAYGROUND_AUTODEPLOY: 'true', GITHUB_OUTPUT: output } });
+  assert.equal(go.stdout, '');
+  assert.equal(readFileSync(output, 'utf8'), 'deploy=true\n');
+  const manual = run(['gate'], { env: { EVENT_NAME: 'workflow_dispatch', PLAYGROUND_AUTODEPLOY: '', GITHUB_OUTPUT: output } });
+  assert.equal(manual.stdout, '');
+  assert.match(readFileSync(output, 'utf8'), /deploy=true\n$/);
+  rmSync(output);
+});
+
+test('run stops before any deploy when the off switch is not true', () => {
+  const skipped = run(['run'], { env: { EVENT_NAME: 'push', PLAYGROUND_AUTODEPLOY: '' } });
+  assert.equal(skipped.status, 0, skipped.text);
+  assert.match(skipped.stdout, /^skip: PLAYGROUND_AUTODEPLOY is not true, so this push does not deploy Playground\n$/);
+  assert.equal(skipped.text.includes('vercel: deploying'), false);
+});
+
+test('a branch name is refused, and a named SHA on the wrong ref is refused before deploy', () => {
+  const branch = run(['run'], {
+    env: {
+      EVENT_NAME: 'workflow_dispatch',
+      INPUT_SHA: 'playground',
+      INPUT_ACTION: 'rollback',
+      GITHUB_REF: 'refs/heads/playground',
+      GITHUB_REPOSITORY: 'zu-dritt/trialog',
+    },
+  });
+  assert.equal(branch.status, 1, branch.text);
+  assert.match(branch.stderr, /exact 40-character SHA, not a branch name/);
+  assert.equal(branch.text.includes('vercel: deploying'), false);
+  assert.equal(branch.text.includes(ROSTER), false);
+
+  const wrongRef = run(['run'], { env: { EVENT_NAME: 'push', PLAYGROUND_AUTODEPLOY: 'true', GITHUB_REF: 'refs/heads/feature' } });
+  assert.equal(wrongRef.status, 1, wrongRef.text);
+  assert.match(wrongRef.stderr, /refs\/heads\/playground/);
+  assert.equal(wrongRef.text.includes('vercel: deploying'), false);
+});
+
+test('deploy arguments are preview-only, carry the commit subject, and leave secrets off argv', () => {
+  const printed = run(['print-deploy-args'], {
+    input: JSON.stringify({ sha: SHA, message: SUBJECT }),
+    env: { APNS_KEY_P8: SECRET, VERCEL_TOKEN: SECRET, PARTICIPANTS: ROSTER },
+  });
+  assert.equal(printed.status, 0, printed.text);
+  assert.equal(printed.text.includes(SECRET), false);
+  assert.equal(printed.text.includes(ROSTER), false);
+  const args = JSON.parse(printed.stdout) as string[];
+  assert.equal(args.includes('--prod'), false);
+  assert.equal(args.includes('--production'), false);
+  assert.equal(args[args.indexOf('--environment') + 1], 'preview');
+  assert.ok(args.includes('githubCommitRef=playground'));
+  assert.ok(args.includes(`githubCommitSha=${SHA}`));
+  assert.ok(args.includes(`gitCommitSha=${SHA}`));
+  assert.ok(args.includes(`githubCommitMessage=${SUBJECT}`));
+  assert.ok(args.includes('githubCommitOrg=zu-dritt'));
+  assert.ok(args.includes('githubCommitRepo=trialog'));
+  for (const name of ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS']) {
+    assert.ok(args.includes(name));
+    assert.equal(args.some((arg) => arg.startsWith(`${name}=`)), false);
+  }
+  assert.ok(args.includes('HUB_NAME=Trialog Playground'));
+  assert.ok(args.includes('--build-env') && args.includes('--env'));
+  assert.equal(args.includes('REFEREE_TOKEN'), false);
+
+  const leaked = run(['print-deploy-args'], {
+    input: JSON.stringify({ sha: SHA, message: `note ${SECRET}` }),
+    env: { VERCEL_TOKEN: SECRET },
+  });
+  assert.equal(leaked.status, 1, leaked.text);
+  assert.equal(leaked.text.includes(SECRET), false);
+
+  const link = JSON.parse(run(['print-link-args']).stdout) as string[];
+  assert.deepEqual(link, ['link', '--yes', '--scope', 'amberleaf', '--project', 'collab-hub']);
+  const alias = JSON.parse(run(['print-alias-args', 'https://collab-hub-abc123.vercel.app']).stdout) as string[];
+  assert.deepEqual(alias, ['alias', 'set', 'https://collab-hub-abc123.vercel.app', 'collab-hub-git-playground-amberleaf.vercel.app', '--scope', 'amberleaf']);
+  const itself = run(['print-alias-args', 'https://collab-hub-git-playground-amberleaf.vercel.app']);
+  assert.equal(itself.status, 1, itself.text);
+});
+
+test('the deployment URL parser ignores the stable Playground alias', () => {
+  const text = [
+    'https://collab-hub-abc123.vercel.app',
+    'https://collab-hub-git-playground-amberleaf.vercel.app',
+  ].join('\n');
+  const parsed = run(['parse-deploy-url'], { input: text });
+  assert.equal(parsed.stdout.trim(), 'https://collab-hub-abc123.vercel.app');
+  assert.equal(run(['parse-deploy-url'], { input: 'https://collab-hub-git-playground-amberleaf.vercel.app\n' }).stdout.trim(), 'none');
+
+  const json = JSON.stringify({
+    status: 'ok',
+    deployment: { id: 'dpl_Abcdefghijk', url: 'https://collab-hub-abc123.vercel.app', target: null },
+    next: [{ command: 'vercel deploy --prod', when: 'Promote to production' }],
+    message: `ready ${SUBJECT}`,
+  });
+  const fromJson = run(['parse-deploy-url'], { input: `Building…\n${json}\nhttps://collab-hub.vercel.app\n` });
+  assert.equal(fromJson.status, 0, fromJson.text);
+  assert.equal(fromJson.stdout.trim(), 'https://collab-hub-abc123.vercel.app');
+  assert.equal(fromJson.text.includes('--prod'), false);
+  assert.equal(fromJson.text.includes(SUBJECT), false);
+  const production = run(['parse-deploy-url'], {
+    input: JSON.stringify({ deployment: { id: 'dpl_Abcdefghijk', url: 'https://collab-hub.vercel.app', target: 'production' } }),
+  });
+  assert.equal(production.status, 1, production.text);
+  assert.equal(production.stdout.trim(), 'production');
+});
+
+test('PARTICIPANTS must be the four-name roster, and the value is not printed', () => {
+  const ok = run(['check-participants'], { env: { PARTICIPANTS: ROSTER } });
+  assert.equal(ok.status, 0, ok.text);
+  assert.match(ok.stdout, /^participants: ok\n$/);
+  assert.equal(ok.text.includes(ROSTER), false);
+
+  const referee = run(['check-participants'], { env: { PARTICIPANTS: 'grok:agent,referee:agent,hidden-roster-value' } });
+  assert.equal(referee.status, 1, referee.text);
+  assert.match(referee.stderr, /contains referee/);
+  assert.equal(referee.text.includes('hidden-roster-value'), false);
+
+  const wrong = run(['check-participants'], { env: { PARTICIPANTS: 'grok:agent,claude:agent,david:human,google:agent' } });
+  assert.equal(wrong.status, 1, wrong.text);
+  assert.equal(wrong.text.includes('google:agent'), false);
+});
+
+test('secrets and a commit subject are redacted, including a PEM', () => {
+  const redacted = run(['redact'], {
+    input: JSON.stringify({
+      text: `token=${SECRET}\n${PEM}\nsubject ${SUBJECT}\n`,
+      secrets: [SECRET, PEM],
+      subjects: [SUBJECT],
+    }),
+  });
+  assert.equal(redacted.status, 0, redacted.text);
+  assert.equal(redacted.stdout.includes(SECRET), false);
+  assert.equal(redacted.stdout.includes('LINE-OF-KEY-MATERIAL'), false);
+  assert.equal(redacted.stdout.includes(SUBJECT), false);
+  assert.match(redacted.stdout, /\[redacted\]/);
+  assert.match(redacted.stdout, /\[commit message\]/);
+});
+
+test('masking covers each line of a PEM and does not echo a bare secret line', () => {
+  const masked = run(['mask'], { env: { APNS_KEY_P8: PEM, VERCEL_TOKEN: SECRET, PARTICIPANTS: ROSTER } });
+  assert.equal(masked.status, 0, masked.text);
+  assert.match(masked.stdout, /::add-mask::LINE-OF-KEY-MATERIAL\n/);
+  assert.match(masked.stdout, new RegExp(`::add-mask::${SECRET}\n`));
+  for (const line of masked.stdout.split('\n').filter(Boolean)) assert.match(line, /^::add-mask::/);
+});
+
+test('the schema brake flags migrations, schema.sql, drizzle, the store schema, and the shared SQL constants', () => {
+  const same = verdict([]);
+  assert.equal(same.status, 0, same.text);
+  assert.equal(JSON.parse(same.stdout).changed, false);
+
+  for (const file of ['migrations/022-new.sql', 'schema.sql', 'drizzle/schema.ts', 'drizzle.config.ts', 'db/extra.sql']) {
+    const hit = verdict([file]);
+    assert.equal(hit.status, 1, file);
+    assert.equal(JSON.parse(hit.stdout).reasons.includes(file), true);
+  }
+  const fixture = verdict(['tests/schema-before-any-participants.sql', 'lib/store.ts']);
+  assert.equal(fixture.status, 0, fixture.text);
+
+  const altered = verdict([], store('CREATE TABLE t (id INT)'), store('CREATE TABLE t (id INT, name TEXT)'));
+  assert.equal(altered.status, 1, altered.text);
+  assert.ok(JSON.parse(altered.stdout).reasons.includes('lib/store.ts schema statements'));
+  assert.equal(altered.stdout.includes('CREATE TABLE'), false);
+
+  const constant = verdict([], store('CREATE TABLE t (id INT)'), store('CREATE TABLE t (id INT)'), shared('/^[a-z]+$/'), shared('/^[a-z0-9]+$/'));
+  assert.ok(JSON.parse(constant.stdout).reasons.includes('lib/shared.ts NAME_PATTERN'));
+
+  const comment = verdict([], store('CREATE TABLE t (id INT)'), store('CREATE TABLE t (id INT)'), shared(), `${shared()}// a comment\n`);
+  assert.equal(comment.status, 0, comment.text);
+
+  const missing = verdict([], 'no schema here', 'no schema here');
+  assert.equal(missing.status, 1, missing.text);
+  assert.ok(JSON.parse(missing.stdout).reasons.includes('cannot locate the schema statements in lib/store.ts'));
+});
+
+test('this repository can locate its schema, and a SHA has no drift against itself', () => {
+  const markers = run(['schema-markers']);
+  assert.equal(markers.status, 0, markers.text);
+  assert.match(markers.stdout, /schema markers: ok/);
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  const drift = run(['schema-drift', sha, sha]);
+  assert.equal(drift.status, 0, drift.text);
+  assert.match(drift.stdout, /schema: unchanged/);
+});
+
+test('only an ancestor of the playground ref is accepted', () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'trialog-playground-'));
+  const author = {
+    GIT_AUTHOR_NAME: 'A',
+    GIT_AUTHOR_EMAIL: '12345+agent@users.noreply.github.com',
+    GIT_COMMITTER_NAME: 'C',
+    GIT_COMMITTER_EMAIL: '12345+agent@users.noreply.github.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (args: string[], extra: Record<string, string> = {}) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, ...author, ...extra } }).trim();
+  git(['init', '-q', '-b', 'playground']);
+  writeFileSync(path.join(repo, 'file.txt'), 'one\n');
+  git(['add', 'file.txt']);
+  git(['commit', '-q', '-m', 'one (#1)']);
+  const first = git(['rev-parse', 'HEAD']);
+  writeFileSync(path.join(repo, 'file.txt'), 'two\n');
+  git(['add', 'file.txt']);
+  git(['commit', '-q', '-m', 'two (#2)']);
+  const tip = git(['rev-parse', 'HEAD']);
+  git(['switch', '-q', '-c', 'side', first]);
+  writeFileSync(path.join(repo, 'file.txt'), 'side\n');
+  git(['add', 'file.txt']);
+  git(['commit', '-q', '-m', 'side (#3)']);
+  const side = git(['rev-parse', 'HEAD']);
+
+  const check = (sha: string) => run(['assert-on-playground', sha], { cwd: repo, env: { PLAYGROUND_REF: 'playground', PLAYGROUND_NO_FETCH: '1' } });
+  assert.equal(check(tip).status, 0, check(tip).text);
+  assert.equal(check(first).status, 0, check(first).text);
+  const refused = check(side);
+  assert.equal(refused.status, 1, refused.text);
+  assert.match(refused.stderr, new RegExp(`${side} is not an ancestor of playground`));
+  const named = run(['assert-on-playground', 'playground'], { cwd: repo, env: { PLAYGROUND_REF: 'playground', PLAYGROUND_NO_FETCH: '1' } });
+  assert.equal(named.status, 1, named.text);
+  assert.match(named.stderr, /not a branch name/);
+  rmSync(repo, { recursive: true, force: true });
+});
+
+test('ci must have succeeded on the exact SHA, and a later failure wins over an older success', () => {
+  const runs = [
+    { head_sha: SHA, status: 'completed', conclusion: 'success', created_at: '2026-11-30T00:00:00Z' },
+    { head_sha: SHA, status: 'completed', conclusion: 'failure', created_at: '2026-11-30T01:00:00Z' },
+    { head_sha: OTHER, status: 'completed', conclusion: 'success', created_at: '2026-11-30T02:00:00Z' },
+  ];
+  assert.equal(run(['ci-decision'], { input: JSON.stringify({ sha: SHA, runs }) }).stdout.trim(), 'fail failure');
+  assert.equal(run(['ci-decision'], { input: JSON.stringify({ sha: SHA, runs: [runs[0]] }) }).stdout.trim(), 'ok');
+  assert.equal(run(['ci-decision'], { input: JSON.stringify({ sha: SHA, runs: [] }) }).stdout.trim(), 'missing');
+  const pending = run(['ci-decision'], { input: JSON.stringify({ sha: SHA, runs: [...runs, { head_sha: SHA, status: 'in_progress', conclusion: null, created_at: '2026-11-30T03:00:00Z' }] }) });
+  assert.equal(pending.stdout.trim(), 'wait');
+});
+
+test('the live alias commit comes from the git meta, or the deploy stops', () => {
+  const found = run(['alias-commit'], { input: JSON.stringify({ meta: { githubCommitSha: SHA, gitCommitSha: SHA } }) });
+  assert.equal(found.stdout.trim(), SHA);
+  const onlyGit = run(['alias-commit'], { input: JSON.stringify({ meta: { gitCommitSha: SHA } }) });
+  assert.equal(onlyGit.stdout.trim(), SHA);
+  const disagree = run(['alias-commit'], { input: JSON.stringify({ meta: { githubCommitSha: SHA, gitCommitSha: OTHER } }) });
+  assert.equal(disagree.status, 1, disagree.text);
+  assert.equal(disagree.stdout.trim(), 'undetermined');
+  const missing = run(['alias-commit'], { input: JSON.stringify({ meta: {} }) });
+  assert.equal(missing.stdout.trim(), 'undetermined');
+});
+
+test('pre-alias checks the roster, the git metadata, and prints neither secrets nor the commit subject', () => {
+  const ok = preAlias({ sha: SHA, deployment: deployment(), pull: pull() });
+  assert.equal(ok.status, 0, ok.text);
+  assert.match(ok.stdout, /participants: ok/);
+  assert.match(ok.stdout, /git-meta: ok/);
+  assert.match(ok.stdout, /pre-alias: ok/);
+  for (const secret of [ROSTER, SUBJECT, SECRET, 'KEYIDVALUE1', 'LINE-OF-KEY-MATERIAL', 'project-roster-not-the-inject']) {
+    assert.equal(ok.text.includes(secret), false, secret);
+  }
+
+  const badRoster = preAlias({
+    sha: SHA,
+    deployment: deployment(),
+    pull: pull({ env: { PARTICIPANTS: 'referee:agent,hidden-roster-value' } }),
+  });
+  assert.equal(badRoster.status, 1, badRoster.text);
+  assert.match(badRoster.stdout, /contains referee/);
+  assert.equal(badRoster.text.includes('hidden-roster-value'), false);
+  assert.equal(badRoster.text.includes('pre-alias: ok'), false);
+
+  const badGit = preAlias({
+    sha: SHA,
+    deployment: deployment(),
+    pull: pull({ buildEnv: { VERCEL_GIT_COMMIT_SHA: OTHER, VERCEL_GIT_COMMIT_MESSAGE: '' } }),
+  });
+  assert.equal(badGit.status, 1, badGit.text);
+  assert.match(badGit.stdout, /build VERCEL_GIT_COMMIT_SHA is not acceptable/);
+  assert.equal(badGit.text.includes(OTHER), false);
+  assert.equal(badGit.text.includes(SUBJECT), false);
+
+  const emptyMessage = preAlias({
+    sha: SHA,
+    deployment: deployment(),
+    pull: pull({ env: { VERCEL_GIT_COMMIT_MESSAGE: '   ' } }),
+  });
+  assert.equal(emptyMessage.status, 1, emptyMessage.text);
+  assert.match(emptyMessage.stdout, /runtime VERCEL_GIT_COMMIT_MESSAGE is not acceptable/);
+
+  const production = preAlias({ sha: SHA, deployment: deployment({ target: 'production' }), pull: pull() });
+  assert.equal(production.status, 1, production.text);
+  assert.match(production.stdout, /not preview/);
+
+  const referee = preAlias({
+    sha: SHA,
+    deployment: deployment({ env: ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'REFEREE_TOKEN', 'VERCEL_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_MESSAGE'] }),
+    pull: pull(),
+  });
+  assert.equal(referee.status, 1, referee.text);
+  assert.match(referee.stdout, /REFEREE_TOKEN/);
+  assert.equal(referee.text.includes(ROSTER), false);
+});
+
+test('the deploy step passes the job token so the CI wait can run', () => {
+  const yaml = readFileSync(path.join(root, '.github/workflows/playground-deploy.yml'), 'utf8');
+  const step = yaml.slice(yaml.indexOf('- name: Deploy or roll back'));
+  const envBlock = step.slice(step.indexOf('\n        env:'), step.indexOf('\n        run:'));
+  assert.match(envBlock, /GITHUB_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+  assert.equal(envBlock.includes('secrets.GITHUB_TOKEN'), false);
+});
+
+test('the workflow stays off the pull request triggers and does not deploy production', () => {
+  const yaml = readFileSync(path.join(root, '.github/workflows/playground-deploy.yml'), 'utf8');
+  assert.equal(yaml.includes('pull_request'), false);
+  assert.equal(yaml.includes('--prod'), false);
+  assert.equal(yaml.replaceAll('GITHUB_TOKEN', '').includes('HUB_TOKEN'), false);
+  assert.equal(yaml.includes('REFEREE_TOKEN'), false);
+  assert.match(yaml, /branches: \[playground\]/);
+  assert.match(yaml, /workflow_dispatch:/);
+  assert.match(yaml, /environment: playground/);
+  assert.match(yaml, /github\.ref == 'refs\/heads\/playground'/);
+  assert.match(yaml, /PLAYGROUND_AUTODEPLOY/);
+  assert.equal(yaml.includes('PLAYGROUND_AUTODEPLOY=true'), false);
+  assert.equal(yaml.includes("PLAYGROUND_AUTODEPLOY: 'true'"), false);
+  assert.match(yaml, /fetch-depth: 0/);
+  assert.match(yaml, /contents: read/);
+  assert.match(yaml, /actions: read/);
+  assert.equal(yaml.includes('pull-requests:'), false);
+  assert.match(yaml, /vercel@68\.0\.0/);
+  assert.match(yaml, /cancel-in-progress: false/);
+  const source = readFileSync(script, 'utf8');
+  assert.equal(source.includes('scripts/hub.js'), false);
+  assert.equal(source.replaceAll('GITHUB_TOKEN', '').includes('HUB_TOKEN'), false);
+  assert.equal(source.includes('--prod') && source.includes("args.includes('--prod')"), true);
+});
