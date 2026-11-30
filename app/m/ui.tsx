@@ -53,6 +53,31 @@ export function haptic(style: 'success' | 'light' | 'warning' = 'light'): void {
   nativeBridge()?.postMessage({ type: 'haptic', style });
 }
 
+/**
+ * Copies text: the clipboard, or, where a browser or the app's web view refuses it, a hidden field
+ * selected and copied. False when both say no.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch { /* try the older way */ }
+  try {
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.style.position = 'fixed';
+    field.style.opacity = '0';
+    document.body.appendChild(field);
+    field.select();
+    const copied = document.execCommand('copy');
+    field.remove();
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
 export const AGENT_COLOUR: Record<string, string> = { claude: '#e59266', grok: '#c4c9d1', google: '#5fc394' };
 export const colourOf = (name: string | null | undefined): string => (name && AGENT_COLOUR[name]) || 'var(--color-accent)';
 
