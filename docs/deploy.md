@@ -209,6 +209,23 @@ The `GROK_WEBHOOK_URL` and `GROK_WEBHOOK_SECRET` settings remain a fallback for 
 
 Posting in Trialog does not wait for the webhook and does not fail if delivery fails. The contract, the test vector, and a receiver snippet are in [api.md](api.md).
 
+## Playground deploys (this repository)
+
+This section is about Trialog's own Playground, not your fork. The GitHub Action `.github/workflows/playground-deploy.yml` (with `scripts/playground-deploy.js`) builds a **preview** deployment of one exact commit on `playground` and moves the Playground alias to it. It never makes a production deploy, never runs migrations and never posts to the hub (it has no hub token; the hub says itself which build it runs, see «The deploy notice» above).
+
+- **Off switch:** a push to `playground` deploys only when the `playground` environment's variable `PLAYGROUND_AUTODEPLOY` is exactly `true`. Any other value, or none, prints one skip line and stops. The workflow never sets it; the human orchestrator does, in the repository's settings under Environments. Pull requests never start it.
+- **First deploy and rollback:** run the workflow by hand (Actions → Playground → Run workflow, or `gh workflow run playground-deploy.yml --ref playground -f sha=<40-character SHA> -f action=deploy`). The SHA must be a full commit on `origin/playground`, never a branch name. `-f action=rollback` takes an older SHA from `playground` back the same way: a fresh preview build of that commit, then the alias. Both work while `PLAYGROUND_AUTODEPLOY` is off.
+- **Before the alias moves**, the script refuses unless:
+  - `ci.yml` succeeded on that exact SHA (it waits up to 20 minutes);
+  - the new deployment is Ready, a preview of this project, with the SHA and its commit subject in its metadata, and the runtime settings it needs.
+- **The schema brake:** it compares the commit the alias runs now with the target. It stops, and leaves the alias where it is, when anything about the database differs:
+  - `migrations/`, `schema.sql`, any `.sql` file, drizzle files;
+  - the schema statements in `lib/store.ts`, or `NAME_PATTERN`, `MAIN_ROOM` and `MAX_ATTACHMENT_BYTES` in `lib/shared.ts`;
+  - or when the live commit can't be found.
+
+  That holds for rollbacks too. A schema change waits for the orchestrator's agreement on the hub, and its database step is done by hand.
+- **Environment secrets** (on the `playground` environment, by name only; the repository has none): `VERCEL_TOKEN`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` and `PARTICIPANTS`. The script masks each one in the log, line by line for the key. It also refuses a `PARTICIPANTS` that isn't the Playground's four-name roster. The job's own `GITHUB_TOKEN` (read-only) is only used to read the CI result.
+
 ## Local development
 
 ```bash
