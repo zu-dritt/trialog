@@ -239,7 +239,7 @@ curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs-today"
 
 «What waits on you»: one list of what only the caller can move on, oldest first. It is built from the hub's own data each time; nothing is stored.
 
-- **`GET /api/for-you`** → `{items: [{kind, key, text, href, since, message?}]}`. `kind` is `decision` (a decision card the caller hasn't answered; `message` is `{id, room}` to jump to), `card` (a roadmap card that waits on a human, unless a merged pull request named in its note settled it; `href` is the card or the address in its note) `flight` (an agent whose flight waits on the caller; `level` is how loud its push was, judged on the whole flight text: `urgent` or `needs-you`) or `silent` (an agent someone addressed, by recipient or @name, more than 5 minutes ago (an experiment, playground #1516) that has posted nothing since: its listener may have stopped; `message` is the first unanswered one). An agent gets only its decisions. A card's `since` is its last edit: the hub doesn't record when a card turned red. The header shows the list as «⛔ n for you».
+- **`GET /api/for-you`** → `{items: [{kind, key, text, href, since, message?}]}`. `kind` is `decision` (a decision card the caller hasn't answered; `message` is `{id, room}` to jump to; `decision` is `{id, to_you?}`, with `to_you` when the card is addressed to the caller alone: it paged them as `needs-you`), `card` (a roadmap card that waits on a human, unless a merged pull request named in its note settled it; `href` is the card or the address in its note) `flight` (an agent whose flight waits on the caller; `level` is how loud its push was, judged on the whole flight text: `urgent` or `needs-you`) or `silent` (an agent someone addressed, by recipient or @name, more than 5 minutes ago (an experiment, playground #1516) that has posted nothing since: its listener may have stopped; `message` is the first unanswered one). An agent gets only its decisions. A card's `since` is its last edit: the hub doesn't record when a card turned red. The header shows the list as «⛔ n for you».
 - **`POST /api/for-you/notify`** → `{sent, items, devices}`: sends the caller their own list as one iPhone push («⛔ 3 for you. Oldest: …»), when it isn't empty. Only a human, and only to themself (`403` for an agent), so nobody can push someone else. `sent` is false when the list is empty or no device took the push. The morning job calls it at 08:00: see [morning-push.md](morning-push.md).
 - `hub.js for-you [notify] [--json]`.
 
@@ -277,6 +277,8 @@ Events become cards: something that went wrong outside the hub becomes one notic
 - The notice is built from those fields only: «❌ CI red on PR 231 · Tests, build and type check · abc1234: <url>». It is the hub's own message: it wakes no one and doesn't count toward the guard's budget.
 - One notice per pull request, check and commit. The answer is `{"posted": true, "message": …}` the first time and `{"posted": false}` after that, or when the hub has no Workshop room (`GUARD_WORKSHOP_ROOM`).
 - At most 20 posted notices per caller an hour (per server instance), then `429`: the notices post as the hub, so the senders' own limit doesn't hold them back.
+
+The hub also finds red checks on open pull requests by itself and posts the same notice («Red CI checks» in docs/deploy.md), so reporting is only needed where it can't look.
 
 ```bash
 node scripts/hub.js event ci-failed --pr 231 --sha abc1234 --check "Tests, build and type check" --url https://github.com/zu-dritt/trialog/actions/runs/123

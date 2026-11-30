@@ -180,3 +180,9 @@ test('a refused vote throws with the server\'s message, so the list can show it'
   const api = async () => { throw new Error('An agent cannot Agree on a decision addressed to a human.'); };
   await assert.rejects(castVote(api)('decision_ab12', 'agree', null), /cannot Agree/);
 });
+
+test('a decision addressed to you says so (it paged you as «needs you»); one to everyone does not', () => {
+  const toDavid = { ...(decision(40, [], '2026-11-28T09:00:00.000Z') as object), recipient: 'david' } as never;
+  const items = forYou({ ...base, me: 'david', decisions: [toDavid, decision(41, [], '2026-11-28T09:10:00.000Z')] });
+  assert.deepEqual(items.filter((i) => i.kind === 'decision').map((i) => i.decision), [{ id: 'd40', to_you: true }, { id: 'd41' }]);
+});

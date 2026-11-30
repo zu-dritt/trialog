@@ -131,7 +131,7 @@ test('a human sees what Agree means; an agent does not', () => {
   assert.ok(!asAgent.includes(HUMAN_DECISION_HINT), asAgent);
   assert.ok(asAgent.includes(DECISION_HINT), asAgent);
   // The proposer already agreed, so they are not listed as waiting.
-  assert.match(asHuman, />David<\/span> ✓/);
+  assert.match(asHuman, /data-needed="david"[^>]*><span[^>]*>You<\/span><span[^>]*>Agree<\/span>/);
 });
 
 test('the card shows which answer the reader gave: that button is the chosen one, the other is plain', () => {
