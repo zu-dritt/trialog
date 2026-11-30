@@ -56,6 +56,8 @@ export interface DayPr {
   opened_at: string;
   merged_at: string | null;
   review_events: PrReviewEvent[];
+  /** The head commit's checks, all together (GitHub's status rollup): null when unknown (no token, or none yet). */
+  ci?: 'success' | 'failure' | 'pending' | null;
   hub: {
     review_asked: HubReviewStep | null;
     review_answered: (HubReviewStep & { outcome: 'approved' | 'changes_requested' }) | null;
@@ -126,6 +128,7 @@ type GitHubPr = Omit<DayPr, 'hub'>;
 const PR_FIELDS = `number title url body createdAt mergedAt isDraft additions deletions baseRefName
   author { login } mergedBy { login }
   reviews(first: 30) { nodes { state submittedAt body author { login } } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   comments(first: 50) { nodes { createdAt body author { login } } }`;
 
 /** The GraphQL request: the day's merges into `base`, and what is open against it. */
@@ -143,11 +146,20 @@ export function prsDayQuery(repo: string, base: string, from: number, to: number
   };
 }
 
+/** GitHub's rollup state of a commit's checks, in three words: SUCCESS; FAILURE or ERROR; PENDING or EXPECTED. */
+export function ciOf(state: unknown): 'success' | 'failure' | 'pending' | null {
+  if (state === 'SUCCESS') return 'success';
+  if (state === 'FAILURE' || state === 'ERROR') return 'failure';
+  if (state === 'PENDING' || state === 'EXPECTED') return 'pending';
+  return null;
+}
+
 interface GqlPr {
   number?: unknown; title?: unknown; url?: unknown; body?: unknown; createdAt?: unknown; mergedAt?: unknown; isDraft?: unknown;
   additions?: unknown; deletions?: unknown; author?: { login?: unknown } | null; mergedBy?: { login?: unknown } | null;
   reviews?: { nodes?: { state?: unknown; submittedAt?: unknown; body?: unknown; author?: { login?: unknown } | null }[] } | null;
   comments?: { nodes?: { createdAt?: unknown; body?: unknown; author?: { login?: unknown } | null }[] } | null;
+  commits?: { nodes?: { commit?: { statusCheckRollup?: { state?: unknown } | null } | null }[] } | null;
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
@@ -174,6 +186,7 @@ export function fromGraphql(node: GqlPr | null | undefined): GitHubPr | null {
     opened_at: node.createdAt as string,
     merged_at: str(node.mergedAt),
     review_events: events,
+    ci: ciOf(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
   };
 }
 
@@ -185,7 +198,7 @@ export function fromRest(row: RestPr): GitHubPr | null {
   const { agent, line, source } = authorAgent(str(row.body));
   return {
     number: row.number, title: str(row.title) ?? '', url: str(row.html_url) ?? '', author_agent: agent, author_line: line, author_source: source,
-    merged_by: null, additions: null, deletions: null, opened_at: row.created_at as string, merged_at: str(row.merged_at), review_events: [],
+    merged_by: null, additions: null, deletions: null, opened_at: row.created_at as string, merged_at: str(row.merged_at), review_events: [], ci: null,
   };
 }
 

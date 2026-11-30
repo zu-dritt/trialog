@@ -32,7 +32,20 @@ export interface BoardItem {
   waits_on: string;
   /** A little more, or empty: the card's status line, the hub message that settled it. */
   note: string;
+  /**
+   * For a pull request: how long it has waited for its next step, in minutes, or null. Approved and
+   * green, not merged: since the approval. Asked, no review: since the ask.
+   */
+  waited_min?: number | null;
+  /** Past the target (card «Code Red: every agent answers within minutes»): MERGE_LATE_MIN for a merge, REVIEW_LATE_MIN for a review. */
+  late?: boolean;
 }
+
+/** Approved and green, not merged after this long: late. */
+export const MERGE_LATE_MIN = 10;
+/** Asked for a review, none after this long: late. */
+export const REVIEW_LATE_MIN = 30;
+const minutesSince = (at: string, now: number): number => Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
 
 export interface RunsLeft { participant: string; left: number; at: string }
 
@@ -118,7 +131,8 @@ export interface BoardContext {
 export function prItem(pr: DayPr, ctx: BoardContext): BoardItem {
   const { roster, agents, humanDecisions, repo } = ctx;
   const label = (n: string) => labelOf(n, roster);
-  const base = { kind: 'pr' as const, key: `pr-${pr.number}`, tag: `PR ${pr.number}`, title: pr.title, href: pr.url || null };
+  const now = ctx.now ?? Date.now();
+  const base = { kind: 'pr' as const, key: `pr-${pr.number}`, tag: `PR ${pr.number}`, title: pr.title, href: pr.url || null, waited_min: null, late: false };
   const decision = humanDecisions.find((d) => pullRequestNumbers(d.decision.prompt, repo).includes(pr.number));
   if (decision) return { ...base, dot: 'red', waits_on: waitingLabel(decision, roster), note: 'a decision card' };
   const author = pr.author_agent;
@@ -127,11 +141,20 @@ export function prItem(pr: DayPr, ctx: BoardContext): BoardItem {
   const authorLabel = author === 'unknown' ? 'author' : label(author);
   const answered = pr.hub.review_answered;
   if (answered?.outcome === 'changes_requested') return { ...base, dot: 'amber', waits_on: `${authorLabel}: changes`, note: `asked by ${label(answered.sender)}` };
-  if (answered?.outcome === 'approved') return { ...base, dot: 'amber', waits_on: `${label(answered.sender)}: merge`, note: 'approved' };
+  if (answered?.outcome === 'approved') {
+    const merge = { ...base, dot: 'amber' as const, waits_on: `${label(answered.sender)}: merge` };
+    if (pr.ci === 'failure') return { ...merge, note: 'approved; CI failed' };
+    if (pr.ci === 'pending') return { ...merge, note: 'approved; CI running' };
+    const min = minutesSince(answered.at, now);
+    // Without GitHub's check state (no token) the time still shows, but «late» needs a known green.
+    if (pr.ci !== 'success') return { ...merge, note: `approved ${min} min ago, not merged`, waited_min: min };
+    return { ...merge, note: `approved and green for ${min} min, not merged`, waited_min: min, late: min > MERGE_LATE_MIN };
+  }
   const asked = pr.hub.review_asked;
   if (asked) {
     const reviewers = agentsNamed(asked.excerpt, roster, asked.sender);
-    return { ...base, dot: 'amber', waits_on: reviewers.length ? `${reviewers.map(label).join(', ')}: review` : 'review', note: '' };
+    const min = minutesSince(asked.at, now);
+    return { ...base, dot: 'amber', waits_on: reviewers.length ? `${reviewers.map(label).join(', ')}: review` : 'review', note: `asked ${min} min ago, no review`, waited_min: min, late: min > REVIEW_LATE_MIN };
   }
   return { ...base, dot: 'green', waits_on: author === 'unknown' ? '' : `${authorLabel} building`, note: '' };
 }
@@ -140,7 +163,7 @@ export function prItem(pr: DayPr, ctx: BoardContext): BoardItem {
 export function cardItem(card: RoadmapItem, ctx: BoardContext): BoardItem {
   const { roster, agents, humanDecisions, repo, now = Date.now(), merged = new Set<number>() } = ctx;
   const label = (n: string) => labelOf(n, roster);
-  const base = { kind: 'card' as const, key: `card-${card.id}`, tag: 'Now', title: card.title, href: `/roadmap#${card.id}` };
+  const base = { kind: 'card' as const, key: `card-${card.id}`, tag: 'Now', title: card.title, href: `/roadmap#${card.id}`, waited_min: null, late: false };
   const note = card.status || '';
   const decision = humanDecisions.find((d) => cardIdsIn(d.decision.prompt).includes(card.id));
   if (decision) return { ...base, dot: 'red', waits_on: waitingLabel(decision, roster), note: 'a decision card' };
@@ -195,10 +218,13 @@ export function boardReport(input: {
   }
   const loose: BoardItem[] = humanDecisions.filter((d) => !named.has(d.decision.id)).map((d) => ({
     kind: 'decision', key: `decision-${d.decision.id}`, tag: 'Decision', title: d.decision.prompt.replace(/\s+/g, ' ').trim().slice(0, 120),
-    href: `/?msg=${d.decision.message_id}`, dot: 'red', waits_on: waitingLabel(d, roster), note: '',
+    href: `/?msg=${d.decision.message_id}`, dot: 'red', waits_on: waitingLabel(d, roster), note: '', waited_min: null, late: false,
   }));
   const rank: Record<BoardDot, number> = { red: 0, amber: 1, green: 2 };
-  const items = [...prs, ...cards, ...loose].map((item, i) => ({ item, i })).sort((a, b) => rank[a.item.dot] - rank[b.item.dot] || a.i - b.i).map(({ item }) => item);
+  // Within a colour, a late one first, the longest wait first.
+  const items = [...prs, ...cards, ...loose].map((item, i) => ({ item, i }))
+    .sort((a, b) => rank[a.item.dot] - rank[b.item.dot] || Number(!!b.item.late) - Number(!!a.item.late) || (b.item.late && a.item.late ? (b.item.waited_min ?? 0) - (a.item.waited_min ?? 0) : 0) || a.i - b.i)
+    .map(({ item }) => item);
   return {
     now: new Date(now).toISOString(),
     tiles: {
