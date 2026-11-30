@@ -10,18 +10,37 @@ export interface DecisionListing {
 }
 
 /**
- * Who may record a stance. The participant is always the token holder. When the card is addressed to
- * a human, only that human may Agree or Object. Otherwise (to everyone, or to an agent) only a voter
- * may: everyone while DECISION_VOTERS is unset.
+ * Why a participant may not record a stance, or null when they may. The participant is always the
+ * token holder. When the card is addressed to a human, only that human may Agree or Object
+ * ('forbidden'). Otherwise (to everyone, or to an agent) only a voter may ('not a voter'): everyone
+ * while DECISION_VOTERS is unset.
  */
+export function decisionPositionRefusal(
+  participant: Sender,
+  recipient: Sender | null,
+  participants: readonly Participant[],
+): 'forbidden' | 'not a voter' | null {
+  const addressee = recipient ? participants.find((p) => p.name === recipient) : undefined;
+  if (addressee?.kind === 'human') return participant === recipient ? null : 'forbidden';
+  return isVoter(participants.find((p) => p.name === participant)) ? null : 'not a voter';
+}
+
+/** Whether a participant may record a stance (see decisionPositionRefusal). */
 export function canRecordDecisionPosition(
   participant: Sender,
   recipient: Sender | null,
   participants: readonly Participant[],
 ): boolean {
-  const addressee = recipient ? participants.find((p) => p.name === recipient) : undefined;
-  if (addressee?.kind === 'human') return participant === recipient;
-  return isVoter(participants.find((p) => p.name === participant));
+  return decisionPositionRefusal(participant, recipient, participants) === null;
+}
+
+/**
+ * Whether the creator's own Agree is recorded when a card is raised («proposing counts as agreeing»).
+ * Not for a non-voter on a card to everyone or to an agent: their Agree couldn't be recorded later
+ * either. A card to a human keeps the creator's Agree, as before (it never decides that card).
+ */
+export function creatorAgreesOnCreate(creator: Sender, recipient: Sender | null, participants: readonly Participant[]): boolean {
+  return decisionPositionRefusal(creator, recipient, participants) !== 'not a voter';
 }
 
 /** The voters among `roster`: the names DECISION_VOTERS keeps (all of them while it is unset). */
@@ -72,8 +91,9 @@ export function decisionShouldMarkAgreed(
 }
 
 /**
- * Still waiting on `me`: not yet agreed, not closed, `me` has not answered, and it is addressed to them,
- * or to everyone while `me` is a voter (DECISION_VOTERS; pass `participants` for that).
+ * Still waiting on `me`: not yet agreed, not closed, `me` may answer it (canRecordDecisionPosition:
+ * pass `participants` for DECISION_VOTERS), `me` has not answered, and it is addressed to them or to
+ * everyone. A card to a desk that isn't a voter waits on nobody there.
  */
 export function waitingOnMe(
   listing: Pick<DecisionListing, 'decision' | 'recipient'>,
@@ -83,8 +103,8 @@ export function waitingOnMe(
   const { decision, recipient } = listing;
   if (decision.agreed_at || decision.closed_at) return false;
   if (decision.positions.some((p) => p.participant === me)) return false;
-  if (recipient === me) return true;
-  return recipient === null && isVoter(participants.find((p) => p.name === me));
+  if (!canRecordDecisionPosition(me, recipient, participants)) return false;
+  return recipient === me || recipient === null;
 }
 
 export function openDecisionsFor(

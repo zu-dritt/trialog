@@ -14,7 +14,7 @@ import { settledByMerge } from '../app/waits';
 import { isStuck, type AgentHealth, type HealthReport } from './health';
 import type { PrsDayReport, DayPr } from './prs-day';
 import { cardStatus, type RoadmapItem } from './roadmap';
-import { labelOf, type DecisionCard, type Flight, type Participant, type ParticipantStatus } from './shared';
+import { isVoter, labelOf, type DecisionCard, type Flight, type Participant, type ParticipantStatus } from './shared';
 
 export type BoardDot = 'green' | 'amber' | 'red';
 
@@ -69,11 +69,12 @@ export interface HumanDecision extends OpenDecision { waiting: string[] }
 /**
  * The humans an open decision still waits on, as open-decisions.ts counts it: a card to a human
  * waits on that human until they answer; a card to everyone (no recipient) waits on every human
- * who hasn't answered. A card to an agent, a closed or an agreed card waits on no human.
+ * voter (DECISION_VOTERS; pass `roster` for that) who hasn't answered. A card to an agent, a closed
+ * or an agreed card waits on no human.
  */
-export function humansWaitedOn(d: OpenDecision, humans: readonly string[]): string[] {
+export function humansWaitedOn(d: OpenDecision, humans: readonly string[], roster: readonly Participant[] = []): string[] {
   if (d.decision.closed_at || d.decision.agreed_at) return [];
-  const to = d.recipient === null ? humans : humans.includes(d.recipient) ? [d.recipient] : [];
+  const to = d.recipient === null ? humans.filter((h) => isVoter(roster.find((p) => p.name === h))) : humans.includes(d.recipient) ? [d.recipient] : [];
   return to.filter((h) => !d.decision.positions.some((p) => p.participant === h));
 }
 
@@ -205,7 +206,7 @@ export function boardReport(input: {
 }): BoardReport {
   const { now, roster, repo, prsDay, roadmap, health, decisions, flights, statuses, build } = input;
   const humans = humansOf(roster);
-  const humanDecisions: HumanDecision[] = decisions.map((d) => ({ ...d, waiting: humansWaitedOn(d, humans) })).filter((d) => d.waiting.length > 0);
+  const humanDecisions: HumanDecision[] = decisions.map((d) => ({ ...d, waiting: humansWaitedOn(d, humans, roster) })).filter((d) => d.waiting.length > 0);
   const merged = new Set([...(input.merged ?? []), ...prsDay.merged.map((p) => p.number)]);
   const ctx: BoardContext = { roster, agents: health.agents, humanDecisions, repo, now, merged };
   const nowCards = roadmap.filter((c) => c.column === 'now');
