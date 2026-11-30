@@ -3,21 +3,22 @@
 import { beforeEach, test } from 'vitest';
 import assert from 'node:assert/strict';
 import {
-  PR_HEAD_CACHE_MS, PR_LIVE_CACHE_MS, PR_TEXT_MAX_BYTES, PrReviewError, capText, cleanRepoPath, clearPrReviewCache,
-  prFileAtHead, prFileText, prReview, prReviewText,
+  PR_CACHE_MAX, PR_HEAD_CACHE_MS, PR_LIVE_CACHE_MS, PR_TEXT_MAX_BYTES, PrReviewError, capText, cleanRepoPath, clearPrReviewCache,
+  prFileAtHead, prFileText, prReview, prReviewCacheSize, prReviewText,
 } from '../lib/pr-review';
 
 const REPO = 'example-org/example-repo';
 const API = `https://api.github.com/repos/${REPO}`;
 
 /** A fake GitHub: answers by URL and Accept header, and counts what was asked. */
-function github(over: { sha?: string; diff?: string; files?: number; file?: Buffer | null; status?: number; body?: string; comments?: unknown[]; reviews?: unknown[]; lines?: unknown[] } = {}) {
+function github(over: { sha?: string; diff?: string; files?: number; file?: Buffer | null; status?: number; reply?: () => Response; body?: string; comments?: unknown[]; reviews?: unknown[]; lines?: unknown[] } = {}) {
   const seen: string[] = [];
   const state = { sha: over.sha ?? 'aaaa111', diff: over.diff ?? 'diff --git a/x b/x\n+one\n', files: over.files ?? 2 };
   const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
     const accept = new Headers(init?.headers).get('accept') ?? '';
     seen.push(`${accept.includes('diff') ? 'DIFF ' : accept.includes('raw') ? 'RAW ' : ''}${url.replace(API, '')}`);
+    if (over.reply) return over.reply();
     if (over.status) return new Response('{}', { status: over.status });
     if (url === `${API}/pulls/7` && accept.includes('diff')) return new Response(state.diff);
     if (url === `${API}/pulls/7`) {
@@ -122,7 +123,10 @@ test('the cache: files and diff per head SHA; the PR and its checks only briefly
 
 test('no such PR is null; GitHub\'s limit and its errors say so in plain words', async () => {
   assert.equal(await prReview(REPO, 8, { fetchImpl: github().fetchImpl, now: 0, headers: {} }), null);
-  await assert.rejects(prReview(REPO, 7, { fetchImpl: github({ status: 403 }).fetchImpl, now: 0, headers: {} }),
+  const limited = () => new Response('{"message": "API rate limit exceeded"}', { status: 403, headers: { 'x-ratelimit-remaining': '0' } });
+  await assert.rejects(prReview(REPO, 7, { fetchImpl: github({ reply: limited }).fetchImpl, now: 0, headers: {} }),
+    (e: unknown) => e instanceof PrReviewError && e.status === 503 && /hourly limit/.test(e.message));
+  await assert.rejects(prReview(REPO, 7, { fetchImpl: github({ status: 429 }).fetchImpl, now: 0, headers: {} }),
     (e: unknown) => e instanceof PrReviewError && e.status === 503 && /hourly limit/.test(e.message));
   await assert.rejects(prReview(REPO, 7, { fetchImpl: github({ status: 500 }).fetchImpl, now: 0, headers: {} }),
     (e: unknown) => e instanceof PrReviewError && e.status === 502 && /GitHub answered 500/.test(e.message));
@@ -149,4 +153,34 @@ test('paths stay inside the repository; text is cut at a whole line', () => {
   assert.deepEqual(capText('ab\ncd\nef\n', 7), { text: 'ab\ncd\n', bytes: 9, cut: true });
   assert.deepEqual(capText('short', 7), { text: 'short', bytes: 5, cut: false });
   assert.equal(capText('ä'.repeat(10), 5).text, 'ää', 'no broken character at the end');
+});
+
+test('a 403 is the rate limit only with no requests left; a file over 1 MB and other refusals say so (Google\'s nit on PR 221)', async () => {
+  const tooLarge = () => new Response(JSON.stringify({ message: 'This API returns blobs up to 1 MB in size.', errors: [{ resource: 'Blob', field: 'data', code: 'too_large' }] }), { status: 403, headers: { 'x-ratelimit-remaining': '4999' } });
+  const gh = github();
+  const big = (async (input: string | URL, init?: RequestInit) => (String(input).includes('/contents/') ? tooLarge() : gh.fetchImpl(input, init))) as typeof fetch;
+  await assert.rejects(prFileAtHead(REPO, 7, 'package-lock.json', { fetchImpl: big, now: 0, headers: {} }),
+    (e: unknown) => e instanceof PrReviewError && e.status === 413 && /larger than 1 MB/.test(e.message) && !/hourly limit/.test(e.message));
+  clearPrReviewCache();
+  const other = () => new Response('{"message": "Resource not accessible by integration"}', { status: 403, headers: { 'x-ratelimit-remaining': '4999' } });
+  await assert.rejects(prReview(REPO, 7, { fetchImpl: github({ reply: other }).fetchImpl, now: 0, headers: {} }),
+    (e: unknown) => e instanceof PrReviewError && e.status === 502 && e.message === 'GitHub refused this request (403): Resource not accessible by integration.');
+  clearPrReviewCache();
+  const bare = () => new Response('not json', { status: 403 });
+  await assert.rejects(prReview(REPO, 7, { fetchImpl: github({ reply: bare }).fetchImpl, now: 0, headers: {} }),
+    (e: unknown) => e instanceof PrReviewError && e.message === 'GitHub refused this request (403).');
+});
+
+test('the cache stays small: expired answers go, and past 64 the oldest (Google\'s nit on PR 221)', async () => {
+  const gh = github({ file: Buffer.from('x\n') });
+  const o = { fetchImpl: gh.fetchImpl, headers: {} };
+  for (let i = 0; i < 100; i++) await prFileAtHead(REPO, 7, `f${i}.ts`, { ...o, now: 0 });
+  assert.equal(prReviewCacheSize(), PR_CACHE_MAX, 'never more than 64');
+  const before = gh.seen.length;
+  await prFileAtHead(REPO, 7, 'f99.ts', { ...o, now: 1 });
+  assert.equal(gh.seen.length, before, 'a recent one is still kept');
+  await prFileAtHead(REPO, 7, 'f0.ts', { ...o, now: 1 });
+  assert.equal(gh.seen.length, before + 1, 'the oldest went first: f0 is fetched again');
+  await prFileAtHead(REPO, 7, 'late.ts', { ...o, now: PR_HEAD_CACHE_MS + 1 });
+  assert.equal(prReviewCacheSize(), 2, 'everything expired went: only the PR and the new file are left');
 });

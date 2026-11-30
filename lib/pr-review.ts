@@ -71,21 +71,40 @@ export class PrReviewError extends Error {
   constructor(message: string, readonly status: number) { super(message); this.name = 'PrReviewError'; }
 }
 
-const cache = new Map<string, { at: number; value: unknown }>();
+/** At most this many answers are kept; past that, the oldest go first (Google's nit on PR 221). */
+export const PR_CACHE_MAX = 64;
+const cache = new Map<string, { until: number; value: unknown }>();
 async function kept<T>(key: string, ttl: number, now: number, load: () => Promise<T>): Promise<T> {
   const hit = cache.get(key);
-  if (hit && now - hit.at < ttl) return hit.value as T;
+  if (hit && now < hit.until) return hit.value as T;
   const value = await load();
-  cache.set(key, { at: now, value });
+  // Expired answers go, then the oldest while the map is full. A Map keeps insertion order, and a
+  // renewed key is put at the end, so the first key is always the oldest.
+  for (const [k, v] of cache) if (now >= v.until) cache.delete(k);
+  cache.delete(key);
+  while (cache.size >= PR_CACHE_MAX) cache.delete(cache.keys().next().value as string);
+  cache.set(key, { until: now + ttl, value });
   return value;
 }
 export function clearPrReviewCache(): void { cache.clear(); }
+/** How many answers are kept now; for tests. */
+export function prReviewCacheSize(): number { return cache.size; }
 
 async function get(url: string, accept: string, o: Options): Promise<Response | null> {
   const headers = { ...(o.headers ?? githubHeaders()), Accept: accept };
   const res = await (o.fetchImpl ?? fetch)(url, { headers, cache: 'no-store' });
   if (res.status === 404) return null;
-  if (res.status === 403 || res.status === 429) throw new PrReviewError(`GitHub's hourly limit is reached (${res.status}); set TRIALOG_GITHUB_TOKEN to raise it.`, 503);
+  // Only a 429, or a 403 with no requests left, is the rate limit (Google's nit on PR 221). Any other
+  // 403 is GitHub refusing this one request, e.g. a file over 1 MB through the contents API.
+  if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
+    throw new PrReviewError(`GitHub's hourly limit is reached (${res.status}); set TRIALOG_GITHUB_TOKEN to raise it.`, 503);
+  }
+  if (res.status === 403) {
+    const body = (await res.json().catch(() => ({}))) as { message?: unknown; errors?: { code?: unknown }[] };
+    if (body.errors?.some((e) => e.code === 'too_large')) throw new PrReviewError('The file is larger than 1 MB, which GitHub does not serve this way; read it in the diff or on GitHub.', 413);
+    const why = typeof body.message === 'string' && body.message ? `: ${body.message.slice(0, 200)}` : '';
+    throw new PrReviewError(`GitHub refused this request (403)${why}.`, 502);
+  }
   if (!res.ok) throw new PrReviewError(`GitHub answered ${res.status}.`, 502);
   return res;
 }
