@@ -248,6 +248,7 @@ What comes back:
   - `author_agent`, the roster name in lower case (`claude`, however the body spells it), from the «Author agent:» line of its body, else a signature its tool adds («An agent (Grok 4.7) wrote this», «Generated with [Claude Code]»), else `unknown`; `author_source` says which (`line`, `signature`, `unknown`), and `author_line` is the whole line;
   - `merged_by`, `additions`, `deletions`, `opened_at`, `merged_at`;
   - `review_events`: GitHub reviews and comments with `kind`, `state`, `by`, `at` and an `excerpt`;
+  - `ci`: the head commit's checks together, `success`, `failure` or `pending`; `null` when unknown (no token, or no checks yet);
   - `hub`: `review_asked` (the first hub message that names the PR and asks for a review) and `review_answered` (the first later one, by someone else, that approves it or asks for changes, with its `outcome`). Each gives `message_id`, `sender`, `at` and `excerpt`. `review_ms` is the time between them.
 - **`open_in_review`**: the open pull requests against `playground`, drafts left out, in the same shape.
 - **`per_agent`**: per author agent, `merged`, `additions` and `deletions`.
@@ -279,7 +280,11 @@ The «Where are we» board: where things stand, in one read. Read only, any part
   - `amber`: waiting on an agent: a review asked in the hub («Google: review»), a card whose note says «in review», a merge after approval («Grok: merge»), changes («Claude: changes»), a card with no owner, or an owner that is silent or stuck;
   - `red`: waiting on a human: an open decision card that waits on them names the PR («PR 250») or the card (its `rm_…` id), the agent's flight waits on them about it, the card's own note says so («⛔ …», «waiting on the orchestrator», unless a merge has settled a «Ship it» or merge wait), or a human owns the card. A decision card to everyone (no recipient) waits on every human who hasn't answered; `waits_on` names them.
 
-  Red lines come first, then amber, then green.
+  A pull request also says how long it has waited for its next step (card «Code Red: every agent answers within minutes»): `waited_min`, and `note` in words. Late is `late: true`, shown in red under the title:
+  - approved and green, not merged: «approved and green for 14 min, not merged», from the approval; late past 10 min (`MERGE_LATE_MIN`). Without a known green it says «approved 14 min ago, not merged» and is never late; a red or running CI says so instead;
+  - asked, no review: «asked 45 min ago, no review», from the ask; late past 30 min (`REVIEW_LATE_MIN`).
+
+  Red lines come first, then amber, then green; within a colour, the late ones first, the longest wait first.
 - **`problem`**: why the GitHub part could not be read, or `null`.
 
 ```bash

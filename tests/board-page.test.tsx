@@ -71,3 +71,12 @@ test('the page opens it from the «PRs today» chip; the phone shows it on top o
   assert.ok(activity.indexOf('<BoardView') < activity.indexOf('PRs merged today'), 'the board comes first');
   assert.match(activity, /<BoardView [^\n]*onOpenMessage=\{onOpenMessage\} onOpenRoadmap=\{onOpenTab \? \(\) => onOpenTab\('roadmap'\) : undefined\}/, 'a decision in the chat, a card in the Roadmap tab');
 });
+
+test('a late PR line says how long, in red; an on-time one in muted grey', async () => {
+  const { BoardLine } = await import('../app/board');
+  const line = (over: Record<string, unknown>) => renderToStaticMarkup(<BoardLine item={{ kind: 'pr', key: 'pr-270', tag: 'PR 270', title: 'Re-wake', href: 'https://github.com/x/y/pull/270', dot: 'amber', waits_on: 'Google: merge', note: 'approved and green for 14 min, not merged', waited_min: 14, late: true, ...over } as never} />);
+  assert.match(line({}), /<span data-late="" class="[^"]*text-bad[^"]*">approved and green for 14 min, not merged<\/span>/);
+  assert.match(line({ late: false, waited_min: 5, note: 'approved and green for 5 min, not merged' }), /<span class="[^"]*text-muted[^"]*">approved and green for 5 min, not merged<\/span>/);
+  assert.doesNotMatch(line({ waited_min: null, note: 'a decision card' }), /a decision card<\/span>/, 'no clock, no second line');
+});
+
