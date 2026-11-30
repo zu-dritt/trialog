@@ -9,6 +9,8 @@ import type { PrsTodayReport } from '../../lib/prs-today';
 import { dayStartIn, sparkPoints } from '../../lib/phone';
 import { Dot, Notice, Title, colourOf, usePoll, type ApiFn } from './ui';
 import { heardText } from '../health';
+import type { BreaksByCause } from '../../lib/streak-causes';
+import { BreakCausesView } from '../streak-causes';
 
 const BEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
 const WORD_COLOUR: Record<string, string> = { building: 'var(--color-accent)', reviewing: 'var(--color-accent)', waiting: 'var(--color-bad)', resting: 'var(--color-decision)' };
@@ -16,6 +18,7 @@ const WORD_COLOUR: Record<string, string> = { building: 'var(--color-accent)', r
 export function ActivityTab({ api, repo, onPaging }: { api: ApiFn; repo: string | null; onPaging: () => void }) {
   const health = usePoll<HealthReport>(api, '/api/health', 15_000);
   const prs = usePoll<PrsTodayReport>(api, '/api/prs-today', 60_000);
+  const causes = usePoll<BreaksByCause>(api, '/api/streak/breaks?days=7', 5 * 60_000);
   const now = health.data ? Date.parse(health.data.now) : Date.now();
   // «Today» is the hub's day: from midnight in Europe/Zurich, as /api/prs-today counts it, not the phone's.
   const dayStart = dayStartIn(now, undefined, prs.data?.day || undefined);
@@ -35,6 +38,7 @@ export function ActivityTab({ api, repo, onPaging }: { api: ApiFn; repo: string 
         <span className="text-[12px] text-muted">{count ?? '–'} of {goal || '–'} by {new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
         {prs.data?.problem ? <span className="text-[11.5px] text-muted">{prs.data.problem}</span> : null}
       </div>
+      {causes.data ? <div className="rounded-2xl border border-line bg-panel px-3 py-2.5"><BreakCausesView report={causes.data} /></div> : null}
       <Notice text={health.error || prs.error} />
       {(health.data?.agents ?? []).map((a) => (
         <div key={a.participant} className="grid gap-1.5 rounded-2xl border border-line bg-panel px-3 py-2.5 text-[13px]">
