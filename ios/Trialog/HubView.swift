@@ -59,13 +59,26 @@ struct HubView: UIViewRepresentable {
         return path == "/\(phonePath)" || path == "/\(phonePath)/"
     }
 
-    /// What to hand off to a Mac for the page now showing (card «iPhone Handoff»): the same page, on this
-    /// hub, when it is the phone page with a plain query (the allowlist a tapped push uses); otherwise nil
-    /// and nothing is offered. Never the token, which lives in the page's storage, not in its address.
+    /// What to hand off to a Mac for the page now showing (card «iPhone Handoff»): the desktop page that
+    /// matches the phone page, on this hub. The phone page is the wrong target on a Mac, so: a message
+    /// (/m?msg=42) goes to /?msg=42, the roadmap tab to /roadmap, and anything else (a decision's own
+    /// screen too: its message isn't in the address) to /. Nil, so nothing is offered, when the page is
+    /// not the phone page of this hub. Never the token, which lives in the page's storage, not in its address.
     static func handoffURL(_ url: URL?, hub: URL) -> URL? {
         guard let url, isPhonePage(url), url.host == hub.host, url.scheme == hub.scheme, url.port == hub.port else { return nil }
         let query = url.query.map { "?\($0)" } ?? ""
-        return Push.openURL(userInfo: ["open": "/\(phonePath)\(query)"], hub: hub)
+        // The same allowlist a tapped push uses: a plain query, so nothing odd is handed to another device.
+        guard let phone = Push.openURL(userInfo: ["open": "/\(phonePath)\(query)"], hub: hub) else { return nil }
+        let items = URLComponents(url: phone, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        var desktop = URLComponents(url: hub, resolvingAgainstBaseURL: false)
+        desktop?.path = "/"
+        if let msg = value("msg"), !msg.isEmpty, msg.count <= 12, msg.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            desktop?.queryItems = [URLQueryItem(name: "msg", value: msg)]
+        } else if value("screen") == nil, value("tab") == "roadmap" {
+            desktop?.path = "/roadmap"
+        }
+        return desktop?.url
     }
 
     /// Where to go instead when the hub answers the phone page with `status`: its own page at / when

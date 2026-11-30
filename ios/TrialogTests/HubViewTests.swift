@@ -56,11 +56,22 @@ final class HubViewTests: XCTestCase {
         XCTAssertNil(HubView.fallback(for: nil, status: 404, hub: hub))
     }
 
-    /// The phone page open on the phone is what a Mac picks up (card «iPhone Handoff»).
-    func testTheOpenPhonePageIsHandedOff() {
-        XCTAssertEqual(HubView.handoffURL(URL(string: "https://hub.example.com/m"), hub: hub)?.absoluteString, "https://hub.example.com/m")
-        XCTAssertEqual(HubView.handoffURL(URL(string: "https://hub.example.com/m?tab=chat&msg=42"), hub: hub)?.absoluteString, "https://hub.example.com/m?tab=chat&msg=42")
-        XCTAssertEqual(HubView.handoffURL(URL(string: "https://hub.example.com/m?screen=decision%3Adc_31"), hub: hub)?.absoluteString, "https://hub.example.com/m?screen=decision%3Adc_31")
+    /// The Mac gets the desktop page that matches the phone page (card «iPhone Handoff»).
+    func testThePhonePageIsHandedOffAsItsDesktopPage() {
+        let cases = [
+            ("https://hub.example.com/m", "https://hub.example.com/"),
+            ("https://hub.example.com/m?msg=42", "https://hub.example.com/?msg=42"),
+            ("https://hub.example.com/m?tab=chat&msg=42", "https://hub.example.com/?msg=42"),
+            ("https://hub.example.com/m?tab=roadmap", "https://hub.example.com/roadmap"),
+            ("https://hub.example.com/m?tab=chat", "https://hub.example.com/"),
+            ("https://hub.example.com/m?screen=decision%3Adc_31", "https://hub.example.com/"),
+            ("https://hub.example.com/m?tab=roadmap&screen=decision%3Adc_31", "https://hub.example.com/"),
+            ("https://hub.example.com/m?msg=abc", "https://hub.example.com/"),
+        ]
+        for (phone, desktop) in cases {
+            XCTAssertEqual(HubView.handoffURL(URL(string: phone), hub: hub)?.absoluteString, desktop, phone)
+        }
+        XCTAssertEqual(HubView.handoffURL(URL(string: "http://localhost:3000/m?msg=7"), hub: URL(string: "http://localhost:3000/")!)?.absoluteString, "http://localhost:3000/?msg=7")
     }
 
     func testNothingElseIsHandedOff() {
