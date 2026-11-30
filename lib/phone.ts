@@ -265,3 +265,12 @@ export function tidyMarks(raw: string, tidied: string): { text: string; changed:
 export function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
+
+/** When a message was written, for a result list: «09:41» today, «29 Nov, 09:41» (the year too when it is not this one) otherwise. */
+export function whenLabel(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return time;
+  const date = d.toLocaleDateString([], { day: 'numeric', month: 'short', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+  return `${date}, ${time}`;
+}
