@@ -5,10 +5,11 @@ import { healthReport, type HealthReport } from './health';
 import { MISSED_WAKE_SCAN } from './missed-wake';
 import { loadRoster } from './participants';
 import type { Flight, ParticipantStatus } from './shared';
+import type { Merge } from './streak';
 import type { Store } from './store';
 import { cachedMerges, streakBase } from './streak';
 
-export async function loadHealth(store: Store, now: number = Date.now()): Promise<{ report: HealthReport; flights: Flight[]; statuses: ParticipantStatus[] }> {
+export async function loadHealth(store: Store, now: number = Date.now()): Promise<{ report: HealthReport; flights: Flight[]; statuses: ParticipantStatus[]; merges: Merge[] }> {
   const repo = repoOf(process.env.TRIALOG_REPO);
   const [flights, statuses, merged, messages, reads] = await Promise.all([
     store.listFlights(),
@@ -20,5 +21,5 @@ export async function loadHealth(store: Store, now: number = Date.now()): Promis
   ]);
   const wakes = await store.listWakes(messages.map((m) => m.id));
   const report = healthReport({ roster: loadRoster().participants, flights, statuses, merges: merged.merges, repo, now, wakes, messages, reads });
-  return { report, flights, statuses };
+  return { report, flights, statuses, merges: merged.merges };
 }
