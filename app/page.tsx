@@ -21,7 +21,7 @@ import { defaultSecondRoom, readSplit, writeSplit } from './split';
 import { PaneRoomBar, SplitToggle, useSplitFits } from './split-ui';
 import { TourButton, TourPanel, useTour } from './tour';
 import { MoreMenu } from './more-menu';
-import { HUB_WINDOW, messageIdOfHash } from './links';
+import { HUB_WINDOW, messageIdOfHash, messageIdOfSearch, withoutMessageParam } from './links';
 import { GoToHint, useGoTo } from './shortcuts';
 
 // The key keeps its first name, so browsers that already hold a token don't have to ask for it again.
@@ -195,9 +195,12 @@ export default function Page() {
     if (!token) return undefined;
     window.name = HUB_WINDOW;
     const fromHash = () => {
-      const id = messageIdOfHash(window.location.hash);
+      // «/#m-966» (a «#966» link from the roadmap) or «/?msg=966» (a copied «Link»): go there, then
+      // drop the mark from the address, so the same link works again and a reload stays put.
+      const { pathname, search, hash } = window.location;
+      const id = messageIdOfHash(hash) ?? messageIdOfSearch(search);
       if (id === null) return;
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      window.history.replaceState(null, '', withoutMessageParam(pathname, search));
       void goToMessage(id);
     };
     const onClick = (e: MouseEvent) => {
