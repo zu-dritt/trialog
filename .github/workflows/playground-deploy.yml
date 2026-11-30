@@ -1,0 +1,102 @@
+name: Playground
+
+# Deploys the Trialog Playground alias after ci.yml is green on that exact SHA.
+# Preview only, on collab-hub in the amberleaf team. Never a production deploy.
+# This workflow has no pull request trigger. The job also requires refs/heads/playground.
+# The playground environment's branch rule is a backup, not the check that matters.
+#
+# Off switch: a push deploys only when the playground environment variable
+# PLAYGROUND_AUTODEPLOY is exactly true. This workflow does not create or set it,
+# and it does not post to the hub. Until a human sets it, a push prints one skip
+# line and stops. workflow_dispatch with an exact SHA is how the first deploy is
+# named, and how a later rollback is named. Neither is run by opening a pull request.
+#
+# secrets.* below are the playground environment secrets. The job sets
+# environment: playground, and the repository secret list is empty.
+
+on:
+  push:
+    branches: [playground]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full 40-character commit SHA on origin/playground
+        required: true
+        type: string
+      action:
+        description: deploy, or rollback to that SHA
+        required: false
+        type: choice
+        options:
+          - deploy
+          - rollback
+        default: deploy
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: playground-alias
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Playground
+    if: github.ref == 'refs/heads/playground'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: playground
+    steps:
+      # Full history, and .git stays, so the script can check out the exact SHA
+      # and read its subject with git log -1. Vercel copies that subject into
+      # VERCEL_GIT_COMMIT_MESSAGE, which next.config.ts turns into the build number.
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: playground
+
+      - name: Set up Node.js (current LTS)
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Mask secrets
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          APNS_KEY_ID: ${{ secrets.APNS_KEY_ID }}
+          APNS_TEAM_ID: ${{ secrets.APNS_TEAM_ID }}
+          APNS_KEY_P8: ${{ secrets.APNS_KEY_P8 }}
+          PARTICIPANTS: ${{ secrets.PARTICIPANTS }}
+        run: node scripts/playground-deploy.js mask
+
+      - name: Decide whether to deploy
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PLAYGROUND_AUTODEPLOY: ${{ vars.PLAYGROUND_AUTODEPLOY }}
+        run: node scripts/playground-deploy.js gate
+
+      # Pinned: --environment preview, and --env NAME with no value reads the
+      # process environment so the PEM and the token are not command arguments.
+      - name: Install the Vercel CLI
+        if: steps.gate.outputs.deploy == 'true'
+        run: npm install --global vercel@68.0.0
+
+      - name: Deploy or roll back
+        if: steps.gate.outputs.deploy == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PLAYGROUND_AUTODEPLOY: ${{ vars.PLAYGROUND_AUTODEPLOY }}
+          INPUT_SHA: ${{ github.event.inputs.sha }}
+          INPUT_ACTION: ${{ github.event.inputs.action }}
+          VERCEL_ORG_ID: team_F63KdIdIzcZd7AGn8hTQtxJi
+          VERCEL_PROJECT_ID: prj_OaADmuvCS4WS2bwxWbPipBtVHGRJ
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          APNS_KEY_ID: ${{ secrets.APNS_KEY_ID }}
+          APNS_TEAM_ID: ${{ secrets.APNS_TEAM_ID }}
+          APNS_KEY_P8: ${{ secrets.APNS_KEY_P8 }}
+          PARTICIPANTS: ${{ secrets.PARTICIPANTS }}
+        run: node scripts/playground-deploy.js run
