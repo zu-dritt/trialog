@@ -234,7 +234,7 @@ This section is about Trialog's own Playground, not your fork. The GitHub Action
   - Without a schema change the input is ignored, and a rollback follows the same rule.
   - The acknowledgement covers only the brake: the database step itself is still done by hand, before or with the deploy, as the orchestrator agreed.
 - **One named commit.** A deploy, automatic or by hand, is always of one exact 40-character SHA. The automatic run deploys the SHA that was pushed; a hand run names it with `-f sha=`. A branch name is never accepted.
-- **Environment secrets** (on the `playground` environment, by name only; the repository has none): `VERCEL_TOKEN`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` and `PARTICIPANTS`. The script masks each one in the log, line by line for the key. It also refuses a `PARTICIPANTS` that isn't the Playground's four-name roster. The job's own `GITHUB_TOKEN` (read-only) is only used to read the CI result.
+- **Environment secrets** (on the `playground` environment, by name only; the repository has none): `VERCEL_TOKEN`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` and `PARTICIPANTS`. The script masks each one in the log, line by line for the key. It also refuses a `PARTICIPANTS` that isn't the Playground's roster exactly: the four seats, then the four desks, in that order (the order sets the colours): `grok:agent,claude:agent,david:human:Orchestrator,google:agent,grok-desk-1:agent,grok-desk-2:agent,google-desk-1:agent,google-desk-2:agent`. The script compares hashes and never prints the value. The job's own `GITHUB_TOKEN` (read-only) is only used to read the CI result.
 
 ## Local development
 
