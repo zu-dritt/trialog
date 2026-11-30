@@ -55,4 +55,19 @@ final class HubViewTests: XCTestCase {
         XCTAssertNil(HubView.fallback(for: URL(string: "https://other.example.com/m"), status: 404, hub: hub))
         XCTAssertNil(HubView.fallback(for: nil, status: 404, hub: hub))
     }
+
+    /// The phone page open on the phone is what a Mac picks up (card «iPhone Handoff»).
+    func testTheOpenPhonePageIsHandedOff() {
+        XCTAssertEqual(HubView.handoffURL(URL(string: "https://hub.example.com/m"), hub: hub)?.absoluteString, "https://hub.example.com/m")
+        XCTAssertEqual(HubView.handoffURL(URL(string: "https://hub.example.com/m?tab=chat&msg=42"), hub: hub)?.absoluteString, "https://hub.example.com/m?tab=chat&msg=42")
+        XCTAssertEqual(HubView.handoffURL(URL(string: "https://hub.example.com/m?screen=decision%3Adc_31"), hub: hub)?.absoluteString, "https://hub.example.com/m?screen=decision%3Adc_31")
+    }
+
+    func testNothingElseIsHandedOff() {
+        for url in ["https://hub.example.com/", "https://hub.example.com/roadmap", "https://other.example.com/m", "http://hub.example.com/m",
+                    "https://hub.example.com:8443/m", "https://hub.example.com/m?next=/admin"] {
+            XCTAssertNil(HubView.handoffURL(URL(string: url), hub: hub), url)
+        }
+        XCTAssertNil(HubView.handoffURL(nil, hub: hub))
+    }
 }
