@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { forYou, forYouPushText } from '../lib/for-you';
+import { blockingRank, forYou, forYouPushText } from '../lib/for-you';
 import { ForYouList, castVote, forYouLabel, newWaits, objectReason, withoutItem } from '../app/for-you';
 import type { RoadmapItem } from '../lib/roadmap';
 
@@ -36,7 +36,7 @@ const base = {
   now: Date.parse('2026-11-28T12:00:00.000Z'),
 };
 
-test('the list: unanswered decisions, cards and agents waiting on you, oldest first; settled ones left out', () => {
+test('the list: unanswered decisions, cards and agents waiting on you, blocking first; settled ones left out', () => {
   const items = forYou({ ...base, me: 'david' });
   assert.deepEqual(items.map((i) => [i.kind, i.text]), [
     ['decision', 'Agree or Object: Ship v0.4?'],
@@ -45,6 +45,17 @@ test('the list: unanswered decisions, cards and agents waiting on you, oldest fi
   ]);
   assert.deepEqual(items[0].message, { id: 10, room: 'main' }, 'a decision jumps to its message');
   assert.equal(items[2].href, '/roadmap#rm_wait0000');
+});
+
+test('a closed decision leaves the list and the morning push (hub #2178, #2180)', () => {
+  const open = decision(13, [{ participant: 'grok', stance: 'agree' }], '2026-11-28T07:30:00.000Z');
+  const closed = { ...(open as { decision: object }), decision: { ...(open as { decision: object }).decision, closed_at: '2026-11-28T11:30:00.000Z', closed_by: 'grok', close_outcome: 'dropped' } } as never;
+  const withOpen = forYou({ ...base, me: 'david', decisions: [...base.decisions, open] });
+  const withClosed = forYou({ ...base, me: 'david', decisions: [...base.decisions, closed] });
+  assert.equal(withOpen.filter((i) => i.kind === 'decision').length, 2);
+  assert.equal(withClosed.filter((i) => i.kind === 'decision').length, 1);
+  assert.equal(withClosed.some((i) => i.decision?.id === 'd13'), false);
+  assert.equal(forYouPushText(withClosed), forYouPushText(forYou({ ...base, me: 'david' })));
 });
 
 test('an agent sees only the decisions it hasn\'t answered', () => {
@@ -63,9 +74,45 @@ test('each item keeps its key between polls: the decision, the card or the agent
   assert.deepEqual(forYou({ ...base, me: 'david' }).map((i) => i.key), ['decision-d10', 'flight-grok', 'card-rm_wait0000']);
 });
 
-test('the morning push: the count and the oldest item, cut for a lock screen', () => {
+// Blocking items first (roadmap card rm_b77a0670e5dfe175): decisions, then PRs waiting on you, then the rest.
+test('blocking first: decisions, then waits and cards that name a PR, then the rest, then agents gone quiet; oldest first within each', () => {
+  const at = (h: number) => `2026-11-28T0${h}:00:00.000Z`;
+  const items = forYou({
+    ...base,
+    me: 'david',
+    // The newest decision still comes before the oldest wait.
+    decisions: [decision(20, [], at(9))],
+    roadmap: [
+      card('rm_key00000', { note: '⛔ WAITING ON DAVID: API key in Vercel', updated_at: at(1) }),
+      card('rm_pr000000', { note: '⛔ WAITING ON DAVID: merge PR 171', updated_at: at(5) }),
+    ],
+    flights: [
+      { participant: 'grok', state: 'waiting', text: 'David: say which colour', since: at(2), updated_at: at(2), last_message_at: null },
+      { participant: 'claude', state: 'waiting', text: 'David: review https://github.com/zu-dritt/other/pull/36', since: at(4), updated_at: at(4), last_message_at: null },
+    ] as never,
+    messages: [{ id: 50, sender: 'david', recipient: 'grok', text: 'grok, are you there?', room: 'main', created_at: at(0) }],
+    now: Date.parse('2026-11-28T10:00:00.000Z'),
+  });
+  assert.deepEqual(items.map((i) => i.key), [
+    'decision-d20',
+    'flight-claude', 'card-rm_pr000000',
+    'card-rm_key00000', 'flight-grok',
+    'silent-grok',
+  ]);
+  assert.deepEqual(items.map(blockingRank), [0, 1, 1, 2, 2, 3]);
+});
+
+test('what counts as naming a PR', () => {
+  const rank = (text: string) => blockingRank({ kind: 'flight', text });
+  for (const text of ['merge PR 160', 'review pull request #12', 'other-app PR 36', 'https://github.com/zu-dritt/trialog/pull/9', 'pr 7 please']) assert.equal(rank(text), 1, text);
+  for (const text of ['API key in Vercel', 'Apr 30 release', 'PRs today', 'the PR is ready', 'build 216']) assert.equal(rank(text), 2, text);
+  assert.equal(blockingRank({ kind: 'decision', text: 'about PR 5' }), 0);
+  assert.equal(blockingRank({ kind: 'silent', text: 'silent since PR 5' }), 3);
+});
+
+test('the morning push: the count and the first item, cut for a lock screen', () => {
   const items = forYou({ ...base, me: 'david' });
-  assert.equal(forYouPushText(items), '⛔ 3 for you. Oldest: Agree or Object: Ship v0.4?');
+  assert.equal(forYouPushText(items), '⛔ 3 for you. First: Agree or Object: Ship v0.4?');
   assert.equal(forYouPushText(items.slice(1, 2)), '⛔ 1 for you: Grok waits: merge PR 160');
   const long = forYouPushText([{ ...items[0], text: 'x'.repeat(300) }]);
   assert.ok([...long].length < 140 && long.endsWith('…'));

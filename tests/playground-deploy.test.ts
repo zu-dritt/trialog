@@ -1,7 +1,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -174,6 +174,81 @@ test('deploy arguments are preview-only, carry the commit subject, and leave sec
   assert.deepEqual(alias, ['alias', 'set', 'https://collab-hub-abc123.vercel.app', 'collab-hub-git-playground-amberleaf.vercel.app', '--scope', 'amberleaf']);
   const itself = run(['print-alias-args', 'https://collab-hub-git-playground-amberleaf.vercel.app']);
   assert.equal(itself.status, 1, itself.text);
+});
+
+test('matching org and project skip link, a different id refuses, and absent ids do not still link', () => {
+  const bin = mkdtempSync(path.join(tmpdir(), 'trialog-vercel-stub-'));
+  const marker = path.join(bin, 'called');
+  const stub = path.join(bin, 'vercel');
+  writeFileSync(stub, `#!/usr/bin/env node\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(' ') + '\\n');\n`);
+  chmodSync(stub, 0o755);
+  const token = 'SENTINEL-KEY-MATERIAL-0123456789';
+
+  function plan(ids: { org?: string; project?: string }) {
+    const extra: Record<string, string> = {
+      PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
+      VERCEL_TOKEN: token,
+    };
+    if (ids.org !== undefined) extra.VERCEL_ORG_ID = ids.org;
+    if (ids.project !== undefined) extra.VERCEL_PROJECT_ID = ids.project;
+    const childEnv = env(extra);
+    if (ids.org === undefined) delete childEnv.VERCEL_ORG_ID;
+    if (ids.project === undefined) delete childEnv.VERCEL_PROJECT_ID;
+    const result = spawnSync(process.execPath, [script, 'link-plan'], { cwd: root, encoding: 'utf8', env: childEnv });
+    const called = existsSync(marker) ? readFileSync(marker, 'utf8') : '';
+    if (existsSync(marker)) rmSync(marker);
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr, text: `${result.stdout}${result.stderr}`, called };
+  }
+
+  const skipped = plan({ org: ORG, project: PROJECT });
+  assert.equal(skipped.status, 0, skipped.text);
+  assert.equal(skipped.stdout, 'vercel: link skipped because org and project were already set\n');
+  assert.equal(skipped.stderr, '');
+  assert.equal(skipped.called, '');
+  assert.equal(skipped.text.includes(ORG), false);
+  assert.equal(skipped.text.includes(PROJECT), false);
+  assert.equal(skipped.text.includes(token), false);
+
+  for (const ids of [
+    {},
+    { org: ORG },
+    { project: PROJECT },
+    { org: '', project: PROJECT },
+    { org: '   ', project: PROJECT },
+    { org: ORG, project: '' },
+  ]) {
+    const missing = plan(ids);
+    assert.equal(missing.status, 1, missing.text);
+    assert.equal(missing.stdout, '');
+    assert.match(missing.stderr, /^refusing: VERCEL_ORG_ID or VERCEL_PROJECT_ID is missing; not deploying\n$/);
+    assert.equal(missing.called, '');
+    assert.equal(missing.text.includes('vercel: deploying'), false);
+    assert.equal(missing.text.includes('link skipped'), false);
+    assert.equal(missing.text.includes(token), false);
+  }
+
+  const wrongOrg = plan({ org: token, project: PROJECT });
+  assert.equal(wrongOrg.status, 1, wrongOrg.text);
+  assert.match(wrongOrg.stderr, /^refusing: VERCEL_ORG_ID or VERCEL_PROJECT_ID is not the amberleaf collab-hub project; not deploying\n$/);
+  assert.equal(wrongOrg.called, '');
+  assert.equal(wrongOrg.text.includes(token), false);
+  assert.equal(wrongOrg.text.includes(ORG), false);
+  assert.equal(wrongOrg.text.includes(PROJECT), false);
+
+  const wrongProject = plan({ org: ORG, project: 'prj_not_collab_hub' });
+  assert.equal(wrongProject.status, 1, wrongProject.text);
+  assert.match(wrongProject.stderr, /not the amberleaf collab-hub project/);
+  assert.equal(wrongProject.called, '');
+  assert.equal(wrongProject.text.includes('prj_not_collab_hub'), false);
+
+  const source = readFileSync(script, 'utf8');
+  const runBody = source.slice(source.indexOf('async function run()'), source.indexOf('async function command('));
+  const planAt = runBody.indexOf('applyLinkPlan()');
+  const deployAt = runBody.indexOf('deployArgs(');
+  assert.ok(planAt > 0 && deployAt > planAt);
+  assert.equal(runBody.includes('runVercel(linkArgs())'), false);
+  assert.equal(runBody.includes('vercel link failed'), false);
+  rmSync(bin, { recursive: true, force: true });
 });
 
 test('the deployment URL parser ignores the stable Playground alias', () => {
@@ -450,6 +525,10 @@ test('the workflow stays off the pull request triggers and does not deploy produ
   assert.equal(yaml.includes('PLAYGROUND_AUTODEPLOY=true'), false);
   assert.equal(yaml.includes("PLAYGROUND_AUTODEPLOY: 'true'"), false);
   assert.match(yaml, /fetch-depth: 0/);
+  assert.match(yaml, /ref: playground/);
+  assert.ok(yaml.indexOf('ref: playground') < yaml.indexOf('node scripts/playground-deploy.js run'));
+  assert.match(yaml, new RegExp(`VERCEL_ORG_ID: ${ORG}`));
+  assert.match(yaml, new RegExp(`VERCEL_PROJECT_ID: ${PROJECT}`));
   assert.match(yaml, /contents: read/);
   assert.match(yaml, /actions: read/);
   assert.equal(yaml.includes('pull-requests:'), false);

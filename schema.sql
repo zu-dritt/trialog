@@ -357,3 +357,11 @@ CREATE TABLE IF NOT EXISTS roadmap_picks (
      item_id      TEXT NOT NULL REFERENCES roadmap_items (id) ON DELETE CASCADE,
      picked_at    TIMESTAMPTZ NOT NULL DEFAULT now()
    );
+
+ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
+
+ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS closed_by TEXT CONSTRAINT decision_cards_closed_by_shape CHECK (closed_by ~ '^[a-z][a-z0-9-]{0,23}$');
+
+ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS close_outcome TEXT CONSTRAINT decision_cards_close_outcome_check CHECK (close_outcome IN ('done', 'dropped'));
+
+ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS close_note TEXT CONSTRAINT decision_cards_close_note_length CHECK (char_length(close_note) <= 200);

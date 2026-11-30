@@ -2,7 +2,7 @@
 
 // The bar at the top of a pane. It used to list every pinned message, and the list kept growing.
 // Now only the decisions that still wait for agreement stand there, one line each. Everything
-// else (decisions everyone has agreed, and the other pinned messages) folds into one small button
+// else (decisions everyone has agreed or someone closed, and the other pinned messages) folds into one small button
 // at the right: «📌 3 pinned · ✓ 2 decided ▾». A click opens a short list of them; Escape or a press anywhere else closes it.
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Message } from '../lib/core';
@@ -22,7 +22,7 @@ export function cardIsAgreed(card: Pick<DecisionCard, 'agreed_at' | 'positions'>
 export interface PinnedSplit {
   /** Pinned messages with a decision card that is not agreed yet: these stand in the bar. */
   open: Message[];
-  /** Pinned messages with an agreed decision card. */
+  /** Pinned messages with an agreed or a closed decision card (a closed card waits on nobody, hub #2187). */
   decided: Message[];
   /** Every other pinned message, a DECISION: line without a card among them. */
   pinned: Message[];
@@ -33,7 +33,7 @@ export function splitPinned(list: readonly Message[], roster: readonly string[])
   const split: PinnedSplit = { open: [], decided: [], pinned: [] };
   for (const m of list) {
     if (!m.decision) split.pinned.push(m);
-    else if (cardIsAgreed(m.decision, roster)) split.decided.push(m);
+    else if (m.decision.closed_at || cardIsAgreed(m.decision, roster)) split.decided.push(m);
     else split.open.push(m);
   }
   return split;
@@ -76,7 +76,9 @@ export function FoldedList({ id, decided, pinned, names, color, shown, onJump }:
             {decided.map((m) => (
               <li key={m.id} className="truncate">
                 <a href={`#m-${m.id}`} className={LINK} onClick={(e) => jump(e, m.id)}>{m.decision?.prompt || firstLine(m, 160)}</a>
-                {m.decision && agreedWhen(m.decision) && <span className="text-xs text-muted"> · agreed {agreedWhen(m.decision)}</span>}
+                {m.decision?.closed_at
+                  ? <span className="text-xs text-muted"> · closed · {m.decision.close_outcome ?? 'done'}</span>
+                  : m.decision && agreedWhen(m.decision) && <span className="text-xs text-muted"> · agreed {agreedWhen(m.decision)}</span>}
               </li>
             ))}
           </ul>

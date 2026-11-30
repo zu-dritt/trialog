@@ -109,6 +109,7 @@ const openCard = (positions: DecisionCard['positions'] = []): DecisionCard => ({
   prompt: 'Ship the card itself?',
   created_at: '2026-11-26T06:00:00.000Z',
   agreed_at: null,
+  closed_at: null, closed_by: null, close_outcome: null, close_note: null,
   positions,
 });
 
@@ -169,4 +170,20 @@ test('the card shows which answer the reader gave: that button is the chosen one
   const others = answers(view([{ participant: 'david', stance: 'object', note: 'Too early.', updated_at: at }], 'grok'));
   assert.equal(others['Agree'].pressed, 'false');
   assert.equal(others['Object, and say why'].pressed, 'false');
+});
+
+test('a closed card shows a muted «Closed · done» line and no answers; Close shows only for those allowed', () => {
+  const closed: DecisionCard = { ...openCard(), closed_at: '2026-11-30T06:00:00.000Z', closed_by: 'grok', close_outcome: 'done', close_note: 'shipped' };
+  const html = renderToStaticMarkup(<DecisionCardView card={closed} me="david" participants={PARTICIPANTS} onPosition={() => {}} onClose={() => {}} />);
+  assert.match(html, /data-testid="decision-closed"[^>]*>Closed · done by Grok: shipped</);
+  assert.match(html, /opacity-70/, 'muted');
+  assert.doesNotMatch(html, />Agree</, 'no Agree on a closed card');
+  assert.doesNotMatch(html, />Close…</, 'no Close on a closed card');
+
+  const open = (me: string, recipient: string | null) =>
+    renderToStaticMarkup(<DecisionCardView card={openCard()} me={me} recipient={recipient} participants={PARTICIPANTS} onPosition={() => {}} onClose={() => {}} />);
+  assert.match(open('david', 'grok'), />Close…</, 'the creator');
+  assert.match(open('grok', 'grok'), />Close…</, 'the addressee');
+  assert.doesNotMatch(open('claude', 'grok'), />Close…</, 'another agent');
+  assert.doesNotMatch(renderToStaticMarkup(<DecisionCardView card={openCard()} me="david" participants={PARTICIPANTS} />), />Close…</, 'no handler, no button');
 });
