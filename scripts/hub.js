@@ -642,13 +642,13 @@ async function main() {
     }
     const note = args.slice(2).join(' ').trim();
     if ([...note].length > 200) fail('close: the note is at most 200 characters');
-    const { decision, reply } = await (await call(`/api/decisions/${id}/close`, {
+    const { decision } = await (await call(`/api/decisions/${id}/close`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(note ? { outcome, note } : { outcome }),
     })).json();
-    if (opts.json) console.log(JSON.stringify({ decision, reply }));
-    else console.log(`closed ${id} as ${outcome}${reply ? ` (#${reply.id})` : ''}`);
+    if (opts.json) console.log(JSON.stringify({ decision }));
+    else console.log(`closed ${id} as ${outcome}`);
     return;
   }
 

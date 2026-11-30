@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { parseDecisionClose } from '../lib/core';
-import { decisionCloseText, type Participant } from '../lib/shared';
+import type { Participant } from '../lib/shared';
 import { canCloseDecision, closedLine, decisionIsOpen, waitingOnMe } from '../lib/open-decisions';
 import { DecisionError, SCHEMA_SQL, createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 
@@ -59,9 +59,7 @@ test('parseDecisionClose takes done or dropped and an optional one-line note of 
   assert.equal(parseDecisionClose([]).ok, false);
 });
 
-test('the reply and the muted line say how, by whom and why', () => {
-  assert.equal(decisionCloseText('done', 'scout', 'shipped in PR 12'), 'Closed as done by scout: shipped in PR 12');
-  assert.equal(decisionCloseText('dropped', 'ana', null), 'Closed as dropped by ana.');
+test('the muted line says how, by whom and why', () => {
   assert.equal(closedLine({ close_outcome: 'done', closed_by: 'ana', close_note: null }, PEOPLE), 'Closed · done by Orchestrator');
   assert.equal(closedLine({ close_outcome: 'dropped', closed_by: 'scout', close_note: 'not needed' }, PEOPLE), 'Closed · dropped by Scout: not needed');
 });
@@ -93,26 +91,23 @@ const stores: [string, () => Promise<Store>][] = [
 ];
 
 for (const [name, make] of stores) {
-  test(`${name}: closing sets who, how and why, posts one reply in the thread, and the open list leaves it out`, async () => {
+  test(`${name}: closing sets who, how and why in place, posts no message, and the open list leaves it out`, async () => {
     const store = await make();
     const created = must(await store.createDecision({ creator: 'scout', prompt: 'Ship the chip?', recipient: 'ana' }, NAMES));
     const other = must(await store.createDecision({ creator: 'quill', prompt: 'Rename the room?' }, NAMES));
     assert.equal(created.decision.closed_at, null);
     assert.equal(created.decision.close_outcome, null);
+    const before = await store.list({ limit: 100 });
 
     const result = await store.closeDecision(created.decision.id, 'scout', 'done', 'shipped in PR 12', PEOPLE);
-    assert.equal(result.status, 'ok');
-    if (result.status !== 'ok') return;
     assert.ok(result.decision.closed_at);
     assert.equal(result.decision.closed_by, 'scout');
     assert.equal(result.decision.close_outcome, 'done');
     assert.equal(result.decision.close_note, 'shipped in PR 12');
     assert.equal(result.message.id, created.message.id);
     assert.equal(result.message.decision?.close_outcome, 'done', 'the message carries the closed card');
-    assert.equal(result.reply.text, 'Closed as done by scout: shipped in PR 12');
-    assert.equal(result.reply.sender, 'scout');
-    assert.equal(result.reply.reply_to, created.message.id);
-    assert.equal(result.reply.room, created.message.room);
+    const after = await store.list({ limit: 100 });
+    assert.deepEqual(after.map((m) => m.id), before.map((m) => m.id), 'no reply is posted (hub #2180)');
 
     const ids = (cards: { id: string }[]) => cards.map((c) => c.id);
     assert.deepEqual(ids(await store.listDecisions(null, 'open')), [other.decision.id]);
@@ -134,8 +129,7 @@ for (const [name, make] of stores) {
     assert.equal((await store.list({ limit: 100 })).length, before.length, 'a refused close posts nothing');
 
     const closed = await store.closeDecision(toAna.decision.id, 'ana', 'dropped', null, PEOPLE);
-    assert.equal(closed.status, 'ok');
-    if (closed.status === 'ok') assert.equal(closed.reply.text, 'Closed as dropped by ana.');
+    assert.equal(closed.decision.close_outcome, 'dropped');
     await assert.rejects(
       () => store.closeDecision(toAna.decision.id, 'scout', 'done', null, PEOPLE),
       (e: unknown) => e instanceof DecisionError && e.reason === 'closed',
@@ -151,7 +145,7 @@ for (const [name, make] of stores) {
 
     // The addressee of an agent-addressed card may close it too.
     const toQuill = must(await store.createDecision({ creator: 'scout', prompt: 'Review it?', recipient: 'quill' }, NAMES));
-    assert.equal((await store.closeDecision(toQuill.decision.id, 'quill', 'done', null, PEOPLE)).status, 'ok');
+    assert.equal((await store.closeDecision(toQuill.decision.id, 'quill', 'done', null, PEOPLE)).decision.closed_by, 'quill');
   });
 
   test(`${name}: closing a card changes the decisions fingerprint, so the live stream sends it`, async () => {
@@ -162,11 +156,14 @@ for (const [name, make] of stores) {
     assert.notEqual((await store.version()).decisions, before);
   });
 
-  test(`${name}: closing is rate-limited like a post`, async () => {
+  test(`${name}: seventeen closes in a row post nothing, so the loop guard never trips`, async () => {
     const store = await make();
-    const created = must(await store.createDecision({ creator: 'scout', prompt: 'Go?' }, NAMES));
-    assert.deepEqual(await store.closeDecision(created.decision.id, 'scout', 'done', null, PEOPLE, 1), { status: 'rate_limited' });
-    assert.equal((await store.listDecisions(null, 'open')).length, 1, 'still open');
+    const cards = [];
+    for (let i = 0; i < 17; i++) cards.push(must(await store.createDecision({ creator: 'scout', prompt: `Card ${i}?` }, NAMES, 100)));
+    const before = (await store.list({ limit: 100 })).length;
+    for (const c of cards) await store.closeDecision(c.decision.id, 'ana', 'dropped', null, PEOPLE);
+    assert.equal((await store.list({ limit: 100 })).length, before);
+    assert.equal((await store.listDecisions(null, 'open')).length, 0);
   });
 }
 
@@ -223,12 +220,12 @@ test('API: POST /api/decisions/<id>/close, 403 for others, 409 twice, and GET ?s
 
   const ok = await close(decision.id, 'ana', { outcome: 'done', note: 'shipped', closed_by: 'scout' });
   assert.equal(ok.status, 200);
-  const body = await ok.json() as { decision: { closed_at: string | null; closed_by: string; close_outcome: string; close_note: string }; reply: { text: string } };
+  const body = await ok.json() as { decision: { closed_at: string | null; closed_by: string; close_outcome: string; close_note: string }; reply?: unknown };
   assert.ok(body.decision.closed_at);
   assert.equal(body.decision.closed_by, 'ana', 'who closed comes from the token');
   assert.equal(body.decision.close_outcome, 'done');
   assert.equal(body.decision.close_note, 'shipped');
-  assert.equal(body.reply.text, 'Closed as done by ana: shipped');
+  assert.equal(body.reply, undefined, 'no reply message (hub #2180)');
 
   assert.equal((await close(decision.id, 'scout', { outcome: 'dropped' })).status, 409);
   const stance = await positionRoute.PUT(req(`/api/decisions/${decision.id}`, 'ana', { method: 'PUT', body: JSON.stringify({ stance: 'agree' }) }), params(decision.id));

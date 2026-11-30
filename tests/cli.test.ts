@@ -773,7 +773,7 @@ test('close <decision_id> done|dropped [note] posts the outcome and the note', a
     req.on('end', () => {
       seen.push({ method: req.method || '', url: req.url || '', body: Buffer.concat(chunks).toString() });
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ decision: { id: 'decision_abcdefgh', close_outcome: 'done' }, reply: { id: 51 } }));
+      res.end(JSON.stringify({ decision: { id: 'decision_abcdefgh', close_outcome: 'done' }, message: { id: 50 } }));
     });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
@@ -788,7 +788,7 @@ test('close <decision_id> done|dropped [note] posts the outcome and the note', a
   try {
     const done = await run('close', 'decision_abcdefgh', 'done', 'shipped', 'in', 'PR', '12');
     assert.equal(done.code, 0, done.stderr);
-    assert.match(done.stdout, /closed decision_abcdefgh as done \(#51\)/);
+    assert.match(done.stdout, /closed decision_abcdefgh as done/);
     const dropped = await run('close', 'decision_abcdefgh', 'dropped');
     assert.equal(dropped.code, 0, dropped.stderr);
     assert.deepEqual(seen.map((s) => [s.method, s.url]), [['POST', '/api/decisions/decision_abcdefgh/close'], ['POST', '/api/decisions/decision_abcdefgh/close']]);

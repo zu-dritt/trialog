@@ -47,6 +47,17 @@ test('the list: unanswered decisions, cards and agents waiting on you, oldest fi
   assert.equal(items[2].href, '/roadmap#rm_wait0000');
 });
 
+test('a closed decision leaves the list and the morning push (hub #2178, #2180)', () => {
+  const open = decision(13, [{ participant: 'grok', stance: 'agree' }], '2026-11-28T07:30:00.000Z');
+  const closed = { ...(open as { decision: object }), decision: { ...(open as { decision: object }).decision, closed_at: '2026-11-28T11:30:00.000Z', closed_by: 'grok', close_outcome: 'dropped' } } as never;
+  const withOpen = forYou({ ...base, me: 'david', decisions: [...base.decisions, open] });
+  const withClosed = forYou({ ...base, me: 'david', decisions: [...base.decisions, closed] });
+  assert.equal(withOpen.filter((i) => i.kind === 'decision').length, 2);
+  assert.equal(withClosed.filter((i) => i.kind === 'decision').length, 1);
+  assert.equal(withClosed.some((i) => i.decision?.id === 'd13'), false);
+  assert.equal(forYouPushText(withClosed), forYouPushText(forYou({ ...base, me: 'david' })));
+});
+
 test('an agent sees only the decisions it hasn\'t answered', () => {
   const items = forYou({ ...base, me: 'claude' });
   assert.deepEqual(items.map((i) => i.kind), ['decision', 'decision']);

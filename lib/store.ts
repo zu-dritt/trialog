@@ -10,7 +10,7 @@ import { MAX_SCALE, validScale } from './shared';
 import {
   MAIN_ROOM, MAX_ROOMS, ROOM_NAME_MAX_LENGTH,
   MAX_ATTACHMENT_BYTES, NAME_PATTERN, ORPHAN_MAX_AGE_MS, RATE_LIMIT_PER_MIN, RECENTLY_CLOSED_MS, UPLOADS_PER_HOUR, WAKE_TEST_PER_MIN, welcomeText,
-  pollResultText, decisionIsAgreed, decisionPositionText, decisionCloseText,
+  pollResultText, decisionIsAgreed, decisionPositionText,
   type Attachment, type Author, type DecisionCard, type DecisionCloseOutcome, type DecisionPosition, type DecisionStance, type ImageType, type Flight, type FlightState, type Message, type ParticipantStatus, type Poll, type Reaction, type ReadPosition, type Room, type Sender,
 } from './core';
 import { decisionSqlPattern, isDecision } from './decision';
@@ -468,12 +468,12 @@ export interface Store {
    */
   recordDecisionPosition(cardId: string, participant: Sender, stance: DecisionStance, note: string | null, roster: readonly string[], limitPerMin?: number, participants?: readonly Participant[]): Promise<{ status: 'ok'; decision: DecisionCard; message: Message; reply: Message | null } | { status: 'rate_limited' }>;
   /**
-   * Closes a card as done or dropped (hub #2178), with an optional note, and posts one reply in its
-   * thread («Closed as done by claude: …»). Allowed for the card's creator, its addressee and any
-   * human participant (`canCloseDecision`); throws DecisionError 'close forbidden' otherwise and
-   * 'closed' when it is closed already. Returns rate_limited like a post.
+   * Closes a card as done or dropped (hub #2178, #2180), with an optional note. The card changes in
+   * place: no message is posted, so closing many cards in a row never trips the loop guard. Allowed
+   * for the card's creator, its addressee and any human participant (`canCloseDecision`); throws
+   * DecisionError 'close forbidden' otherwise and 'closed' when it is closed already.
    */
-  closeDecision(cardId: string, participant: Sender, outcome: DecisionCloseOutcome, note: string | null, participants: readonly Participant[], limitPerMin?: number): Promise<{ status: 'ok'; decision: DecisionCard; message: Message; reply: Message } | { status: 'rate_limited' }>;
+  closeDecision(cardId: string, participant: Sender, outcome: DecisionCloseOutcome, note: string | null, participants: readonly Participant[]): Promise<{ decision: DecisionCard; message: Message }>;
   /** Every decision card of one room, or of every room when none is named. For since-poll. `status` keeps only open or only closed cards. */
   listDecisions(room?: string | null, status?: DecisionListStatus | null): Promise<DecisionCard[]>;
   /**
@@ -2300,11 +2300,9 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
         return { status: 'ok' as const, decision: fresh, message: toMessage(row), reply: { ...toMessage(inserted[0]), attachments: [], poll: null, decision: null, reactions: [] } };
       });
     },
-    async closeDecision(cardId, participant, outcome, note, participants, limitPerMin = RATE_LIMIT_PER_MIN) {
+    async closeDecision(cardId, participant, outcome, note, participants) {
       await ensure();
       return db.transaction(async (tx) => {
-        // The same message lock as a post, so the reply is id-ordered and rate-limited like one.
-        await tx.query(`SELECT pg_advisory_xact_lock(${LOCK_ID})`, []);
         const [card] = await tx.query(`SELECT id, message_id, creator, closed_at FROM decision_cards WHERE id = $1::text FOR UPDATE`, [cardId]);
         if (!card) throw new DecisionError('not found');
         const [messageRow] = await tx.query(`SELECT recipient FROM messages WHERE id = $1::bigint`, [card.message_id]);
@@ -2313,27 +2311,15 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
           throw new DecisionError('close forbidden');
         }
         if (card.closed_at) throw new DecisionError('closed');
-        const [{ n }] = await tx.query(
-          `SELECT count(*)::int AS n FROM messages WHERE sender = $1::text AND created_at > now() - interval '60 seconds'`,
-          [participant],
-        );
-        if ((n as number) >= limitPerMin) return { status: 'rate_limited' as const };
         await tx.query(
           `UPDATE decision_cards SET closed_at = now(), closed_by = $2::text, close_outcome = $3::text, close_note = $4::text WHERE id = $1::text`,
           [cardId, participant, outcome, note],
-        );
-        // The reply is in the card's thread, so it is in the card's room.
-        const inserted = await tx.query(
-          `INSERT INTO messages (sender, recipient, text, reply_to, room)
-           VALUES ($1::text, NULL, $2::text, $3::bigint, (SELECT room FROM messages WHERE id = $3::bigint))
-           RETURNING ${BASE_COLS}`,
-          [participant, decisionCloseText(outcome, participant, note), card.message_id],
         );
         const [freshCard] = await tx.query(`SELECT ${DECISION_JSON} AS decision FROM decision_cards c WHERE c.id = $1::text`, [cardId]);
         const [row] = await tx.query(`SELECT ${COLS} FROM messages WHERE id = $1::bigint`, [card.message_id]);
         const fresh = toDecision(freshCard.decision);
         if (!fresh) throw new DecisionError('not found');
-        return { status: 'ok' as const, decision: fresh, message: toMessage(row), reply: { ...toMessage(inserted[0]), attachments: [], poll: null, decision: null, reactions: [] } };
+        return { decision: fresh, message: toMessage(row) };
       });
     },
     async listDecisions(room = null, status = null) {
@@ -3163,7 +3149,7 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       });
       return { status: 'ok' as const, decision: assembleDecision(row), message: copy(message), reply: copy(reply) };
     },
-    async closeDecision(cardId, participant, outcome, note, participants, limitPerMin = RATE_LIMIT_PER_MIN) {
+    async closeDecision(cardId, participant, outcome, note, participants) {
       shaped(participant);
       const row = decisionRows.get(cardId);
       if (!row) throw new DecisionError('not found');
@@ -3171,18 +3157,8 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       if (!message) throw new DecisionError('not found');
       if (!canCloseDecision(participant, row, message.recipient, participants)) throw new DecisionError('close forbidden');
       if (row.closed_at) throw new DecisionError('closed');
-      const cutoff = now() - 60_000;
-      const recent = rows.filter((m) => m.sender === participant && Date.parse(m.created_at) > cutoff).length;
-      if (recent >= limitPerMin) return { status: 'rate_limited' as const };
       Object.assign(row, { closed_at: timestamp(), closed_by: participant, close_outcome: outcome, close_note: note ?? null });
-      const reply = push({
-        sender: participant,
-        recipient: null,
-        text: decisionCloseText(outcome, participant, note),
-        reply_to: row.message_id,
-        room: message.room,
-      });
-      return { status: 'ok' as const, decision: assembleDecision(row), message: copy(message), reply: copy(reply) };
+      return { decision: assembleDecision(row), message: copy(message) };
     },
     async listDecisions(room = null, status = null) {
       return [...decisionRows.values()]
