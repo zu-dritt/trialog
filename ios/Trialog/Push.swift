@@ -26,6 +26,38 @@ enum Push {
         }
     }
 
+    /// Where a tap on a push opens (card rm_64834d23d06f4952): the hub sends `open`, a path on its
+    /// phone page («/m?screen=decision:dc_1», «/m?msg=42», «/m»). Only that path is taken from the push;
+    /// the hub is always the one this phone signed in to, so a push can't send the app elsewhere.
+    static func openURL(userInfo: [AnyHashable: Any], hub: URL) -> URL? {
+        guard let open = userInfo["open"] as? String, open.count <= 200 else { return nil }
+        let parts = open.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.first.map(String.init) == "/\(HubView.phonePath)" else { return nil }
+        let query = parts.count > 1 ? String(parts[1]) : nil
+        // A plain query: letters, digits and the few marks the hub's links use. No «#», «/», backslash or spaces.
+        if let query, query.isEmpty || query.contains(where: { !($0.isLetter || $0.isNumber || "=&_%-.:".contains($0)) }) || !query.allSatisfy(\.isASCII) {
+            return nil
+        }
+        guard var components = URLComponents(url: HubView.phoneURL(hub), resolvingAgainstBaseURL: false) else { return nil }
+        components.percentEncodedQuery = query
+        return components.url
+    }
+
+    /// A tapped push's place, kept until the hub's page can open it: right away when it shows, or
+    /// when it loads after Face ID or a cold start (HubView takes it).
+    @MainActor private static var pendingOpen: URL?
+
+    @MainActor static func open(_ url: URL) {
+        pendingOpen = url
+        NotificationCenter.default.post(name: .trialogOpen, object: nil)
+    }
+
+    /// The place to open, once: nil when none is waiting.
+    @MainActor static func takePendingOpen() -> URL? {
+        defer { pendingOpen = nil }
+        return pendingOpen
+    }
+
     /// The device token as the hex text APNs expects.
     static func hex(_ token: Data) -> String { token.map { String(format: "%02x", $0) }.joined() }
 
@@ -81,5 +113,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// While the app is open, a push still shows and chimes: the hub page may be in another room.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .sound, .list]
+    }
+
+    /// A tap on a push: open the decision, the message or the tab it is about, on this phone's hub.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let account = AccountStore.load(),
+              let url = Push.openURL(userInfo: response.notification.request.content.userInfo, hub: account.hubURL) else { return }
+        await Push.open(url)
     }
 }

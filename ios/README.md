@@ -24,6 +24,10 @@ comes along; the app adds what a page can't do:
 - **Push:** the app asks once, gets the phone's push address from Apple, and gives it to the hub
   (`POST /api/push/devices`, with `env` `sandbox` for Xcode builds and `production` for TestFlight,
   and the app's `bundle_id`). The hub sends a push when a message is for you or something waits on you.
+  A tap opens the place the push is about: the hub sends `open`, a path on its phone page
+  (`/m?screen=decision:…`, `/m?msg=42`, `/m?tab=roadmap`, `/m`), and the app opens it on the hub it
+  signed in to, never another address. Pushes stack by level (`thread-id`), and a quiet one goes at
+  Apple's low priority (5).
 - **Links** to other sites open in Safari; the hub and the roadmap stay in the app.
 
 Phase 2 (playground #1178):

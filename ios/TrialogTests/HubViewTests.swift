@@ -20,6 +20,30 @@ final class HubViewTests: XCTestCase {
         XCTAssertFalse(HubView.isPhonePage(nil))
     }
 
+    /// A tapped push opens its place on this phone's hub (card rm_64834d23d06f4952).
+    func testATappedPushOpensItsPlaceOnThisHub() {
+        XCTAssertEqual(Push.openURL(userInfo: ["open": "/m?screen=decision%3Adc_31"], hub: hub)?.absoluteString, "https://hub.example.com/m?screen=decision%3Adc_31")
+        XCTAssertEqual(Push.openURL(userInfo: ["open": "/m?msg=42"], hub: hub)?.absoluteString, "https://hub.example.com/m?msg=42")
+        XCTAssertEqual(Push.openURL(userInfo: ["open": "/m?tab=roadmap"], hub: URL(string: "http://localhost:3000/")!)?.absoluteString, "http://localhost:3000/m?tab=roadmap")
+        XCTAssertEqual(Push.openURL(userInfo: ["open": "/m", "level": "needs-you"], hub: hub)?.absoluteString, "https://hub.example.com/m")
+    }
+
+    func testAPushCanNotSendTheAppElsewhere() {
+        for open in ["https://evil.example.com/m", "//evil.example.com/m", "/roadmap", "/m/../admin", "/mail", "/m?x=1#frag", "/m?x=a b", "/m?next=/admin", "/m?", "m?msg=1", "/m?x=\\evil"] {
+            XCTAssertNil(Push.openURL(userInfo: ["open": open], hub: hub), open)
+        }
+        XCTAssertNil(Push.openURL(userInfo: [:], hub: hub), "an older hub sends no place")
+        XCTAssertNil(Push.openURL(userInfo: ["open": 42], hub: hub))
+        XCTAssertNil(Push.openURL(userInfo: ["open": "/m?" + String(repeating: "a", count: 300)], hub: hub))
+    }
+
+    @MainActor func testATappedPlaceIsOpenedOnce() {
+        let url = URL(string: "https://hub.example.com/m?msg=7")!
+        Push.open(url)
+        XCTAssertEqual(Push.takePendingOpen(), url)
+        XCTAssertNil(Push.takePendingOpen(), "taken once, so a later start opens the phone page")
+    }
+
     func testAHubWithoutThePhonePageOpensItsOwnPage() {
         XCTAssertEqual(HubView.fallback(for: URL(string: "https://hub.example.com/m"), status: 404, hub: hub), hub)
     }

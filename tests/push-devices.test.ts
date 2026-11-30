@@ -14,6 +14,7 @@ import {
   notifyForYou,
   notifyPushForFlight,
   notifyPushForMessage,
+  openPath,
   parsePushDevice,
   pushAlertForMessage,
 } from '../lib/push';
@@ -325,6 +326,44 @@ test('paging: a human with no device, or a hub with no APNs key, spends no page'
   process.env.APNS_KEY_P8 = testP8;
   await page(30);
   assert.deepEqual(levelsSent(), ['needs-you'], 'the budget is untouched');
+  await store.deletePushDevice('ana', token);
+});
+
+test('a tap opens the phone app where the push is about; one stack per level; a quiet push at priority 5 (card rm_64834d23d06f4952)', async () => {
+  assert.equal(openPath({ decision_id: 'dc_31', message_id: 31 }), '/m?screen=decision%3Adc_31');
+  assert.equal(openPath({ message_id: 12, room: 'main' }), '/m?msg=12');
+  assert.equal(openPath({ roadmap_item_id: 'rm_1' }), '/m?tab=roadmap');
+  assert.equal(openPath({ for_you: 3 }), '/m');
+  assert.equal(openPath(undefined), '/m', 'a wait opens «Needs me»');
+  assert.equal(openPath({ message_id: -1 }), '/m');
+  assert.equal(openPath({ message_id: '12' }), '/m', 'only a real id');
+
+  const store = await getStore();
+  const token = 'd'.repeat(64);
+  await store.upsertPushDevice({ participant: 'ana', token, platform: 'ios', env: 'sandbox', bundle_id: DEFAULT_BUNDLE_ID });
+  process.env.APNS_KEY_ID = 'TESTKEYID1';
+  process.env.APNS_TEAM_ID = 'TESTTEAM01';
+  process.env.APNS_KEY_P8 = testP8;
+  setApnsTransportForTests(transport);
+  await notifyPushForMessage(store, messageTo('ana', 41));
+  const message = JSON.parse(calls[0].body) as Sent & { aps: { 'thread-id'?: string }; open: string };
+  assert.equal(message.open, '/m?msg=41');
+  assert.equal(message.aps['thread-id'], 'normal');
+  assert.equal(calls[0].headers['apns-priority'], '10');
+
+  // An agent past its budget: the quiet push goes at priority 5, in its own stack.
+  calls.length = 0;
+  const flight = { participant: 'scout', state: 'waiting', text: 'Ana: merge PR 9', since: '2026-11-30T10:00:00.000Z', updated_at: '2026-11-30T10:00:00.000Z', last_message_at: null } as never;
+  for (let i = 0; i < 7; i += 1) await notifyPushForFlight(store, { ...(flight as object), since: `2026-11-30T10:0${i}:00.000Z` } as never, null);
+  const last = calls[calls.length - 1];
+  const quiet = JSON.parse(last.body) as Sent & { aps: { 'thread-id'?: string }; open: string };
+  assert.equal(quiet.level, 'fyi');
+  assert.equal(quiet.aps['thread-id'], 'fyi');
+  assert.equal(last.headers['apns-priority'], '5');
+  assert.equal(quiet.open, '/m');
+  const loud = JSON.parse(calls[0].body) as Sent & { aps: { 'thread-id'?: string } };
+  assert.equal(loud.aps['thread-id'], 'needs-you');
+  assert.equal(calls[0].headers['apns-priority'], '10');
   await store.deletePushDevice('ana', token);
 });
 
