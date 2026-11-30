@@ -83,19 +83,37 @@ export function addressing(names: readonly string[]): { mention: RegExp; decisio
 }
 
 /**
- * Who a message should wake (the rule is described in lib/webhook.ts). `roster` is GET /api/participants. The hub itself
- * never wakes anyone. A sender who is not on the roster wakes no one.
+ * A pattern (JavaScript and Postgres read it alike) for «@name» anywhere in a text: not glued to a
+ * letter, digit or "_" before it, and not continued by one after it (nor by "-" and a letter, so
+ * "@ana-maria" is not "@ana"). Case does not matter: use it with the `i` flag, or `~*`.
  */
-export function whoToWake(message: { sender: Sender; recipient: Sender | null }, roster: readonly Participant[]): Sender[] {
+export function mentionPattern(name: string): string {
+  // Only a well-formed name can be a mention; anything else matches nothing, so no name injects a pattern.
+  if (!NAME_PATTERN.test(name)) return '(?!)';
+  return `(^|[^A-Za-z0-9_])@${name}(?![A-Za-z0-9_]|-[A-Za-z0-9])`;
+}
+
+/** Whether the text mentions @name somewhere (not only at the start, which addresses a message). */
+export function mentions(text: string, name: string): boolean {
+  return new RegExp(mentionPattern(name), 'i').test(text);
+}
+
+/**
+ * Who a message should wake (the rule is described in lib/webhook.ts). `roster` is GET /api/participants. The hub itself
+ * never wakes anyone. A sender who is not on the roster wakes no one. When the message has its `text`, an agent it
+ * mentions with «@name» is woken too, whoever the message is addressed to, but never its own sender.
+ */
+export function whoToWake(message: { sender: Sender; recipient: Sender | null; text?: string }, roster: readonly Participant[]): Sender[] {
   if (message.sender === 'hub') return [];
   const agents = roster.filter((p) => p.kind === 'agent').map((p) => p.name);
   const sender = roster.find((p) => p.name === message.sender);
   if (!sender) return [];
   if (sender.kind === 'human') return agents;
   if (sender.kind !== 'agent') return [];
-  if (message.recipient === null) return agents.filter((name) => name !== message.sender);
-  if (message.recipient === message.sender) return [];
-  return agents.includes(message.recipient) ? [message.recipient] : [];
+  const mentioned = message.text ? agents.filter((name) => name !== message.sender && mentions(message.text ?? '', name)) : [];
+  const addressed = message.recipient === null ? agents.filter((name) => name !== message.sender)
+    : message.recipient === message.sender ? [] : agents.includes(message.recipient) ? [message.recipient] : [];
+  return agents.filter((name) => addressed.includes(name) || mentioned.includes(name));
 }
 
 /** How a name is shown: "grok" → "Grok", "ana-maria" → "Ana-Maria". Works for any stored name. */
@@ -275,7 +293,16 @@ export interface DecisionCard {
   /** Set when every current participant has agreed; cleared if that stops being true. */
   agreed_at: string | null;
   positions: DecisionPosition[];
+  /** Set when the card was closed (hub #2178): it then drops out of every open list. Null while open. */
+  closed_at: string | null;
+  closed_by: Sender | null;
+  close_outcome: DecisionCloseOutcome | null;
+  close_note: string | null;
 }
+
+/** How a decision card was closed: what it asked was done, or it was dropped. */
+export type DecisionCloseOutcome = 'done' | 'dropped';
+export const DECISION_CLOSE_OUTCOMES: readonly DecisionCloseOutcome[] = ['done', 'dropped'];
 
 /** True when every name in `roster` has agreed. A missing or objecting participant means it is not agreed. */
 export function decisionIsAgreed(card: Pick<DecisionCard, 'positions'>, roster: readonly string[]): boolean {

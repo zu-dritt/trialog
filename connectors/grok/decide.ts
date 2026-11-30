@@ -3,6 +3,7 @@
 // timestamps, so these stay small and testable on their own.
 // Who may call a hub tool is not decided here: both seats use lib/hub-permit.ts.
 import { replySuffix, type ReplyParent } from '../../lib/hub-permit.ts';
+import { mentions } from '../../lib/shared.ts';
 
 export { hubToolName, permit, type PermissionRequest } from '../../lib/hub-permit.ts';
 
@@ -43,12 +44,13 @@ export const NO_REPLY = 'NO_REPLY';
 const PROBE = /^probe ([A-Za-z0-9_-]{1,40})$/;
 
 /**
- * A turn costs a run. Reading does not. Wake when the message is to me, or to everyone from a
- * human. Another agent's note to everyone waits for a later turn. My own messages never wake me.
+ * A turn costs a run. Reading does not. Wake when the message is to me or mentions me, or is to
+ * everyone from a human. Another agent's note to everyone waits for a later turn. My own messages never wake me.
  */
 export function shouldWake(m: HubMessage, me: string, humans: ReadonlySet<string>): boolean {
   if (m.sender === me || m.sender === 'hub') return false;
-  if (m.recipient === me) return true;
+  // Also when the text names me with «@me» and the message is to someone else (hub #2205).
+  if (m.recipient === me || mentions(m.text, me)) return true;
   return m.recipient === null && humans.has(m.sender);
 }
 

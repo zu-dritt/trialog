@@ -13,16 +13,20 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 
-// GET /api/decisions?room=<id>|all
+// GET /api/decisions?room=<id>|all&status=open|closed
 // Every decision card, with the message's recipient and room, so the status-bar chip can show
 // those still waiting on the caller (playground #1186, #1188). Without `room`, every room.
+// `status=open` leaves closed cards out, `status=closed` keeps only them (hub #2178); without it, all.
 export const GET = safe(async (request: Request) => {
   const [me, denied] = authenticate(request);
   if (denied) return denied;
+  const query = new URL(request.url).searchParams;
+  const status = query.get('status');
+  if (status !== null && status !== 'open' && status !== 'closed') return error(400, '"status" must be "open" or "closed".');
   const store = await getStore();
-  const [room, noRoom] = await roomFromQuery(new URL(request.url).searchParams, store, null);
+  const [room, noRoom] = await roomFromQuery(query, store, null);
   if (noRoom) return noRoom;
-  const cards = await store.listDecisions(room);
+  const cards = await store.listDecisions(room, status);
   const messages = await store.listMessagesByIds(cards.map((c) => c.message_id));
   const byId = new Map(messages.map((m) => [m.id, m]));
   const decisions = cards.map((decision) => {

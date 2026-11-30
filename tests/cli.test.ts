@@ -752,3 +752,49 @@ test('--room goes out with send, read, wait, search, poll, decision and export; 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('close checks its arguments before sending anything', async () => {
+  for (const args of [['close'], ['close', 'decision_abcdefgh'], ['close', 'poll_abcdefgh', 'done'], ['close', 'decision_abcdefgh', 'maybe']]) {
+    const { code, stderr } = await hub(...args);
+    assert.equal(code, 64, args.join(' '));
+    assert.match(stderr, /close needs a decision id and done or dropped/);
+  }
+  const long = await hub('close', 'decision_abcdefgh', 'done', 'x'.repeat(201));
+  assert.equal(long.code, 1);
+  assert.match(long.stderr, /at most 200 characters/);
+  assert.doesNotMatch(long.stderr, /fetch failed|ECONNREFUSED/, 'no request was attempted');
+});
+
+test('close <decision_id> done|dropped [note] posts the outcome and the note', async () => {
+  const seen: { method: string; url: string; body: string }[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      seen.push({ method: req.method || '', url: req.url || '', body: Buffer.concat(chunks).toString() });
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ decision: { id: 'decision_abcdefgh', close_outcome: 'done' }, message: { id: 50 } }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const run = (...args: string[]) => new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    const child = execFile(process.execPath, [HUB, ...args], {
+      env: { ...process.env, HUB_URL: `http://127.0.0.1:${port}`, HUB_TOKEN: 'cli-test-token-0123456789abcdef' },
+    }, (error, stdout, stderr) => resolve({ code: error ? Number(error.code ?? 1) : 0, stdout, stderr }));
+    child.stdin?.end();
+  });
+  try {
+    const done = await run('close', 'decision_abcdefgh', 'done', 'shipped', 'in', 'PR', '12');
+    assert.equal(done.code, 0, done.stderr);
+    assert.match(done.stdout, /closed decision_abcdefgh as done/);
+    const dropped = await run('close', 'decision_abcdefgh', 'dropped');
+    assert.equal(dropped.code, 0, dropped.stderr);
+    assert.deepEqual(seen.map((s) => [s.method, s.url]), [['POST', '/api/decisions/decision_abcdefgh/close'], ['POST', '/api/decisions/decision_abcdefgh/close']]);
+    assert.deepEqual(JSON.parse(seen[0].body), { outcome: 'done', note: 'shipped in PR 12' });
+    assert.deepEqual(JSON.parse(seen[1].body), { outcome: 'dropped' });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
