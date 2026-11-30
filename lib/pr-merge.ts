@@ -4,11 +4,14 @@
 // and says which one failed otherwise:
 //
 // - the caller is in MERGE_PR_AGENTS (default «google»; the orchestrator may add «grok»);
-// - the pull request's body names its author in a line «Author agent: <name>», and that is not the
-//   caller. Every agent pushes as the same GitHub account, so GitHub can't tell who wrote a pull
-//   request; the line says it, and a reviewer never merges its own work;
-// - the pull request is open, goes into playground, its head is the commit the caller approved,
-//   and GitHub says it can be merged;
+// - the pull request's body names its author in a line «Author agent: <name>», that name is an agent
+//   of this hub (PARTICIPANTS), and it is not the caller. Every agent pushes as the same GitHub
+//   account, so GitHub can't tell who wrote a pull request; the line says it, and a reviewer never
+//   merges its own work;
+// - the pull request comes from a branch of this repository, not a fork (anyone can write the line
+//   in a fork's pull request);
+// - the pull request is open and not a draft, goes into playground, its head is the commit the
+//   caller approved, and GitHub says it can be merged;
 // - every check run on that head has concluded success, and there is at least one;
 // - no changed file is one that stays with Grok and the human orchestrator (PROTECTED_PATHS);
 // - at most MERGES_PER_HOUR merges went through this route in the last hour.
@@ -22,6 +25,7 @@
 // The token is never logged and never put into an answer.
 import { repoOf } from '../app/links';
 import { workshopRoom } from './guard';
+import { loadRoster } from './participants';
 import { NAME_PATTERN } from './shared';
 import type { Store } from './store';
 
@@ -38,12 +42,30 @@ const MAX_CHECK_PAGES = 10;
 const GITHUB_TIMEOUT_MS = 15_000;
 
 /**
+ * A schema file, as the playground deploy judges it (isSchemaPath in scripts/playground-deploy.js):
+ * schema.sql, migrations/, Drizzle's config and folders, a schema.ts, and any .sql outside tests/.
+ */
+export function isSchemaPath(path: string): boolean {
+  const name = path.replace(/\\/g, '/');
+  if (name.startsWith('tests/')) return false;
+  if (name === 'schema.sql' || name.startsWith('migrations/')) return true;
+  if (/^drizzle\.config\.[cm]?[jt]s$/.test(name)) return true;
+  if (name.startsWith('drizzle/') || name.includes('/drizzle/')) return true;
+  if (/(^|\/)schema\.[cm]?[jt]s$/.test(name)) return true;
+  return name.endsWith('.sql');
+}
+
+/**
  * Files a merge through the hub may not touch. These stay with Grok and the orchestrator: the
- * database, CI, the deploy scripts, the seat permit, and this route and its tool themselves.
+ * database, CI, the deploy scripts, the seats (connectors/, bridge/) and their permit, and this
+ * route and its tool themselves.
  */
 export const PROTECTED_PATHS: readonly { test: (path: string) => boolean; label: string }[] = [
   { label: 'migrations/', test: (p) => p.startsWith('migrations/') },
   { label: 'schema.sql', test: (p) => p === 'schema.sql' },
+  { label: 'a schema file (.sql, schema.ts, drizzle)', test: isSchemaPath },
+  { label: 'connectors/', test: (p) => p.startsWith('connectors/') },
+  { label: 'bridge/', test: (p) => p.startsWith('bridge/') },
   { label: '.github/', test: (p) => p.startsWith('.github/') },
   { label: 'scripts/*deploy*', test: (p) => p.startsWith('scripts/') && p.slice('scripts/'.length).includes('deploy') },
   { label: 'lib/hub-permit.ts', test: (p) => p === 'lib/hub-permit.ts' },
@@ -66,6 +88,8 @@ export interface MergeSettings {
   /** TRIALOG_GITHUB_MERGE_TOKEN, or null: merging is not set up. */
   token: string | null;
   repo: string | null;
+  /** The agents of this hub (PARTICIPANTS): an «Author agent:» line must name one of them. */
+  authors: string[];
   /** Where the merge line goes, and where merges are counted: the guard's Workshop room. */
   room: string;
 }
@@ -74,7 +98,8 @@ export function mergeSettings(env: Record<string, string | undefined> = process.
   const listed = (env.MERGE_PR_AGENTS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter((s) => NAME_PATTERN.test(s));
   const raw = env.MERGE_PR_AGENTS?.trim() ? listed : ['google'];
   const token = env.TRIALOG_GITHUB_MERGE_TOKEN?.trim();
-  return { agents: [...new Set(raw)], token: token || null, repo: repoOf(env.TRIALOG_REPO), room: workshopRoom(env) };
+  const authors = loadRoster(env).participants.filter((p) => p.kind === 'agent').map((p) => p.name);
+  return { agents: [...new Set(raw)], token: token || null, repo: repoOf(env.TRIALOG_REPO), authors, room: workshopRoom(env) };
 }
 
 export interface MergeRequest {
@@ -114,10 +139,11 @@ export function mergeLine(n: number, title: string, caller: string): string {
   return `${MERGE_LINE_PREFIX}${n} «${oneLine(title, TITLE_MAX)}» (reviewed by ${caller})`;
 }
 
-/** The squash commit's title and message. */
+/** The squash commit's title and message. A title that already ends in «(#n)» doesn't get it twice. */
 export function mergeCommit(n: number, title: string, caller: string, note: string): { commit_title: string; commit_message: string } {
+  const bare = oneLine(title, Number.POSITIVE_INFINITY).replace(/\s*\(#\d+\)$/, '');
   return {
-    commit_title: `${oneLine(title, TITLE_MAX)} (#${n})`,
+    commit_title: `${oneLine(bare, TITLE_MAX)} (#${n})`,
     commit_message: `Reviewed and merged by ${caller} via the hub.${note ? ` ${note}` : ''}`,
   };
 }
@@ -150,8 +176,8 @@ const githubSays = (res: { status: number; data: unknown }) => {
 };
 
 interface PullRequest {
-  state?: unknown; merged?: unknown; title?: unknown; body?: unknown; mergeable?: unknown; changed_files?: unknown;
-  base?: { ref?: unknown } | null; head?: { sha?: unknown } | null;
+  state?: unknown; merged?: unknown; draft?: unknown; title?: unknown; body?: unknown; mergeable?: unknown; changed_files?: unknown;
+  base?: { ref?: unknown } | null; head?: { sha?: unknown; repo?: { full_name?: unknown } | null } | null;
 }
 
 /** Every changed file of the pull request (with the old name of a renamed one), or null when GitHub didn't list them all. */
@@ -217,10 +243,14 @@ export async function mergePullRequest(store: Store, req: MergeRequest, settings
   const pr = got.data as PullRequest;
   const title = typeof pr.title === 'string' ? pr.title : '';
   if (pr.state !== 'open') return refuse(409, `PR ${n} is not open (${pr.merged ? 'already merged' : 'closed'}).`);
+  if (pr.draft === true) return refuse(409, `PR ${n} is a draft. Mark it ready for review first.`);
   const base = String(pr.base?.ref ?? '');
   if (base !== MERGE_BASE) return refuse(409, `PR ${n} goes into ${base || 'an unknown branch'}. The hub merges into ${MERGE_BASE} only.`);
+  const from = typeof pr.head?.repo?.full_name === 'string' ? pr.head.repo.full_name.toLowerCase() : '';
+  if (from !== settings.repo.toLowerCase()) return refuse(403, `PR ${n} comes from ${from || 'a deleted repository'}, not a branch of ${settings.repo}. Pull requests from outside are merged by the human orchestrator.`);
   const author = authorAgent(pr.body);
   if (author === null) return refuse(403, `PR ${n} doesn't say who wrote it: its description needs one line «${AUTHOR_MARKER} <name>». Ask its author to add it.`);
+  if (!settings.authors.includes(author)) return refuse(403, `PR ${n} names ${author} as its author, who is no agent of this hub (${settings.authors.join(', ') || 'none'}).`);
   if (author === caller.toLowerCase()) return refuse(403, `PR ${n} names you as its author (${AUTHOR_MARKER} ${author}). A reviewer never merges its own work: another reviewer or the human orchestrator merges it.`);
   const head = String(pr.head?.sha ?? '').toLowerCase();
   if (head !== sha) return refuse(409, `PR ${n} is now at ${short(head) || 'an unknown commit'}, not at ${short(sha)}, which you approved. Review the new commits first.`);
@@ -254,7 +284,8 @@ export async function mergePullRequest(store: Store, req: MergeRequest, settings
   let messageId: number | null = null;
   try {
     const line = mergeLine(n, title, caller);
-    const posted = await store.addHubNoticeOnce({ room: settings.room, prefix: MERGE_LINE_PREFIX, decide: () => line });
+    // Once per pull request: the prefix «Merged PR n «» finds an earlier line for this one only.
+    const posted = await store.addHubNoticeOnce({ room: settings.room, prefix: `${MERGE_LINE_PREFIX}${n} «`, decide: (last) => (last === null ? line : null) });
     messageId = posted?.id ?? null;
   } catch (e) {
     console.error(`[trialog] merge line for PR ${n} failed:`, e instanceof Error ? e.message : String(e));
