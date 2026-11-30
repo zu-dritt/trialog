@@ -3,7 +3,7 @@
 import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
-import { DEPLOY_NOTICE_PREFIX, announceDeploy, deployNoticeSettings, deployNoticeText, noticedCommit, resetDeployNoticeForTests, scheduleDeployNotice, type DeployNoticeSettings } from '../lib/deploy-notice';
+import { DEPLOY_NOTICE_PREFIX, announceDeploy, deployNoticeSettings, deployNoticeText, noticed, resetDeployNoticeForTests, scheduleDeployNotice, type DeployNoticeSettings } from '../lib/deploy-notice';
 import { currentGuard } from '../lib/guard-hub';
 import { guardReport, activitySince } from '../lib/guard';
 import { parseParticipants } from '../lib/participants';
@@ -13,13 +13,14 @@ const A = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const B = 'b2c3d4e5f60718293a4b5c6d7e8f901234567890';
 const REPO = 'zu-dritt/trialog';
 const ROSTER = parseParticipants('ana:human,scout:agent,quill:agent');
-const settings = (commit: string | null, over: Partial<DeployNoticeSettings> = {}): DeployNoticeSettings => ({ commit, room: 'workshop', on: true, repo: REPO, ...over });
+const settings = (commit: string | null, over: Partial<DeployNoticeSettings> = {}): DeployNoticeSettings => ({ commit, room: 'workshop', on: true, repo: REPO, version: '', build: '', ...over });
 
 afterEach(() => { resetDeployNoticeForTests(); vi.restoreAllMocks(); });
 
-test('the settings: the commit from VERCEL_GIT_COMMIT_SHA, the room, off, and the repository', () => {
-  assert.deepEqual(deployNoticeSettings({}), { commit: null, room: 'workshop', on: true, repo: null });
-  assert.deepEqual(deployNoticeSettings({ VERCEL_GIT_COMMIT_SHA: ` ${A.toUpperCase()} `, TRIALOG_REPO: REPO }), { commit: A, room: 'workshop', on: true, repo: REPO });
+test('the settings: the commit from VERCEL_GIT_COMMIT_SHA, the room, off, the repository, and the build', () => {
+  assert.deepEqual(deployNoticeSettings({}), { commit: null, room: 'workshop', on: true, repo: null, version: '', build: '' }, 'in the tests nothing set the version and build');
+  assert.deepEqual(deployNoticeSettings({ VERCEL_GIT_COMMIT_SHA: ` ${A.toUpperCase()} `, TRIALOG_REPO: REPO }, { version: 'v0.3', build: '216' }), { commit: A, room: 'workshop', on: true, repo: REPO, version: 'v0.3', build: '216' });
+  assert.equal(deployNoticeSettings({}, { version: 'v0.3', build: 'abc' }).build, '', 'a build number is digits');
   assert.equal(deployNoticeSettings({ VERCEL_GIT_COMMIT_SHA: 'not a sha' }).commit, null);
   assert.equal(deployNoticeSettings({ GUARD_WORKSHOP_ROOM: 'shop' }).room, 'shop', 'the guard\'s Workshop room');
   assert.equal(deployNoticeSettings({ GUARD_WORKSHOP_ROOM: 'shop', DEPLOY_NOTICE_ROOM: 'deploys' }).room, 'deploys');
@@ -29,18 +30,41 @@ test('the settings: the commit from VERCEL_GIT_COMMIT_SHA, the room, off, and th
   assert.equal(deployNoticeSettings({ DEPLOY_NOTICE: 'on' }).on, true);
 });
 
-test('the text: first notice, a new commit with «was» and the compare link, the same commit again', () => {
+test('the text without a build number: the commit alone, first notice, a new commit with «was» and the compare link, the same commit again', () => {
   const first = deployNoticeText(A, null, REPO);
   assert.equal(first, `Playground now on a1b2c3d: https://github.com/zu-dritt/trialog/commit/${A}`);
-  assert.equal(noticedCommit(first!), A);
+  assert.deepEqual(noticed(first!), { commit: A, build: '' });
   assert.equal(deployNoticeText(B, first, REPO), `Playground now on b2c3d4e (was a1b2c3d): https://github.com/zu-dritt/trialog/compare/${A}...${B}`);
-  assert.equal(noticedCommit(deployNoticeText(B, first, REPO)!), B);
+  assert.deepEqual(noticed(deployNoticeText(B, first, REPO)!), { commit: B, build: '' });
+  assert.equal(deployNoticeText(B, first, REPO, { version: 'v0.3', build: '' }), deployNoticeText(B, first, REPO), 'a version without a build: the commit alone');
   assert.equal(deployNoticeText(A, first, REPO), null, 'the same commit: nothing');
   // Without TRIALOG_REPO: no link, and the short commit is enough to compare.
   assert.equal(deployNoticeText(A, null, null), 'Playground now on a1b2c3d');
   assert.equal(deployNoticeText(A, 'Playground now on a1b2c3d', null), null);
   assert.equal(deployNoticeText(B, 'Playground now on a1b2c3d', REPO), `Playground now on b2c3d4e (was a1b2c3d): https://github.com/zu-dritt/trialog/compare/a1b2c3d...${B}`);
   assert.ok(first!.startsWith(DEPLOY_NOTICE_PREFIX));
+});
+
+test('the text with the build, as in the page footer: «Trialog v0.3 · build 216 (was build 212) · abc1234»', () => {
+  const at212 = { version: 'v0.3', build: '212' };
+  const at216 = { version: 'v0.3', build: '216' };
+  const first = deployNoticeText(A, null, REPO, at212);
+  assert.equal(first, `Playground now on Trialog v0.3 · build 212 · a1b2c3d: https://github.com/zu-dritt/trialog/commit/${A}`);
+  assert.deepEqual(noticed(first!), { commit: A, build: '212' }, 'the notice holds what the next one needs');
+  const next = deployNoticeText(B, first, REPO, at216);
+  assert.equal(next, `Playground now on Trialog v0.3 · build 216 (was build 212) · b2c3d4e: https://github.com/zu-dritt/trialog/compare/${A}...${B}`);
+  assert.deepEqual(noticed(next!), { commit: B, build: '216' }, '«was build 212» is not read as this one');
+  assert.equal(deployNoticeText(B, next, REPO, at216), null, 'the same commit: nothing');
+  // After a notice without a build, «was» names that commit.
+  assert.equal(deployNoticeText(B, 'Playground now on a1b2c3d', REPO, at216), `Playground now on Trialog v0.3 · build 216 (was a1b2c3d) · b2c3d4e: https://github.com/zu-dritt/trialog/compare/a1b2c3d...${B}`);
+  // Without a repository: no link, still read back right.
+  const bare = deployNoticeText(B, first, null, at216);
+  assert.equal(bare, 'Playground now on Trialog v0.3 · build 216 (was build 212) · b2c3d4e');
+  assert.deepEqual(noticed(bare!), { commit: 'b2c3d4e', build: '216' });
+  assert.equal(deployNoticeText(B, bare, null, at216), null);
+  // Back to no build number: the commit alone, and the previous commit read from the build notice.
+  assert.equal(deployNoticeText(A, next, REPO), `Playground now on a1b2c3d (was b2c3d4e): https://github.com/zu-dritt/trialog/compare/${B}...${A}`);
+  assert.equal(noticed('Hub: something else'), null);
 });
 
 function pgliteDb(pg: PGlite): Db {
@@ -73,7 +97,13 @@ for (const [name, make] of stores) {
     const second = await announceDeploy(store, settings(B));
     assert.match(second?.text ?? '', /^Playground now on b2c3d4e \(was a1b2c3d\): https:\/\/github\.com\/zu-dritt\/trialog\/compare\//);
     assert.equal(await announceDeploy(store, settings(B)), null);
-    assert.deepEqual(await notices(store), [first!.text, second!.text]);
+    // The next deploy has a build number: it leads with it, and finds the previous commit in the room.
+    const third = await announceDeploy(store, settings(A, { version: 'v0.3', build: '216' }));
+    assert.equal(third?.text, `Playground now on Trialog v0.3 · build 216 (was b2c3d4e) · a1b2c3d: https://github.com/zu-dritt/trialog/compare/${B}...${A}`);
+    const fourth = await announceDeploy(store, settings(B, { version: 'v0.3', build: '217' }));
+    assert.match(fourth?.text ?? '', /^Playground now on Trialog v0\.3 · build 217 \(was build 216\) · b2c3d4e: /);
+    assert.equal(await announceDeploy(store, settings(B, { version: 'v0.3', build: '217' })), null);
+    assert.deepEqual(await notices(store), [first!.text, second!.text, third!.text, fourth!.text]);
     assert.deepEqual(await notices(store, 'main'), [], 'nothing in Main');
   });
 

@@ -7,11 +7,16 @@
 // line). The notice is the hub's own message: it never counts toward the agents' guard budget
 // (lib/guard.ts counts agent messages only), and it wakes no one.
 //
+// The notice leads with the version and build the page footer shows (lib/build.ts): «Playground
+// now on Trialog v0.3 · build 216 (was build 212) · abc1234: <compare link>». Without a build
+// number it names the commit alone, as «Playground now on abc1234 (was 0123abc): <link>».
+//
 // Settings: VERCEL_GIT_COMMIT_SHA (Vercel sets it; without it, nothing is posted),
 // DEPLOY_NOTICE_ROOM (default: the guard's Workshop room), DEPLOY_NOTICE=off to turn it off.
 // A hub without that room posts nothing. TRIALOG_REPO, when set, adds the link to GitHub.
 import { waitUntil } from '@vercel/functions';
 import { repoOf } from '../app/links';
+import { BUILD_NUMBER, VERSION, buildLabel } from './build';
 import { ROOM_ID_PATTERN } from './shared';
 import { workshopRoom } from './guard';
 import type { Message } from './core';
@@ -28,9 +33,13 @@ export interface DeployNoticeSettings {
   room: string;
   on: boolean;
   repo: string | null;
+  /** «v0.3» and «216», as in the page footer; empty when unknown. */
+  version: string;
+  build: string;
 }
 
-export function deployNoticeSettings(env: Record<string, string | undefined> = process.env): DeployNoticeSettings {
+/** The settings. Version and build are written into the code at build time (next.config.ts), so they come from lib/build.ts, not `env`. */
+export function deployNoticeSettings(env: Record<string, string | undefined> = process.env, built: { version: string; build: string } = { version: VERSION, build: BUILD_NUMBER }): DeployNoticeSettings {
   const commit = env.VERCEL_GIT_COMMIT_SHA?.trim().toLowerCase() ?? '';
   const room = env.DEPLOY_NOTICE_ROOM?.trim();
   return {
@@ -38,32 +47,49 @@ export function deployNoticeSettings(env: Record<string, string | undefined> = p
     room: room && ROOM_ID_PATTERN.test(room) ? room : workshopRoom(env),
     on: env.DEPLOY_NOTICE?.trim().toLowerCase() !== 'off',
     repo: repoOf(env.TRIALOG_REPO),
+    version: built.version,
+    build: /^\d+$/.test(built.build) ? built.build : '',
   };
 }
 
-/** The commit a deploy notice names: the full one from its link when there is one, else the short one. */
-export function noticedCommit(text: string): string | null {
+/**
+ * What a deploy notice says it runs: the commit (the full one from its link when there is one,
+ * else the short one) and the build number, «» when it named none. Null when it names no commit.
+ * Reads both shapes: «Playground now on Trialog v0.3 · build 216 (was …) · abc1234: …» and
+ * «Playground now on abc1234 (was …): …».
+ */
+export function noticed(text: string): { commit: string; build: string } | null {
+  if (!text.startsWith(DEPLOY_NOTICE_PREFIX)) return null;
+  const head = text.slice(DEPLOY_NOTICE_PREFIX.length).split(': ')[0];
+  const build = /^Trialog v[\d.]+ · build (\d+)\b/.exec(head)?.[1] ?? '';
   const full = /(?:\/commit\/|\.\.\.)([0-9a-f]{40})\b/.exec(text)?.[1];
-  if (full) return full;
-  return new RegExp(`^${DEPLOY_NOTICE_PREFIX}([0-9a-f]{7,40})\\b`).exec(text)?.[1] ?? null;
+  const shortSha = build ? / · ([0-9a-f]{7,40})$/.exec(head)?.[1] : /^([0-9a-f]{7,40})\b/.exec(head)?.[1];
+  const commit = full ?? shortSha;
+  return commit ? { commit, build } : null;
 }
 
 /**
  * The notice for `commit` after the last one (`last`, null when there is none), or null when the
- * last one already names this commit. «Playground now on abc1234 (was 0123abc): <compare link>».
+ * last one already names this commit. With a build number:
+ * «Playground now on Trialog v0.3 · build 216 (was build 212) · abc1234: <compare link>»;
+ * without one: «Playground now on abc1234 (was 0123abc): <compare link>». The first ever notice
+ * has no «was» and links to the commit.
  */
-export function deployNoticeText(commit: string, last: string | null, repo: string | null): string | null {
-  const was = last === null ? null : noticedCommit(last);
-  if (was !== null && (commit.startsWith(was) || was.startsWith(commit))) return null;
-  if (was === null) return `${DEPLOY_NOTICE_PREFIX}${short(commit)}${repo ? `: https://github.com/${repo}/commit/${commit}` : ''}`;
-  return `${DEPLOY_NOTICE_PREFIX}${short(commit)} (was ${short(was)})${repo ? `: https://github.com/${repo}/compare/${was}...${commit}` : ''}`;
+export function deployNoticeText(commit: string, last: string | null, repo: string | null, built: { version: string; build: string } = { version: '', build: '' }): string | null {
+  const prev = last === null ? null : noticed(last);
+  if (prev !== null && (commit.startsWith(prev.commit) || prev.commit.startsWith(commit))) return null;
+  const link = !repo ? '' : prev ? `: https://github.com/${repo}/compare/${prev.commit}...${commit}` : `: https://github.com/${repo}/commit/${commit}`;
+  const label = built.build ? buildLabel(built.version, built.build) : '';
+  if (!label) return `${DEPLOY_NOTICE_PREFIX}${short(commit)}${prev ? ` (was ${short(prev.commit)})` : ''}${link}`;
+  const was = prev ? ` (was ${prev.build ? `build ${prev.build}` : short(prev.commit)})` : '';
+  return `${DEPLOY_NOTICE_PREFIX}${label}${was} · ${short(commit)}${link}`;
 }
 
 /** Posts the deploy notice when this commit hasn't been announced in the room yet. The message, or null. */
 export async function announceDeploy(store: Store, settings: DeployNoticeSettings = deployNoticeSettings()): Promise<Message | null> {
-  const { commit, room, on, repo } = settings;
+  const { commit, room, on, repo, version, build } = settings;
   if (!on || commit === null) return null;
-  return store.addHubNoticeOnce({ room, prefix: DEPLOY_NOTICE_PREFIX, decide: (last) => deployNoticeText(commit, last, repo) });
+  return store.addHubNoticeOnce({ room, prefix: DEPLOY_NOTICE_PREFIX, decide: (last) => deployNoticeText(commit, last, repo, { version, build }) });
 }
 
 const instance = globalThis as unknown as { __trialogDeployNotice?: Promise<unknown> };
