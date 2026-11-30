@@ -58,6 +58,16 @@ export interface WakeupPayload {
   last_id: number;
   count: number;
   sent_at: number;
+  /**
+   * Set on the one reminder the hub sends when an agent let a wake-up pass (lib/re-wake.ts): the same
+   * message again, its preview starting «reminder: #n waits for you». Left out on every other wake-up.
+   */
+  reminder?: true;
+}
+
+/** The preview of a reminder: «reminder: #42 waits for you · <the message's own preview>». */
+export function reminderPreview(id: number, text: string): string {
+  return messagePreview(`reminder: #${id} waits for you · ${text}`);
 }
 
 /**
@@ -383,9 +393,10 @@ export function createWakeup(options: WakeupOptions) {
     return options.fallbackTargets?.[participant] ?? null;
   }
 
-  async function deliverOne(row: PendingWake, target: WebhookConfig, names: readonly string[]): Promise<WakeDelivery> {
+  async function deliverOne(row: PendingWake, target: WebhookConfig, names: readonly string[], reminder = false): Promise<WakeDelivery> {
     const sentAt = Math.floor(now() / 1000);
-    const payload = wakeupPayload({ id: row.message_id, sender: row.sender, recipient: row.recipient, text: row.text, room: row.room }, names, sentAt);
+    const plain = wakeupPayload({ id: row.message_id, sender: row.sender, recipient: row.recipient, text: row.text, room: row.room }, names, sentAt);
+    const payload: WakeupPayload = reminder ? { ...plain, preview: reminderPreview(row.message_id, row.text), reminder: true } : plain;
     const body = JSON.stringify(payload);
     const timestamp = String(sentAt);
     const headers = {
@@ -478,6 +489,19 @@ export function createWakeup(options: WakeupOptions) {
   return {
     async credentialsFor(participant: string) {
       return credentials(participant);
+    },
+    /** Whether the guard holds back the wake-ups of the room's budget now (a reminder then waits too). */
+    async heldBack(room: string): Promise<boolean> {
+      return (await guard(budgetOf(room))) !== null;
+    },
+    /**
+     * The one reminder for a wake-up an agent let pass (lib/re-wake.ts): the same message, delivered
+     * again to the agent's target, marked `reminder` in the payload. Recorded on the same delivery row.
+     */
+    async remind(row: PendingWake): Promise<WakeDelivery | null> {
+      const target = await credentials(row.participant);
+      if (!target) return null;
+      return deliverOne(row, target, rosterOf().map((p) => p.name), true);
     },
     onMessage(message: Pick<Message, 'id' | 'sender' | 'recipient' | 'text'>): Promise<DeliveryResult> | null {
       const roster = rosterOf();
