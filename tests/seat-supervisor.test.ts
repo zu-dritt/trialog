@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -156,6 +156,18 @@ describe('the supervisor, with stand-in seats', () => {
     expect(await over.json()).toEqual({ used: 2, cap: 2 });
     expect(sup.status()).toMatchObject({ used: 2, cap: 2, chf: 2 });
     expect(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).used).toEqual({ google: 1, 'google-desk-1': 1 });
+  });
+
+  it('retries a seat whose program cannot start, and answers 500 when the ledger cannot be written (Grok, #2446)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'supervisor-'));
+    mkdirSync(join(dir, 'ledger.json'));
+    sup = new Supervisor(config(dir, 5), { seatCommand: () => ({ command: join(dir, 'no-such-program'), args: [] }) });
+    await sup.start();
+    await until(() => sup!.status().seats[0].restarts >= 2);
+    const key = readFileSync(join(dir, 'budget.key'), 'utf8').trim();
+    const res = await fetch(sup.budgetUrl, { method: 'POST', headers: { 'X-Budget-Key': key }, body: JSON.stringify({ seat: 'google' }) });
+    expect(res.status).toBe(500);
+    expect((await fetch(sup.budgetUrl, { method: 'POST', headers: { 'X-Budget-Key': 'x' }, body: '{}' })).status).toBe(403);
   });
 
   it('serves the page only with its key, shows the job, and stops and cancels from it', async () => {

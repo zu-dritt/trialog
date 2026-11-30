@@ -99,7 +99,13 @@ export class Supervisor {
   async start(): Promise<void> {
     mkdirSync(this.cfg.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(budgetKeyFile(this.cfg), `${this.key}\n`, { mode: 0o600 });
-    this.server = createServer((req, res) => void this.handle(req, res));
+    this.server = createServer((req, res) => {
+      // A throw (a full disk on the ledger) answers 500, so the seat fails closed and this process stays up (Grok, #2446).
+      this.handle(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":"supervisor error"}');
+        else res.end();
+      });
+    });
     await new Promise<void>((resolve, reject) => {
       this.server!.once('error', reject);
       this.server!.listen(this.cfg.port, '127.0.0.1', () => resolve());
@@ -195,8 +201,8 @@ export class Supervisor {
     child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
       for (const line of chunk.split('\n').filter(Boolean)) this.log(seat, `err ${line}`);
     });
-    child.on('error', (e: Error) => this.log(seat, `could not start: ${e.message}`));
-    child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+    // A program that cannot start emits 'error' and may never emit 'exit': treat either as the end, once (Grok, #2446).
+    const ended = (code: number | string | null, signal: NodeJS.Signals | null) => {
       if (seat.child !== child) return;
       seat.child = null;
       this.log(seat, `exit ${code ?? signal}`);
@@ -213,7 +219,12 @@ export class Supervisor {
         seat.timer = null;
         this.launch(seat);
       }, retryDelay(seat.failures));
+    };
+    child.on('error', (e: Error) => {
+      this.log(seat, `could not start: ${e.message}`);
+      ended('error', null);
     });
+    child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => ended(code, signal));
   }
 
   private async halt(seat: Seat): Promise<void> {
