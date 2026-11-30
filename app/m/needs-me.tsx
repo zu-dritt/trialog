@@ -20,6 +20,18 @@ import { sinceLabel, waitAge } from '../waits';
 import { Btn, Card, Dot, Notice, Section, Title, haptic, usePoll, type ApiFn } from './ui';
 import { WAITING_TONE } from '../decisions';
 
+/** The whole flight in words, for a chip's title and screen readers: «Claude, waiting: David: token, since 10:31, 1 h 10 min». */
+export function agentChipLabel(
+  a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'text'> & Partial<Pick<HealthReport['agents'][number], 'heartbeat' | 'missed_wake' | 'blocked'>> & { since?: string | null },
+  label: string, now: number = Date.now(),
+): string {
+  // The same word as the chip shows (agentChip): stuck and silent win over the flight's word.
+  const word = isStuck({ blocked: a.blocked ?? null, missed_wake: a.missed_wake ?? null }) ? 'stuck' : a.heartbeat === 'grey' ? 'silent' : a.word;
+  const text = a.text ? `: ${a.text}` : '';
+  const since = a.since ? `, since ${sinceLabel(a.since, new Date(now))}, ${waitAge(a.since, now)}` : '';
+  return `${label}, ${word}${text}${since}`;
+}
+
 /** «Grok · working», «Claude · silent»: an agent's chip at the top. */
 export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'heartbeat'> & Partial<Pick<HealthReport['agents'][number], 'missed_wake' | 'blocked'>>, label?: string): string {
   const name = label || `${a.participant[0].toUpperCase()}${a.participant.slice(1)}`;
@@ -116,6 +128,8 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
       <div className="flex flex-wrap gap-1.5" aria-label="Agents">
         {(health.data?.agents ?? []).map((a) => (
           <button key={a.participant} type="button" onClick={() => onOpenTab('activity')}
+            // The chip says one word; its whole flight is in its title, for a long press, and for screen readers. A tap opens Activity, where it is in full.
+            title={agentChipLabel(a, labelOf(a.participant, participants), now)} aria-label={`${agentChipLabel(a, labelOf(a.participant, participants), now)}. Open Activity.`}
             className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 text-[11.5px] text-fg">
             <Dot colour={isStuck(a) ? 'var(--color-decision)' : HEARTBEAT[a.heartbeat]} />{agentChip(a, labelOf(a.participant, participants))}
           </button>
