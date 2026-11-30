@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { budgetUrlAllowed } from './budget.ts';
 import { GrokConnector, type GrokConfig } from './daemon.ts';
 import {
   DEFAULT_CONSOLE_PORT,
@@ -46,6 +47,27 @@ export function readHubToken(file: string | undefined, read: (path: string) => s
   return token;
 }
 
+/** The shared cap is used only when GROK_BUDGET_URL is set; then its key file is needed too. */
+export function readBudget(
+  source: Readonly<Record<string, string | undefined>>,
+  read: (path: string) => string = (path) => readFileSync(path, 'utf8'),
+): { url: string; key: string } | undefined {
+  const url = source.GROK_BUDGET_URL?.trim();
+  if (!url) return undefined;
+  if (!budgetUrlAllowed(url)) throw new Error('GROK_BUDGET_URL must be http://127.0.0.1:<port>/… (the seat supervisor on this Mac).');
+  const file = source.GROK_BUDGET_KEY_FILE;
+  if (!file) throw new Error('GROK_BUDGET_URL needs GROK_BUDGET_KEY_FILE, a file that holds only the budget key.');
+  let raw: string;
+  try {
+    raw = read(file);
+  } catch {
+    throw new Error('Could not read GROK_BUDGET_KEY_FILE.');
+  }
+  const key = raw.replace(/^\uFEFF/, '').trim();
+  if (key.length < 16 || /\s/.test(key)) throw new Error('GROK_BUDGET_KEY_FILE must hold one key of at least 16 characters.');
+  return { url, key };
+}
+
 export function loadConfig(source: Readonly<Record<string, string | undefined>>, paths: { cwd: string; home: string }): GrokConfig {
   const dir = join(paths.home, '.trialog-grok');
   const [command, ...args] = env('GROK_AGENT', 'agy acp', source).split(/\s+/).filter(Boolean);
@@ -74,6 +96,7 @@ export function loadConfig(source: Readonly<Record<string, string | undefined>>,
     logPath: env('GROK_LOG', join(dir, 'events.jsonl'), source),
     consolePort: num('GROK_CONSOLE_PORT', DEFAULT_CONSOLE_PORT, source),
     wake,
+    budget: readBudget(source),
   };
 }
 
