@@ -88,3 +88,33 @@ export async function cleanImage(input: Buffer, scaleHint: number | null = null)
 }
 
 export const tooLargeMessage = (): string => `The image is larger than ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`;
+
+/** The most image bytes one MCP tool result carries: base64 makes it about 4 MB (hub #2202). */
+export const MODEL_IMAGE_MAX_BYTES = 3 * 1024 * 1024;
+/** The longest side an image is shrunk to when it is over MODEL_IMAGE_MAX_BYTES. */
+const MODEL_IMAGE_MAX_SIDE = 2048;
+
+export type ModelImage =
+  | { ok: true; data: Buffer; content_type: string; shrunk: boolean }
+  | { ok: false; error: string };
+
+/**
+ * An image as an agent's model may see it: as it is when it fits in `maxBytes`, else shrunk to at
+ * most 2048 pixels on its longest side as a JPEG, else refused with a reason. Never larger.
+ */
+export async function imageForModel(bytes: Buffer, contentType: string, maxBytes = MODEL_IMAGE_MAX_BYTES): Promise<ModelImage> {
+  if (bytes.length <= maxBytes) return { ok: true, data: bytes, content_type: contentType, shrunk: false };
+  try {
+    for (const side of [MODEL_IMAGE_MAX_SIDE, 1024]) {
+      const data = await sharp(bytes, { limitInputPixels: MAX_PIXELS, animated: false })
+        .rotate()
+        .resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 80 })
+        .toBuffer();
+      if (data.length <= maxBytes) return { ok: true, data, content_type: 'image/jpeg', shrunk: true };
+    }
+  } catch {
+    return { ok: false, error: 'The image could not be read to make it smaller.' };
+  }
+  return { ok: false, error: `The image is larger than ${Math.round(maxBytes / 1024 / 1024 * 10) / 10} MB even when made smaller; open it in the hub instead.` };
+}
