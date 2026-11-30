@@ -7,8 +7,8 @@ import type { RoadmapItem } from '../lib/roadmap';
 
 const card = (id: string, column: RoadmapItem['column'], title: string, position = 0): RoadmapItem => ({
   id, column, position, title, note: '', owner: 'claude', updated_by: 'claude', updated_at: '2026-11-30T10:00:00Z',
-  progress: null, status: '', progress_at: null, description: '', attachments: [], reviewer: null, raised_by: null,
-} as RoadmapItem);
+  progress: null, status: '', progress_at: null, description: '', attachments: [], reviewer: null, raised_by: null, moved_by: null, moved_at: null, entered_next_at: null,
+});
 const ITEMS = [card('a', 'now', 'Build the thing'), card('b', 'next', 'Plan the next thing'), card('c', 'later', 'Maybe someday'), card('d', 'done', 'Shipped long ago')];
 const html = (open?: ('later' | 'done')[]) => renderToStaticMarkup(<RoadmapBoard items={ITEMS} repo={null} error="" busy={null} onMove={() => {}} onVoice={() => {}} open={open} />);
 
