@@ -219,6 +219,20 @@ test('PARTICIPANTS must be the four-name roster, and the value is not printed', 
   assert.equal(wrong.text.includes('google:agent'), false);
 });
 
+test('the deploy output is parsed before it is redacted, so a commit subject cannot hide the target', () => {
+  // A commit titled «production»: redacting it first would turn "target": "production" into
+  // "target": "[commit message]" and the production guard would no longer see it.
+  const output = `${JSON.stringify({ status: 'ok', deployment: { id: 'dpl_Abcdefghijk', url: 'https://collab-hub-abc123.vercel.app', target: 'production' } })}\n`;
+  const raw = run(['parse-deploy-url'], { input: output });
+  assert.equal(raw.stdout.trim(), 'production');
+  const redacted = run(['redact'], { input: JSON.stringify({ text: output, subjects: ['production'] }) });
+  assert.equal(run(['parse-deploy-url'], { input: redacted.stdout }).stdout.trim() === 'production', false);
+  // The run path reads the CLI's own output, not the redacted copy.
+  const source = readFileSync(script, 'utf8');
+  assert.match(source, /deploymentFromCli\(`\$\{deployed\.out\}\\n\$\{deployed\.err\}`\)/);
+  assert.doesNotMatch(source, /deploymentFromCli\(\s*(?:printed|redact\()/);
+});
+
 test('secrets and a commit subject are redacted, including a PEM', () => {
   const redacted = run(['redact'], {
     input: JSON.stringify({
@@ -241,6 +255,23 @@ test('masking covers each line of a PEM and does not echo a bare secret line', (
   assert.match(masked.stdout, /::add-mask::LINE-OF-KEY-MATERIAL\n/);
   assert.match(masked.stdout, new RegExp(`::add-mask::${SECRET}\n`));
   for (const line of masked.stdout.split('\n').filter(Boolean)) assert.match(line, /^::add-mask::/);
+});
+
+test('masking splits a PEM stored with literal \\n escapes, so each key line is masked', () => {
+  const escaped = PEM.replace(/\n/g, '\\n');
+  const masked = run(['mask'], { env: { APNS_KEY_P8: escaped, PARTICIPANTS: ROSTER } });
+  assert.equal(masked.status, 0, masked.text);
+  const masks = masked.stdout.split('\n').filter(Boolean);
+  for (const line of masks) assert.match(line, /^::add-mask::/);
+  assert.equal(masks.includes('::add-mask::LINE-OF-KEY-MATERIAL'), true);
+  assert.equal(masks.includes('::add-mask::-----BEGIN PRIVATE KEY-----'), true);
+  assert.equal(masks.includes(`::add-mask::${escaped}`), true);
+  // Escaped \r\n too, and each mask only once.
+  const crlf = run(['mask'], { env: { APNS_KEY_P8: PEM.replace(/\n/g, '\\r\\n'), PARTICIPANTS: ROSTER } });
+  const crlfMasks = crlf.stdout.split('\n').filter(Boolean);
+  assert.equal(crlfMasks.includes('::add-mask::LINE-OF-KEY-MATERIAL'), true);
+  assert.equal(crlfMasks.some((line) => line.endsWith('\\r')), false);
+  assert.equal(new Set(masks).size, masks.length);
 });
 
 test('the schema brake flags migrations, schema.sql, drizzle, the store schema, and the shared SQL constants', () => {

@@ -69,13 +69,14 @@ export function redact(text, { secrets = [], subjects = [] } = {}) {
   return out.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[redacted]');
 }
 
+// GitHub masks one line at a time, so a multi-line secret (a PEM) is masked line by line, and
+// also whole in its one-line form. A PEM pasted into a secret with literal «\n» escapes is one
+// line to GitHub but still holds every key line, so those escapes split it too.
 function emitMask(value) {
   const normalized = value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = normalized.includes('\n') ? normalized.split('\n').filter(Boolean) : [normalized];
-  for (const line of lines) {
-    if (!line.includes('\n')) process.stdout.write(`::add-mask::${line}\n`);
-  }
-  if (normalized.includes('\n')) process.stdout.write(`::add-mask::${normalized.replace(/\n/g, '\\n')}\n`);
+  const masks = new Set([normalized.replace(/\n/g, '\\n')]);
+  for (const line of normalized.split(/\n|\\r\\n|\\n|\\r/)) if (line) masks.add(line);
+  for (const mask of masks) process.stdout.write(`::add-mask::${mask}\n`);
 }
 
 function maskSecrets() {
@@ -640,8 +641,9 @@ async function run() {
     refuse('vercel: deploy failed; not moving the alias');
   }
 
-  const printed = redact(`${deployed.out}\n${deployed.err}`, { secrets: secretValues(), subjects: [subject] });
-  const found = deploymentFromCli(printed);
+  // Parse the CLI's own output, not the redacted copy: redacting a commit subject such as
+  // «production» would rewrite the JSON it is read from ("target": "production").
+  const found = deploymentFromCli(`${deployed.out}\n${deployed.err}`);
   if (found.production) refuse('vercel: deploy reported production; not moving the alias');
   const lookup = found.id || found.url.replace(/^https:\/\//, '');
   if (!lookup) refuse('vercel: deploy did not report a deployment URL; not moving the alias');
