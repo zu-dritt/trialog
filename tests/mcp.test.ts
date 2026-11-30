@@ -1,6 +1,6 @@
 // The hub as an MCP server (lib/mcp.ts, POST /api/mcp): the handshake, the tool list, and tools that
 // run as the caller through the hub's own routes. Memory store, no network.
-import { beforeAll, test } from 'vitest';
+import { beforeAll, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { MCP_TOOLS, MCP_VERSIONS } from '../lib/mcp';
 
@@ -50,11 +50,11 @@ test('the handshake: the asked version when we know it, else ours; tools as the 
   assert.equal((await rpc('grok', 'resources/list')).body.error.code, -32601);
 });
 
-test('the tool list: the eight hub tools, each with a closed input schema', async () => {
+test('the tool list: the nine hub tools, each with a closed input schema', async () => {
   const { tools } = (await rpc('claude', 'tools/list')).body.result as { tools: { name: string; inputSchema: { additionalProperties: boolean } }[] };
-  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide']);
+  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'pull_request', 'set_flight', 'propose_decision', 'decide']);
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false));
-  assert.equal(MCP_TOOLS.length, 8);
+  assert.equal(MCP_TOOLS.length, 9);
 });
 
 test('tools run as the caller: Grok sends to David, David reads it; the sender comes from the token', async () => {
@@ -126,4 +126,48 @@ test('propose_decision raises a card as the caller; decide answers it (Google\'s
   const agreed = await call('claude', 'decide', { decision_id: card.id, stance: 'agree', note: 'yes' });
   assert.equal(agreed.isError, false, agreed.content[0].text);
   assert.match((await call('claude', 'propose_decision', { prompt: 'x'.repeat(201) })).content[0].text, /^400: /);
+});
+
+test('pull_request (hub #2202): the review as text the model reads, the rest as structured content; a file by path; refusals', async () => {
+  const { clearPrReviewCache } = await import('../lib/pr-review');
+  assert.match((await call('claude', 'pull_request', { number: 7 })).content[0].text, /^404: This hub has no repository set/);
+  process.env.TRIALOG_REPO = 'example-org/example-repo';
+  const api = 'https://api.github.com/repos/example-org/example-repo';
+  const asked: string[] = [];
+  vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    asked.push(url);
+    const accept = new Headers(init?.headers).get('accept') ?? '';
+    if (url === `${api}/pulls/7` && accept.includes('diff')) return new Response('diff --git a/x b/x\n+one\n');
+    if (url === `${api}/pulls/7`) return Response.json({ number: 7, title: 'A PR', state: 'closed', merged_at: '2026-11-30T06:00:00Z', user: { login: 'zu-zweit' }, base: { ref: 'playground' }, head: { ref: 'b', sha: 'cafe123' } });
+    if (url.startsWith(`${api}/pulls/7/files`)) return Response.json([{ filename: 'x', status: 'modified', additions: 1, deletions: 0 }]);
+    if (url.startsWith(`${api}/commits/cafe123/check-runs`)) return Response.json({ check_runs: [{ name: 'Tests', status: 'completed', conclusion: 'success' }] });
+    if (url === `${api}/contents/lib/x.ts?ref=cafe123`) return new Response('const x = 1;\n');
+    return new Response('{}', { status: 404 });
+  });
+  try {
+    clearPrReviewCache();
+    const pr = await call('grok', 'pull_request', { number: 7 });
+    assert.equal(pr.isError, false, pr.content[0].text);
+    assert.match(pr.content[0].text, /^PR 7 «A PR» · merged · by zu-zweit\nb → playground · head cafe123\nChecks: Tests: success\n/);
+    assert.match(pr.content[0].text, /Diff:\ndiff --git a\/x b\/x\n\+one\n/);
+    const data = pr.structuredContent as { review: { head_sha: string; diff?: string; files: unknown[] } };
+    assert.equal(data.review.head_sha, 'cafe123');
+    assert.equal(data.review.diff, undefined, 'the diff is in the text only, not twice');
+    assert.equal(data.review.files.length, 1);
+
+    const file = await call('grok', 'pull_request', { number: 7, path: 'lib/x.ts' });
+    assert.equal(file.isError, false, file.content[0].text);
+    assert.match(file.content[0].text, /^lib\/x\.ts at PR 7's head cafe123:\nconst x = 1;\n/);
+
+    assert.match((await call('grok', 'pull_request', { number: 7, path: '../secrets' })).content[0].text, /^400: "path" must be a file path inside the repository/);
+    assert.match((await call('grok', 'pull_request', { number: 7, path: 'nope.ts' })).content[0].text, /^404: No such pull request, or no nope\.ts at its head/);
+    assert.match((await call('grok', 'pull_request', { number: 8 })).content[0].text, /^404: No such pull request/);
+    assert.match((await call('grok', 'pull_request', { number: 0 })).content[0].text, /at least 1/);
+    assert.ok(asked.every((u) => u.startsWith(api)), 'only this hub\'s repository is asked');
+  } finally {
+    vi.unstubAllGlobals();
+    delete process.env.TRIALOG_REPO;
+    clearPrReviewCache();
+  }
 });
