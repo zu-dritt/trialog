@@ -145,6 +145,33 @@ test('a chip in the strip is a button whose hover or tap shows the whole flight:
   assert.match(renderToStaticMarkup(<FlightDetail flight={wait} tone="waiting" shown="Claude" now={T} participants={P} />), />waits on Orchestrator</);
 });
 
+test('the panel sits right at the chip, no gap, and opens upward from a strip at the bottom (Google, PR 258)', async () => {
+  const { FlightDetail, detailAt } = await import('../app/flight');
+  const view = { width: 1280, height: 800 };
+  const r = { top: 40, bottom: 62, left: 300 };
+  assert.deepEqual(detailAt(r, view, 'top'), { top: 62, left: 300 }, 'right under the chip: its own padding bridges the way');
+  assert.deepEqual(detailAt({ top: 760, bottom: 782, left: 300 }, view, 'bottom'), { bottom: 40, left: 300 }, 'a strip at the bottom: above the chip');
+  assert.deepEqual(detailAt({ top: 700, bottom: 722, left: 300 }, view, 'top'), { bottom: 100, left: 300 }, 'no room below: above');
+  assert.equal(detailAt({ top: 40, bottom: 62, left: 1200 }, view, 'top').left, 912, 'kept on screen');
+  assert.equal(detailAt({ top: 40, bottom: 62, left: -20 }, view, 'top').left, 8);
+  const P = [{ name: 'david', kind: 'human', label: 'Orchestrator', color: 'blue' }, { name: 'claude', kind: 'agent', label: 'Claude', color: 'purple' }] as never;
+  const f = flight({ participant: 'claude', state: 'working', text: 'iPhone app', since: ago(5) });
+  const below = renderToStaticMarkup(<FlightDetail flight={f} tone="working" shown="Claude" now={T} participants={P} at={{ top: 62, left: 300 }} />);
+  assert.match(below, /data-flight-detail="" style="position:fixed;left:300px;top:62px" class="z-50 block cursor-auto pt-1\.5"/);
+  const above = renderToStaticMarkup(<FlightDetail flight={f} tone="working" shown="Claude" now={T} participants={P} at={{ bottom: 40, left: 300 }} />);
+  assert.match(above, /data-flight-detail="" data-up="" style="position:fixed;left:300px;bottom:40px" class="z-50 block cursor-auto pb-1\.5"/);
+});
+
+test('a merged wait says «merged» in its panel too, and waits on no one', async () => {
+  const { FlightDetail } = await import('../app/flight');
+  const P = [{ name: 'david', kind: 'human', label: 'Orchestrator', color: 'blue' }, { name: 'claude', kind: 'agent', label: 'Claude', color: 'purple' }] as never;
+  const done = flight({ participant: 'claude', state: 'waiting', text: 'David: merge PR 36', since: ago(5) });
+  const html = renderToStaticMarkup(<FlightDetail flight={done} tone="idle" over shown="Claude" now={T} participants={P} merged={new Set([36])} />);
+  assert.match(html, /<span class="text-muted">merged<\/span>/);
+  assert.doesNotMatch(html, /waits on/);
+  assert.match(readFileSync(new URL('../app/flight.tsx', import.meta.url), 'utf8'), /if \(!\(e\.target as Element\)\.closest\('a'\)\) toggle\(\)/, 'a link in the chip opens itself and does not pin the panel');
+});
+
 test('maybeStale and the age of a wait', () => {
   const at = (min: number) => new Date(T - min * 60_000).toISOString();
   assert.equal(maybeStale({ since: at(31), last_message_at: at(10) }, T), true);

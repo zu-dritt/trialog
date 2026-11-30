@@ -21,10 +21,15 @@ import { Btn, Card, Dot, Notice, Section, Title, haptic, usePoll, type ApiFn } f
 import { WAITING_TONE } from '../decisions';
 
 /** The whole flight in words, for a chip's title and screen readers: «Claude, waiting: David: token, since 10:31, 1 h 10 min». */
-export function agentChipLabel(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'text'> & { since?: string | null }, label: string, now: number = Date.now()): string {
+export function agentChipLabel(
+  a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'text'> & Partial<Pick<HealthReport['agents'][number], 'heartbeat' | 'missed_wake' | 'blocked'>> & { since?: string | null },
+  label: string, now: number = Date.now(),
+): string {
+  // The same word as the chip shows (agentChip): stuck and silent win over the flight's word.
+  const word = isStuck({ blocked: a.blocked ?? null, missed_wake: a.missed_wake ?? null }) ? 'stuck' : a.heartbeat === 'grey' ? 'silent' : a.word;
   const text = a.text ? `: ${a.text}` : '';
   const since = a.since ? `, since ${sinceLabel(a.since, new Date(now))}, ${waitAge(a.since, now)}` : '';
-  return `${label}, ${a.word}${text}${since}`;
+  return `${label}, ${word}${text}${since}`;
 }
 
 /** «Grok · working», «Claude · silent»: an agent's chip at the top. */

@@ -161,7 +161,7 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
         const shown = labelOf(f.participant, participants);
         const sentence = over ? `${shown}: «${f.text}» is merged` : flightSentence(f, now, shown);
         return (
-          <FlightChip key={f.participant} flight={f} tone={tone} sentence={sentence} shown={shown} now={now} participants={participants} merged={merged}>
+          <FlightChip key={f.participant} flight={f} tone={tone} over={over} sentence={sentence} shown={shown} now={now} participants={participants} merged={merged} position={position}>
             {/* The whole sentence for screen readers, also on a phone where the words are hidden. */}
             <span className="sr-only">{sentence}</span>
             <span aria-hidden="true" className="contents">
@@ -214,15 +214,32 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
  * waits on; a click or a tap pins it open, Escape or a click elsewhere closes it. A span with the
  * role of a button, not a <button>: the chip's text holds links, which a button must not.
  */
-function FlightChip({ flight, tone, sentence, shown, now, participants, merged, children }: {
-  flight: Flight; tone: FlightTone; sentence: string; shown: string; now: number; participants: readonly Participant[]; merged?: ReadonlySet<number>; children: React.ReactNode;
+/** Where the panel goes: right under the chip (`top`), or right above it (`bottom`, from the window's bottom). */
+export type DetailAt = { top: number; left: number } | { bottom: number; left: number };
+
+/**
+ * Under the chip, or above it when the strip sits at the bottom of the page or there is no room
+ * below. Right at the chip's edge, with no gap: the panel's own padding bridges the way from the
+ * chip to its links, so a hover doesn't close it on the way (Google's review of PR 258).
+ */
+export function detailAt(r: Pick<DOMRect, 'top' | 'bottom' | 'left'>, view: { width: number; height: number }, position: FlightPosition): DetailAt {
+  const left = Math.max(8, Math.min(r.left, view.width - 368));
+  const up = position === 'bottom' || (view.height - r.bottom < 220 && r.top > view.height - r.bottom);
+  return up ? { bottom: view.height - r.top, left } : { top: r.bottom, left };
+}
+
+function FlightChip({ flight, tone, over, sentence, shown, now, participants, merged, position, children }: {
+  flight: Flight; tone: FlightTone; over: boolean; sentence: string; shown: string; now: number; participants: readonly Participant[]; merged?: ReadonlySet<number>; position: FlightPosition; children: React.ReactNode;
 }) {
   const [open, setOpen] = useState<'hover' | 'pin' | null>(null);
-  const [at, setAt] = useState<{ top: number; left: number } | null>(null);
+  const [at, setAt] = useState<DetailAt | null>(null);
   const chip = useRef<HTMLSpanElement>(null);
   const place = () => {
     const r = chip.current?.getBoundingClientRect();
-    if (r) setAt({ top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - 368)) });
+    // The layout viewport, without scroll bars: what `bottom` on a fixed element is measured from
+    // (window.innerHeight counts a horizontal scroll bar, and the panel then floated 15 px too high).
+    const view = document.documentElement;
+    if (r) setAt(detailAt(r, { width: view.clientWidth, height: view.clientHeight }, position));
   };
   useEffect(() => {
     if (open !== 'pin') return undefined;
@@ -236,31 +253,38 @@ function FlightChip({ flight, tone, sentence, shown, now, participants, merged, 
   return (
     <span ref={chip} data-flight={tone} title={open ? undefined : sentence} role="button" tabIndex={0} aria-label={sentence} aria-expanded={!!open}
       onMouseEnter={() => { if (!open) { place(); setOpen('hover'); } }} onMouseLeave={() => setOpen((o) => (o === 'hover' ? null : o))}
-      onClick={toggle} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}
+      // A link in the chip's text opens itself; it doesn't pin the panel.
+      onClick={(e) => { if (!(e.target as Element).closest('a')) toggle(); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}
       className="inline-flex min-w-0 flex-none cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-accent">
       {children}
-      {open && at ? <FlightDetail flight={flight} tone={tone} shown={shown} now={now} participants={participants} merged={merged} at={at} /> : null}
+      {open && at ? <FlightDetail flight={flight} tone={tone} over={over} shown={shown} now={now} participants={participants} merged={merged} at={at} /> : null}
     </span>
   );
 }
 
 /** The full flight: who, its state, all its text (links work here), since when, and whom it waits on. */
-export function FlightDetail({ flight, tone, shown, now, participants, merged, at }: {
-  flight: Flight; tone: FlightTone; shown: string; now: number; participants: readonly Participant[]; merged?: ReadonlySet<number>; at?: { top: number; left: number };
+export function FlightDetail({ flight, tone, over = false, shown, now, participants, merged, at }: {
+  flight: Flight; tone: FlightTone; over?: boolean; shown: string; now: number; participants: readonly Participant[]; merged?: ReadonlySet<number>; at?: DetailAt;
 }) {
-  const on = participants.filter((p) => p.kind === 'human' && waitingOn([flight], p, merged).length > 0).map((p) => labelOf(p.name, participants));
+  const on = over ? [] : participants.filter((p) => p.kind === 'human' && waitingOn([flight], p, merged).length > 0).map((p) => labelOf(p.name, participants));
+  const up = !!at && 'bottom' in at;
   return (
-    <span role="dialog" aria-label={`${shown}'s flight`} data-flight-detail="" onClick={(e) => e.stopPropagation()}
-      style={at ? { position: 'fixed', top: at.top, left: at.left } : undefined}
-      className="z-50 grid w-max max-w-[min(360px,calc(100vw-16px))] cursor-auto gap-1 whitespace-normal rounded-md border border-line bg-[#1a1d25] px-3 py-2 text-left text-[13px] font-normal text-fg shadow-lg">
+    // The wrapper's padding (pt-1.5 under the chip, pb-1.5 above it) is the bridge from the chip to the card.
+    <span data-flight-detail="" data-up={up ? '' : undefined} onClick={(e) => e.stopPropagation()}
+      style={at ? { position: 'fixed', left: at.left, ...('bottom' in at ? { bottom: at.bottom } : { top: at.top }) } : undefined}
+      className={`z-50 block cursor-auto ${up ? 'pb-1.5' : 'pt-1.5'}`}>
+    <span role="dialog" aria-label={`${shown}'s flight`}
+      className="grid w-max max-w-[min(360px,calc(100vw-16px))] gap-1 whitespace-normal rounded-md border border-line bg-[#1a1d25] px-3 py-2 text-left text-[13px] font-normal text-fg shadow-lg">
       <span className="inline-flex items-center gap-1.5">
         <span aria-hidden="true" className="inline-block h-2 w-2 flex-none rounded-full" style={{ background: DOT[tone] }} />
         <b style={{ color: colorOf(flight.participant, participants) }}>{shown}</b>
-        <span className="text-muted">{flight.state === 'idle' ? 'idle' : WORD[tone]}</span>
+        {/* The same word as the chip: «merged» for a wait whose PRs are all merged. */}
+        <span className="text-muted">{over ? 'merged' : flight.state === 'idle' ? 'idle' : WORD[tone]}</span>
       </span>
       {flight.text ? <span className="break-words"><FlightStepsText text={flight.text} participants={participants} /></span> : null}
       <span className="text-[12px] text-muted">since {sinceLabel(flight.since, new Date(now))}, {waitAge(flight.since, now)}</span>
       {on.length ? <span className="text-[12px] font-semibold text-[#ff7b72]">waits on {on.join(', ')}</span> : null}
+    </span>
     </span>
   );
 }
