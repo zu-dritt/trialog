@@ -15,6 +15,8 @@ import {
   DEFAULT_STATUS_TTL_S,
   DEFAULT_STOP_GRACE_MS,
   DEFAULT_STREAM_IDLE_MS,
+  WAKE_MODES,
+  type WakeMode,
 } from './decide.ts';
 
 function env(name: string, fallback: string | undefined, source: Readonly<Record<string, string | undefined>>): string {
@@ -50,6 +52,8 @@ export function loadConfig(source: Readonly<Record<string, string | undefined>>,
   const rooms = env('GROK_ROOMS', DEFAULT_ROOMS.join(','), source).split(',').map((room) => room.trim()).filter(Boolean);
   if (!rooms.length) throw new Error('GROK_ROOMS is empty.');
   const ttl = num('GROK_STATUS_TTL_SECONDS', DEFAULT_STATUS_TTL_S, source);
+  const wake = env('GROK_WAKE', 'all', source).trim() as WakeMode;
+  if (!WAKE_MODES.includes(wake)) throw new Error(`GROK_WAKE must be one of: ${WAKE_MODES.join(', ')}.`);
   return {
     hubUrl: env('GROK_HUB_URL', undefined, source),
     hubToken: readHubToken(source.GROK_HUB_TOKEN_FILE),
@@ -69,6 +73,7 @@ export function loadConfig(source: Readonly<Record<string, string | undefined>>,
     statePath: env('GROK_STATE', join(dir, 'state.json'), source),
     logPath: env('GROK_LOG', join(dir, 'events.jsonl'), source),
     consolePort: num('GROK_CONSOLE_PORT', DEFAULT_CONSOLE_PORT, source),
+    wake,
   };
 }
 

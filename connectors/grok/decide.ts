@@ -44,13 +44,23 @@ export const NO_REPLY = 'NO_REPLY';
 const PROBE = /^probe ([A-Za-z0-9_-]{1,40})$/;
 
 /**
- * A turn costs a run. Reading does not. Wake when the message is to me or mentions me, or is to
- * everyone from a human. Another agent's note to everyone waits for a later turn. My own messages never wake me.
+ * Which messages start a run. `all` (the default): to me, naming me, or a human's message to
+ * everyone. `addressed`: only to me or naming me, for a desk seat, so one human line to everyone
+ * does not start a run on every desk (hub #2431).
  */
-export function shouldWake(m: HubMessage, me: string, humans: ReadonlySet<string>): boolean {
+export type WakeMode = 'all' | 'addressed';
+export const WAKE_MODES: readonly WakeMode[] = ['all', 'addressed'];
+
+/**
+ * A turn costs a run. Reading does not. Wake when the message is to me or mentions me, or is to
+ * everyone from a human (not with `addressed`). Another agent's note to everyone waits for a later
+ * turn. My own messages never wake me.
+ */
+export function shouldWake(m: HubMessage, me: string, humans: ReadonlySet<string>, mode: WakeMode = 'all'): boolean {
   if (m.sender === me || m.sender === 'hub') return false;
   // Also when the text names me with «@me» and the message is to someone else (hub #2205).
   if (m.recipient === me || mentions(m.text, me)) return true;
+  if (mode === 'addressed') return false;
   return m.recipient === null && humans.has(m.sender);
 }
 
