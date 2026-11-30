@@ -1181,7 +1181,7 @@ export function RoomPane({
                 refresh={decisionsClosed}
               />
             ) : undefined}
-            prsToday={lead && token ? <PrsTodayChips api={api} /> : undefined}
+            prsToday={lead && token ? <PrsTodayChips api={api} participants={participants} /> : undefined}
             fieldClassName={FIELD} toolClassName={TOOL}
           />
         </form>
