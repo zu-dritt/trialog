@@ -17,6 +17,7 @@ import type { RoadmapItem } from '../../lib/roadmap';
 import { castVote, objectReason } from '../for-you';
 import { pollsWaitingOn, settledBy, shortAgo, stillWaiting, type Answered } from '../../lib/phone';
 import { Btn, Card, Dot, Notice, Section, Title, haptic, usePoll, type ApiFn } from './ui';
+import { WAITING_TONE } from '../decisions';
 
 /** «Grok · working», «Claude · silent»: an agent's chip at the top. */
 export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'heartbeat'> & { missed_wake?: HealthReport['agents'][number]['missed_wake'] }, label?: string): string {
@@ -106,7 +107,7 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
       {blocking.map((item) => {
         const decision = item.decision ? listings.get(item.decision.id) : undefined;
         const pos = decision?.positions ?? [];
-        const from = item.kind === 'decision' ? 'Decision' : item.kind === 'card' ? 'Roadmap card' : 'Waiting';
+        const from = item.kind === 'card' ? 'Roadmap card' : 'Waiting';
         const title = item.text.replace(/^Agree or Object: /, '');
         // Where a tap leads: the decision, the message, the roadmap for a card, an agent's activity for its wait.
         const open = item.decision ? () => onOpenDecision(item.decision!.id)
@@ -117,7 +118,11 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         return (
           <Card key={item.key} tone="block">
             <div className="flex justify-between text-[11.5px] text-muted">
-              <span>{from}{item.message ? ` #${item.message.id}` : ''}</span><span>{shortAgo(now - Date.parse(item.since))}</span>
+              {item.kind === 'decision'
+                // The same red and words as the decision's own banner: only your answer moves it.
+                ? <span data-waiting="you" className={`rounded-full border px-1.5 font-semibold ${WAITING_TONE.you}`}>Your decision{item.message ? ` · #${item.message.id}` : ''}</span>
+                : <span>{from}{item.message ? ` #${item.message.id}` : ''}</span>}
+              <span>{shortAgo(now - Date.parse(item.since))}</span>
             </div>
             {open ? (
               <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] font-semibold text-fg" onClick={open}>{title}</button>
