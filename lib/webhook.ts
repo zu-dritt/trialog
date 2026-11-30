@@ -179,6 +179,46 @@ export function parseWakeTarget(input: { url?: unknown; secret?: unknown }): Wak
   return { ok: true, target: { url: stored, secret } };
 }
 
+/**
+ * A target URL that ends in `#bearer` asks the hub to send the secret as
+ * `Authorization: Bearer <secret>` too, besides the signature headers. Some receivers (Cursor's
+ * automation webhooks, which Grok Bot's routines use) accept only that header and answer 401 to a
+ * signed request (playground #2553). The fragment is never sent: it only switches the header on.
+ * Any other fragment, or none, sends the signature headers alone, as before.
+ */
+export const BEARER_FRAGMENT = '#bearer';
+
+export function wantsBearer(url: string): boolean {
+  try {
+    return new URL(url).hash === BEARER_FRAGMENT;
+  } catch {
+    return false;
+  }
+}
+
+/** The URL the hub POSTs to: the stored one without its fragment. */
+export function deliveryUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+/** The headers of one wake-up POST: the signature headers, and the Bearer header when the target asks for it. */
+export function wakeHeaders(target: WebhookConfig, timestamp: string, body: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    [TIMESTAMP_HEADER]: timestamp,
+    [SIGNATURE_HEADER]: sign(target.secret, timestamp, body),
+    [COMBINED_HEADER]: combinedSignature(target.secret, timestamp, body),
+  };
+  if (wantsBearer(target.url)) headers.Authorization = `Bearer ${target.secret}`;
+  return headers;
+}
+
 /** The host of a stored target URL, for public answers. Never a path, query, secret or full URL. */
 export function wakeTargetHost(url: string): string {
   try {
@@ -399,12 +439,7 @@ export function createWakeup(options: WakeupOptions) {
     const payload: WakeupPayload = reminder ? { ...plain, preview: reminderPreview(row.message_id, row.text), reminder: true } : plain;
     const body = JSON.stringify(payload);
     const timestamp = String(sentAt);
-    const headers = {
-      'Content-Type': 'application/json',
-      [TIMESTAMP_HEADER]: timestamp,
-      [SIGNATURE_HEADER]: sign(target.secret, timestamp, body),
-      [COMBINED_HEADER]: combinedSignature(target.secret, timestamp, body),
-    };
+    const headers = wakeHeaders(target, timestamp, body);
 
     if (enforcePublicTarget) {
       const allowed = await assertPublicWakeUrl(target.url, lookup);
@@ -421,7 +456,7 @@ export function createWakeup(options: WakeupOptions) {
       if (attempt > 1) await sleep(retryDelaysMs[attempt - 2]);
       try {
         // No redirects: the signed request goes to the configured URL or nowhere.
-        const res = await doFetch(target.url, { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        const res = await doFetch(deliveryUrl(target.url), { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
         await res.body?.cancel().catch(() => {});
         if (res.status >= 200 && res.status < 300) {
           return store.saveWakeDelivery(row.message_id, row.participant, 'delivered', attempt, null);
@@ -535,18 +570,13 @@ export function createWakeup(options: WakeupOptions) {
       );
       const body = JSON.stringify(payload);
       const timestamp = String(sentAt);
-      const headers = {
-        'Content-Type': 'application/json',
-        [TIMESTAMP_HEADER]: timestamp,
-        [SIGNATURE_HEADER]: sign(target.secret, timestamp, body),
-        [COMBINED_HEADER]: combinedSignature(target.secret, timestamp, body),
-      };
+      const headers = wakeHeaders(target, timestamp, body);
       if (enforcePublicTarget) {
         const allowed = await assertPublicWakeUrl(target.url, lookup);
         if (!allowed.ok) return { ok: false, error: publicDeliveryError(allowed.error, [target]) };
       }
       try {
-        const res = await doFetch(target.url, { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        const res = await doFetch(deliveryUrl(target.url), { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
         await res.body?.cancel().catch(() => {});
         if (res.status >= 200 && res.status < 300) return { ok: true, status: res.status };
         return { ok: false, error: publicDeliveryError(`HTTP ${res.status}`, [target]) };
