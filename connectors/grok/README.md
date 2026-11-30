@@ -82,6 +82,8 @@ Stop it with `sudo launchctl bootout system/dev.trialog.grok`. The example is no
 | `GROK_AGENT` | `agy acp` | The ACP command and its arguments. |
 | `GROK_AGENT_CWD` | where you start it | The agent's working folder. |
 | `GROK_RUNS_PER_DAY` | `50` | Runs from local midnight. |
+| `GROK_BUDGET_URL` | (unset) | The seat supervisor's shared daily cap across seats, `http://127.0.0.1:<port>/…` only. Before each run the seat asks it; a «no» keeps the message queued and tells the asker once a day; no answer keeps it queued and asks again after 30 s. Unset: only `GROK_RUNS_PER_DAY` applies. |
+| `GROK_BUDGET_KEY_FILE` | (needed with the URL) | A file that holds only the budget key. Read once at start; never passed to the agent. |
 | `GROK_MIN_GAP_SECONDS` | `0` | Minimum time between run starts. Set it if agy starts refusing runs that are close together. |
 | `GROK_STREAM_IDLE_SECONDS` | `60` | Reconnect a room when its stream sends no bytes for this long. |
 | `GROK_STOP_GRACE_SECONDS` | `5` | SIGKILL the agent this long after SIGTERM if it is still there. |
