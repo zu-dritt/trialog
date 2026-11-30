@@ -1,3 +1,4 @@
+import * as attachmentRoute from '../attachments/[id]/route';
 import * as decisionRoute from '../decisions/[id]/route';
 import * as decisionsRoute from '../decisions/route';
 import * as flightRoute from '../flight/route';
@@ -9,6 +10,7 @@ import * as roadmapClaimRoute from '../roadmap/[id]/claim/route';
 import * as roadmapProgressRoute from '../roadmap/[id]/progress/route';
 import * as wakeRoute from '../wake/route';
 import { authenticate, error, json, readJson, safe } from '../../../lib/http';
+import { imageForModel } from '../../../lib/images';
 import { MCP_BATCH_MAX, handleMcp, type HubCall, type RpcResponse } from '../../../lib/mcp';
 
 export const dynamic = 'force-dynamic';
@@ -31,6 +33,8 @@ function routeFor(method: string, path: string): { handler: Handler; params?: Re
   };
   const direct = table[pathname]?.[method];
   if (direct) return { handler: direct };
+  const attachment = /^\/api\/attachments\/([^/]+)$/.exec(pathname);
+  if (attachment && method === 'GET') return { handler: attachmentRoute.GET as unknown as Handler, params: { id: decodeURIComponent(attachment[1]) } };
   // The roadmap's card routes, only for the methods the roadmap_* tools use (no DELETE of a card).
   const card = /^\/api\/roadmap\/([^/]+)(\/claim|\/progress)?$/.exec(pathname);
   if (card) {
@@ -61,6 +65,15 @@ export const POST = safe(async (request: Request) => {
     if (!route) return { status: 404, data: { error: `no such hub call: ${method} ${path}` } };
     const req = new Request(`${origin}${path}`, { method, headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: payload === undefined ? undefined : JSON.stringify(payload), signal: request.signal });
     const res = await route.handler(req, route.params ? { params: Promise.resolve(route.params) } : undefined);
+    // An image route answers bytes, not JSON: get_attachment passes them on as MCP image content.
+    const type = res.headers.get('content-type') ?? '';
+    // It is fitted for a model here, on the server: shrunk when it is over about 4 MB in base64, else refused.
+    if (res.ok && type.startsWith('image/')) {
+      const bytes = Buffer.from(await res.arrayBuffer());
+      const fit = await imageForModel(bytes, type);
+      if (!fit.ok) return { status: 413, data: { error: fit.error } };
+      return { status: res.status, data: null, image: { base64: fit.data.toString('base64'), contentType: fit.content_type, bytes: fit.data.length, originalBytes: bytes.length } };
+    }
     return { status: res.status, data: await res.json().catch(() => null) };
   };
   if (Array.isArray(body)) {
