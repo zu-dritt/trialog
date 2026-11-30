@@ -121,7 +121,9 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
           entries are the live region, so the button isn't read out with every update. No scroll bar:
           with «always show scroll bars» it drew a grey bar above the message box (playground #695);
           a swipe, a trackpad or Shift+wheel still scrolls, as in the rooms' row. */}
-      <div role="status" aria-label="Work in flight" className="flex min-w-0 flex-1 items-center gap-x-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {/* `relative`: the chips' screen-reader text (sr-only, absolute) then belongs to this scroller and
+          is clipped by it; without it, it hung past the right edge and the page scrolled sideways. */}
+      <div role="status" aria-label="Work in flight" className="relative flex min-w-0 flex-1 items-center gap-x-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {/* The humans first: red and blinking while an agent waits on them (playground #578). */}
       {participants.filter((p) => p.kind === 'human').map((h) => {
         const waits = waitingOn(flights, h, merged);

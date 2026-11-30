@@ -329,7 +329,9 @@ export default function Page() {
         {/* The rooms come after the state of the page: the open one marked, the others with what is new there. */}
         {/* With two panes, each pane has its own room bar instead, so both rooms start on one line. */}
         {!splitVisible && tabs('hidden lg:flex lg:max-w-[42%]')}
-        <SplitToggle on={splitOn} onToggle={toggleSplit} disabled={!fits} />
+        {/* Two panes need SPLIT_MIN_WIDTH_PX; on a phone the button could only be greyed out, and it
+            pushed «⋯» off the edge (the page scrolled sideways at 375 px). */}
+        <SplitToggle on={splitOn} onToggle={toggleSplit} disabled={!fits} className="max-sm:hidden" />
         {/* The search field takes the free space of the header (a magnifier button on a narrow screen). */}
         <SearchBox
           search={runSearch}
