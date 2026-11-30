@@ -27,8 +27,8 @@ export interface ForYouItem {
   since: string;
   /** For a decision: the message to jump to in the hub, and its room. */
   message?: { id: number; room: string };
-  /** For a decision: its card, so the list can Agree or Object in place. */
-  decision?: { id: string };
+  /** For a decision: its card, so the list can Agree or Object in place. `to_you` when it is addressed to you alone (it paged you as «needs you»), not to everyone. */
+  decision?: { id: string; to_you?: boolean };
   /** For a wait: how loud its push was asked to be, judged on the whole flight text as the push sender does (lib/push.ts), not on the one step shown here. */
   level?: PageLevel;
 }
@@ -51,7 +51,7 @@ export function forYou(input: {
   const human = person?.kind === 'human';
   const items: ForYouItem[] = [];
   for (const d of openDecisionsFor(decisions, me)) {
-    items.push({ kind: 'decision', key: `decision-${d.decision.id}`, text: `Agree or Object: ${promptPreview(d.decision.prompt.replace(/^@\w+\s+/, ''), 90)}`, href: null, since: d.decision.created_at, message: { id: d.decision.message_id, room: d.room }, decision: { id: d.decision.id } });
+    items.push({ kind: 'decision', key: `decision-${d.decision.id}`, text: `Agree or Object: ${promptPreview(d.decision.prompt.replace(/^@\w+\s+/, ''), 90)}`, href: null, since: d.decision.created_at, message: { id: d.decision.message_id, room: d.room }, decision: { id: d.decision.id, ...(d.recipient === me ? { to_you: true } : {}) } });
   }
   if (human) {
     const humans = participants.filter((p) => p.kind === 'human').flatMap((p) => [p.name, p.label ?? '']).filter(Boolean);

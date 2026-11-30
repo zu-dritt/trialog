@@ -57,7 +57,9 @@ test('an item on «Needs me» is shown at the level its push had', () => {
   assert.equal(levelForItem({ kind: 'card', text: 'Card: Ship (waiting on Ana)' }, false), 'needs-you');
   assert.equal(levelForItem({ kind: 'card', text: 'Card: Ship (waiting on Ana)' }, true), 'fyi', 'quiet hours');
   assert.equal(levelForItem({ kind: 'flight', text: 'Grok waits: the hub is down' }, true), 'urgent', 'urgent rings in quiet hours');
-  assert.equal(levelForItem({ kind: 'decision', text: 'Agree or Object: ship v0.3?' }, false), null, 'a decision card from the decision button sends no push');
+  assert.equal(levelForItem({ kind: 'decision', text: 'Agree or Object: ship v0.3?' }, false), null, 'a decision card to everyone sends no push');
+  assert.equal(levelForItem({ kind: 'decision', text: 'Agree or Object: ship v0.3?', decision: { to_you: true } }, false), 'needs-you', 'a card addressed to you pages you');
+  assert.equal(levelForItem({ kind: 'decision', text: 'Agree or Object: ship v0.3?', decision: { to_you: true } }, true), 'fyi', 'quiet hours');
   assert.equal(levelForItem({ kind: 'flight', text: 'Grok waits: go for a rollback?', level: 'urgent' }, false), 'urgent', 'the level judged on the whole flight wins over the shown step');
   assert.equal(levelForItem({ kind: 'silent', text: 'Grok silent 40 min' }, false), null);
 });
@@ -68,6 +70,7 @@ test('the Paging screen shows the levels, both budgets, quiet hours and what wou
     { key: 'flight-grok', kind: 'flight', text: 'Grok waits: the hub is down' },
     { key: 'card-1', kind: 'card', text: 'Card: Ship (waiting on Ana)' },
     { key: 'decision-1', kind: 'decision', text: 'Agree or Object: ship v0.3?' },
+    { key: 'decision-2', kind: 'decision', text: 'Agree or Object: tag build 230?', decision: { id: 'd2', to_you: true } },
   ]} />);
   for (const name of ['Urgent', 'Needs you', 'Message', 'FYI']) assert.match(html, new RegExp(`>${name}<`));
   assert.match(html, /time-sensitive · alarm\.caf/);
@@ -76,7 +79,8 @@ test('the Paging screen shows the levels, both budgets, quiet hours and what wou
   assert.match(html, /22:00–07:00 \(Europe\/Zurich\).*On now\./);
   assert.match(html, /<b[^>]*>Urgent<\/b><span>Grok waits: the hub is down<\/span>/);
   assert.match(html, /<b[^>]*>FYI<\/b><span>Card: Ship \(waiting on Ana\)<\/span>/, 'a card at night goes out quiet');
-  assert.doesNotMatch(html, /ship v0\.3/, 'a decision card from the decision button sends no push, so it is not listed');
+  assert.doesNotMatch(html, /ship v0\.3/, 'a decision card to everyone sends no push, so it is not listed');
+  assert.match(html, /<b[^>]*>FYI<\/b><span>Agree or Object: tag build 230\?<\/span>/, 'a decision for you is a «needs you» page, quiet at night');
   assert.match(html, /Waiting on you now<\/h2><p[^>]*>As each one pushed, before the hourly limit\./);
 });
 

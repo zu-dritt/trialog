@@ -5,7 +5,7 @@
 import { apnsForLevel, levelFor, pageLevel, type PageLevel } from './paging';
 import { waitUntil } from '@vercel/functions';
 import type { Flight, Message, Participant, Sender } from './core';
-import { labelOf } from './shared';
+import { labelOf, type DecisionCard } from './shared';
 import { unquoted, type RoadmapItem } from './roadmap';
 import { loadRoster } from './participants';
 import { messagePreview } from './webhook';
@@ -119,6 +119,13 @@ export function pushAlertForMessage(message: Pick<Message, 'id' | 'sender' | 'te
   return `${who}: ${snippet} (#${message.id})`;
 }
 
+/** «Grok asks you to decide: Ship v0.3 build 228 to Test? (#1839)». */
+export function pushAlertForDecision(message: Pick<Message, 'id' | 'sender' | 'text'>, roster: readonly Participant[]): string {
+  const who = labelOf(message.sender, roster);
+  const snippet = messagePreview(message.text.replace(/^@[\w-]+\s+/, ''), ALERT_SNIPPET);
+  return `${who} asks you to decide: ${snippet} (#${message.id})`;
+}
+
 export function pushAlertForFlight(flight: Pick<Flight, 'participant' | 'text'>, roster: readonly Participant[]): string {
   const who = labelOf(flight.participant, roster);
   const snippet = messagePreview(flight.text, ALERT_SNIPPET);
@@ -183,14 +190,20 @@ async function deliverTo(store: Store, humans: readonly Sender[], alert: string,
   return delivered;
 }
 
-export async function notifyPushForMessage(store: Store, message: Message): Promise<void> {
+/**
+ * A message to a human. When it carries a decision card (POST /api/decisions passes it), it is a
+ * blocker only that human can move, so it pages as needs-you: time-sensitive, through Focus.
+ */
+export async function notifyPushForMessage(store: Store, message: Message, decision: Pick<DecisionCard, 'id'> | null = message.decision ?? null): Promise<void> {
   const roster = loadRoster().participants;
   const humans = humansForMessage(message, roster);
   if (!humans.length) return;
-  await deliverTo(store, humans, pushAlertForMessage(message, roster), {
+  const toHuman = !!message.recipient && humans.includes(message.recipient);
+  await deliverTo(store, humans, decision ? pushAlertForDecision(message, roster) : pushAlertForMessage(message, roster), {
     message_id: message.id,
     room: message.room,
-  }, { level: levelFor({ kind: 'message', toHuman: !!message.recipient && humans.includes(message.recipient) }), agent: message.sender });
+    ...(decision ? { decision_id: decision.id } : {}),
+  }, { level: levelFor({ kind: decision ? 'decision' : 'message', toHuman }), agent: message.sender });
 }
 
 /** Only when the wait is new or the text changed (`since` moves). An identical PUT does not notify again. */
