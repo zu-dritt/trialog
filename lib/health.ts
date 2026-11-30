@@ -6,7 +6,10 @@
 // hangs stops all three, so its heartbeat turns grey by itself, even while its flight still says «working».
 import { flightSteps, settledByMerge } from '../app/waits';
 import type { Merge } from './streak';
-import type { Flight, FlightState, Participant, ParticipantStatus } from './shared';
+import type { Flight, FlightState, Participant, ParticipantStatus, ReadPosition } from './shared';
+import type { Message } from './core';
+import type { WakeDelivery } from './store';
+import { missedWakeOf, type MissedWake } from './missed-wake';
 
 /** Green below this many minutes without a word, amber from here, grey from HEARTBEAT_GREY_MINUTES. */
 export const HEARTBEAT_AMBER_MINUTES = 10;
@@ -61,6 +64,8 @@ export interface AgentHealth {
   blocked: HealthBlocked | null;
   /** The agent's own last pull request that was merged (its branch starts «name/»). */
   last_merge: { pr: number; merged_at: string } | null;
+  /** A wake-up the agent let pass: delivered 10+ minutes ago, no read past it, no word since (lib/missed-wake.ts). Shown as «stuck». */
+  missed_wake: MissedWake | null;
 }
 export interface HealthReport { now: string; agents: AgentHealth[] }
 
@@ -92,8 +97,12 @@ export function healthReport(input: {
   merges: readonly Merge[];
   repo: string | null;
   now: number;
+  /** For missed wake-ups: the recent wake deliveries, their messages and the read positions. Left out: none. */
+  wakes?: readonly WakeDelivery[];
+  messages?: readonly Pick<Message, 'id' | 'room'>[];
+  reads?: readonly ReadPosition[];
 }): HealthReport {
-  const { roster, flights, statuses, merges, repo, now } = input;
+  const { roster, flights, statuses, merges, repo, now, wakes = [], messages = [], reads = [] } = input;
   const humans = roster.filter((p) => p.kind === 'human');
   const mergedNumbers = new Set(merges.map((m) => m.number));
   const agents = roster.filter((p) => p.kind === 'agent').map((p): AgentHealth => {
@@ -112,6 +121,7 @@ export function healthReport(input: {
       text: flight && flight.state !== 'idle' ? flight.text : '',
       blocked: blockedOf(flight, humans, mergedNumbers, repo),
       last_merge: lastMergeOf(p.name, merges),
+      missed_wake: missedWakeOf({ agent: p.name, wakes, messages, reads, heardAt: heard, now }),
     };
   });
   return { now: new Date(now).toISOString(), agents };
