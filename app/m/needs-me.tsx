@@ -9,13 +9,14 @@ import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ForYouItem } from '../../lib/for-you';
 import { isStuck, type HealthReport } from '../../lib/health';
-import type { PrsTodayReport } from '../../lib/prs-today';
+import { prsTodayAsOf, type PrsTodayReport } from '../../lib/prs-today';
 import type { DecisionListing } from '../../lib/open-decisions';
 import type { Participant, Poll } from '../../lib/shared';
-import { labelOf } from '../../lib/shared';
+import { colorOf, labelOf } from '../../lib/shared';
 import type { RoadmapItem } from '../../lib/roadmap';
 import { castVote, objectReason } from '../for-you';
 import { pollsWaitingOn, settledBy, shortAgo, stillWaiting, type Answered } from '../../lib/phone';
+import { sinceLabel, waitAge } from '../waits';
 import { Btn, Card, Dot, Notice, Section, Title, haptic, usePoll, type ApiFn } from './ui';
 import { WAITING_TONE } from '../decisions';
 
@@ -25,6 +26,25 @@ export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' 
   // Stuck (a wake-up let pass, lib/missed-wake.ts) says more than silent: the hub knows what it missed.
   // Waiting on a human wins over stuck, as on the page's chip (isStuck).
   return `${name} · ${isStuck({ blocked: a.blocked ?? null, missed_wake: a.missed_wake ?? null }) ? 'stuck' : a.heartbeat === 'grey' ? 'silent' : a.word}`;
+}
+
+/**
+ * «● Claude waits on you since 10:31, 1 h 10 min»: who waits, in their colour, and since when (card
+ * rm_2831adc7e68287dd). A wait that may be over (GET /api/for-you, `stale`) says «maybe stale».
+ */
+export function WaitHead({ by, since, participants, now = Date.now(), stale = false }: { by: string; since: string; participants: readonly Participant[]; now?: number; stale?: boolean }) {
+  return (
+    <span data-wait-by={by} data-stale={stale ? '' : undefined} className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 font-semibold" style={{ color: colorOf(by, participants) }}>
+      <Dot colour={colorOf(by, participants)} />{labelOf(by, participants)}
+      <span className="font-normal text-muted">{stale ? 'waited' : 'waits'} on you since {sinceLabel(since, new Date(now))}, {waitAge(since, now)}{stale ? ' · maybe stale' : ''}</span>
+    </span>
+  );
+}
+
+/** A wait's own words, without the «Claude waits: » the list puts in front (WaitHead says who). */
+export function waitTitle(item: Pick<ForYouItem, 'kind' | 'text' | 'by'>, participants: readonly Participant[]): string {
+  const head = item.kind === 'flight' && item.by ? `${labelOf(item.by, participants)} waits: ` : '';
+  return head && item.text.startsWith(head) ? item.text.slice(head.length) : item.text;
 }
 
 const HEARTBEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
@@ -109,21 +129,25 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         const decision = item.decision ? listings.get(item.decision.id) : undefined;
         const pos = decision?.positions ?? [];
         const from = item.kind === 'card' ? 'Roadmap card' : 'Waiting';
-        const title = item.text.replace(/^Agree or Object: /, '');
-        // Where a tap leads: the decision, the message, the roadmap for a card, an agent's activity for its wait.
+        const title = waitTitle(item, participants).replace(/^Agree or Object: /, '');
+        // Where a tap leads: the decision, the message (for a wait: the agent's message about it), the roadmap for a card, an agent's activity for its wait.
         const open = item.decision ? () => onOpenDecision(item.decision!.id)
           : item.message ? () => onOpenMessage(item.message!.id)
             : item.kind === 'card' ? () => onOpenTab('roadmap')
               : item.kind === 'flight' ? () => onOpenTab('activity')
                 : null;
         return (
-          <Card key={item.key} tone="block">
+          // A wait that may be over is grey, not red (it has written since; app/waits.ts, maybeStale).
+          <Card key={item.key} tone={item.stale ? undefined : 'block'} className={item.stale ? 'opacity-70' : ''}>
             <div className="flex justify-between text-[11.5px] text-muted">
               {item.kind === 'decision'
                 // The same red and words as the decision's own banner: only your answer moves it.
                 ? <span data-waiting="you" className={`rounded-full border px-1.5 font-semibold ${WAITING_TONE.you}`}>Your decision{item.message ? ` · #${item.message.id}` : ''}</span>
-                : <span>{from}{item.message ? ` #${item.message.id}` : ''}</span>}
-              <span>{shortAgo(now - Date.parse(item.since))}</span>
+                : item.kind === 'flight' && item.by
+                  ? <WaitHead by={item.by} since={item.since} participants={participants} now={now} stale={!!item.stale} />
+                  : <span>{from}{item.message ? ` #${item.message.id}` : ''}</span>}
+              {/* A wait says its age in its head already. */}
+              {item.kind === 'flight' && item.by ? null : <span>{shortAgo(now - Date.parse(item.since))}</span>}
             </div>
             {open ? (
               <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] font-semibold text-fg" onClick={open}>{title}</button>
@@ -165,6 +189,8 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         <button type="button" onClick={() => onOpenTab('activity')} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel p-2 text-left text-fg">
           <b className="text-[18px] tabular-nums">{prs.data?.count ?? '–'} / {prs.data?.goal ?? '–'}</b>
           <span className="text-[10.5px] text-muted">PRs merged / target</span>
+          {/* The count is cached on the hub (up to five minutes): say when GitHub was read. */}
+          {prsTodayAsOf(prs.data?.fetched_at) ? <span className="text-[10px] text-muted" data-prs-today-as-of="">{prsTodayAsOf(prs.data?.fetched_at)}</span> : null}
           <span className="h-1 overflow-hidden rounded bg-line"><i className="block h-full bg-ok" style={{ width: `${Math.min(100, ((prs.data?.count ?? 0) / (prs.data?.goal || 1)) * 100)}%` }} /></span>
         </button>
         <button type="button" onClick={() => onOpenTab('roadmap')} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel p-2 text-left text-fg">

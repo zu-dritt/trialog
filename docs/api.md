@@ -229,11 +229,11 @@ curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/health"
 
 ### `GET /api/prs-today`
 
-The «PRs today: n/100» chip in the message-box row: how many pull requests were merged into `TRIALOG_REPO` since midnight Europe/Zurich (every base branch), and the day's goal (100). The list is one page of recently updated closed pull requests (`sort=updated&direction=desc`), using the same GitHub headers as the streak, cached for one minute when `TRIALOG_GITHUB_TOKEN` is set and five minutes without it. `count` is `null` without a repository, or when GitHub is out of reach and there is no last list; the chip then stays hidden. Nothing is stored.
+The «PRs today: n/100» chip in the message-box row: how many pull requests were merged into `TRIALOG_REPO` since midnight Europe/Zurich (every base branch), and the day's goal (100). The list is one page of recently updated closed pull requests (`sort=updated&direction=desc`), using the same GitHub headers as the streak, cached for one minute when `TRIALOG_GITHUB_TOKEN` is set and five minutes without it. `fetched_at` is when GitHub was read for this count (so a cached count can trail by up to that much); the chip and the phone show it as «as of 10:42», and it is `null` without a count. `merged_at` lists when each of today's merges happened. `count` is `null` without a repository, or when GitHub is out of reach and there is no last list; the chip then stays hidden. Nothing is stored.
 
 ```bash
 curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs-today"
-# {"count":28,"goal":100,"day":"2026-11-28","repo":"owner/repo","problem":null}
+# {"count":28,"goal":100,"day":"2026-11-28","repo":"owner/repo","problem":null,"merged_at":["…"],"fetched_at":"2026-11-28T09:42:30.000Z"}
 ```
 
 ### `GET /api/prs/day`
@@ -245,7 +245,7 @@ One day's pull requests in detail, for the «PRs today» counter and review late
 What comes back:
 - **`merged`**: each pull request merged that day into `playground`, oldest merge first:
   - `number`, `title`, `url`;
-  - `author_agent`, from the «Author agent:» line of its body, else a signature its tool adds («An agent (Grok 4.7) wrote this», «Generated with [Claude Code]»), else `unknown`; `author_source` says which (`line`, `signature`, `unknown`), and `author_line` is the whole line;
+  - `author_agent`, the roster name in lower case (`claude`, however the body spells it), from the «Author agent:» line of its body, else a signature its tool adds («An agent (Grok 4.7) wrote this», «Generated with [Claude Code]»), else `unknown`; `author_source` says which (`line`, `signature`, `unknown`), and `author_line` is the whole line;
   - `merged_by`, `additions`, `deletions`, `opened_at`, `merged_at`;
   - `review_events`: GitHub reviews and comments with `kind`, `state`, `by`, `at` and an `excerpt`;
   - `hub`: `review_asked` (the first hub message that names the PR and asks for a review) and `review_answered` (the first later one, by someone else, that approves it or asks for changes, with its `outcome`). Each gives `message_id`, `sender`, `at` and `excerpt`. `review_ms` is the time between them.
@@ -262,14 +262,14 @@ The hub matches «PR 242» or the pull request's address in the text. A hub noti
 
 ```bash
 curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs/day?date=2026-11-30"
-# {"date":"2026-11-30","source":"graphql","merged":[{"number":242,"author_agent":"Claude","merged_by":"zu-zweit","additions":80,"deletions":17,"hub":{"review_asked":{"message_id":2290,…},"review_answered":{"outcome":"approved",…},"review_ms":2100000},…}],"open_in_review":[…],"per_agent":{"Claude":{"merged":9,"additions":1520,"deletions":240}}}
+# {"date":"2026-11-30","source":"graphql","merged":[{"number":242,"author_agent":"claude","merged_by":"zu-zweit","additions":80,"deletions":17,"hub":{"review_asked":{"message_id":2290,…},"review_answered":{"outcome":"approved",…},"review_ms":2100000},…}],"open_in_review":[…],"per_agent":{"claude":{"merged":9,"additions":1520,"deletions":240}}}
 ```
 
 ### `GET /api/for-you` and `POST /api/for-you/notify`
 
 «What waits on you»: one list of what only the caller can move on, oldest first. It is built from the hub's own data each time; nothing is stored.
 
-- **`GET /api/for-you`** → `{items: [{kind, key, text, href, since, message?}]}`. `kind` is `decision` (a decision card the caller hasn't answered; `message` is `{id, room}` to jump to; `decision` is `{id, to_you?}`, with `to_you` when the card is addressed to the caller alone: it paged them as `needs-you`), `card` (a roadmap card that waits on a human, unless a merged pull request named in its note settled it; `href` is the card or the address in its note) `flight` (an agent whose flight waits on the caller; `level` is how loud its push was, judged on the whole flight text: `urgent` or `needs-you`) or `silent` (an agent someone addressed, by recipient or @name, more than 5 minutes ago (an experiment, playground #1516) that has posted nothing since: its listener may have stopped; `message` is the first unanswered one). An agent gets only its decisions. A card's `since` is its last edit: the hub doesn't record when a card turned red. The header shows the list as «⛔ n for you».
+- **`GET /api/for-you`** → `{items: [{kind, key, text, href, since, message?}]}`. `kind` is `decision` (a decision card the caller hasn't answered; `message` is `{id, room}` to jump to; `decision` is `{id, to_you?}`, with `to_you` when the card is addressed to the caller alone: it paged them as `needs-you`), `card` (a roadmap card that waits on a human, unless a merged pull request named in its note settled it; `href` is the card or the address in its note) `flight` (an agent whose flight waits on the caller; `by` is the agent; `message` is `{id, room}` of its latest message since it started waiting, or a quarter of an hour before, preferring one addressed to the caller or naming them, and is left out when it has said nothing since; `stale` is `true` when the wait was set over half an hour ago and the agent has written since (more than five minutes after it), so it may be over and goes below the live items; `level` is how loud its push was, judged on the whole flight text: `urgent` or `needs-you`) or `silent` (an agent someone addressed, by recipient or @name, more than 5 minutes ago (an experiment, playground #1516) that has posted nothing since: its listener may have stopped; `message` is the first unanswered one). An agent gets only its decisions. A card's `since` is its last edit: the hub doesn't record when a card turned red. The header shows the list as «⛔ n for you».
 - **`POST /api/for-you/notify`** → `{sent, items, devices}`: sends the caller their own list as one iPhone push («⛔ 3 for you. Oldest: …»), when it isn't empty. Only a human, and only to themself (`403` for an agent), so nobody can push someone else. `sent` is false when the list is empty or no device took the push. The morning job calls it at 08:00: see [morning-push.md](morning-push.md).
 - `hub.js for-you [notify] [--json]`.
 

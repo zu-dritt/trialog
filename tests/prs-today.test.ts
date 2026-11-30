@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, test } from 'vitest';
 import { vi } from 'vitest';
 import assert from 'node:assert/strict';
 import {
-  clearPrsTodayCache, countMergesOnDay, dayInZone, loadPrsToday, prsTodayCacheMs,
+  clearPrsTodayCache, countMergesOnDay, prsTodayAsOf, dayInZone, loadPrsToday, prsTodayCacheMs,
   mergeTimesOnDay, prsTodayLabel, recentMergesUrl, PRS_TODAY_CACHE_MS, PRS_TODAY_CACHE_MS_NO_TOKEN, PRS_TODAY_GOAL,
   type PrsTodayReport,
 } from '../lib/prs-today';
@@ -82,6 +82,7 @@ test('loadPrsToday asks one page sorted by updated, counts every base, and has n
   assert.deepEqual({ count: first.count, goal: first.goal, day: first.day, repo: first.repo, problem: first.problem }, {
     count: 3, goal: 100, day: '2026-11-28', repo: 'zu-dritt/trialog', problem: null,
   });
+  assert.equal(first.fetched_at, new Date(now).toISOString(), 'when GitHub was read');
   assert.equal(github.asked.length, 1, 'one page only, even when that page is full');
   assert.equal(github.asked[0], recentMergesUrl('zu-dritt/trialog'));
   assert.match(github.asked[0], /sort=updated&direction=desc/);
@@ -91,11 +92,13 @@ test('loadPrsToday asks one page sorted by updated, counts every base, and has n
   const down = pretendGitHub([], 503);
   const stale = await loadPrsToday(now + PRS_TODAY_CACHE_MS_NO_TOKEN, down.impl, env);
   assert.equal(stale.count, 3, 'the last good list is still counted');
+  assert.equal(stale.fetched_at, new Date(now).toISOString(), 'and says when that list was read');
   assert.match(stale.problem ?? '', /GitHub answered 503/);
 
   clearPrsTodayCache();
   const empty = await loadPrsToday(now, down.impl, env);
   assert.equal(empty.count, null, 'no last list: there is no count, so the chip hides');
+  assert.equal(empty.fetched_at, null);
   assert.match(empty.problem ?? '', /GitHub answered 503/);
 });
 
@@ -108,8 +111,9 @@ test('the cache is five minutes without a GitHub token, and one minute with one'
   const noToken = pretendGitHub(rows);
   const env = { TRIALOG_REPO: 'owner/repo' };
   await loadPrsToday(now, noToken.impl, env);
-  await loadPrsToday(now + PRS_TODAY_CACHE_MS, noToken.impl, env);
+  const cached = await loadPrsToday(now + PRS_TODAY_CACHE_MS, noToken.impl, env);
   assert.equal(noToken.asked.length, 1, 'still cached at one minute without a token');
+  assert.equal(cached.fetched_at, new Date(now).toISOString(), 'a cached count says when GitHub was read, not now');
   await loadPrsToday(now + PRS_TODAY_CACHE_MS_NO_TOKEN - 1, noToken.impl, env);
   assert.equal(noToken.asked.length, 1, 'still cached just before five minutes');
   await loadPrsToday(now + PRS_TODAY_CACHE_MS_NO_TOKEN, noToken.impl, env);
@@ -123,6 +127,15 @@ test('the cache is five minutes without a GitHub token, and one minute with one'
   assert.equal(withToken.asked.length, 1, 'still cached just before one minute with a token');
   await loadPrsToday(now + PRS_TODAY_CACHE_MS, withToken.impl, authed);
   assert.equal(withToken.asked.length, 2, 'refetched at one minute with a token');
+});
+
+test('«as of HH:MM» is the read time in Europe/Zurich, and empty when unknown', () => {
+  assert.equal(prsTodayAsOf('2026-11-28T09:42:30Z'), 'as of 10:42', 'winter: UTC+1');
+  assert.equal(prsTodayAsOf('2026-07-14T07:05:00Z'), 'as of 09:05', 'summer: UTC+2');
+  assert.equal(prsTodayAsOf('2026-11-28T23:00:00Z'), 'as of 00:00', 'midnight is 00, not 24');
+  assert.equal(prsTodayAsOf(null), '');
+  assert.equal(prsTodayAsOf(undefined), '');
+  assert.equal(prsTodayAsOf('not a time'), '');
 });
 
 test('without TRIALOG_REPO there is no count and GitHub is not asked', async () => {
@@ -172,7 +185,7 @@ test('GET /api/prs-today needs a token, and answers today\'s count', async () =>
     const res = await getRoute(new Request('http://hub.test/api/prs-today', { headers: { Authorization: `Bearer ${TOKENS.ana}` } }));
     assert.equal(res.status, 200);
     const body = (await res.json()) as PrsTodayReport;
-    assert.deepEqual(body, { count: 2, goal: 100, day: '2026-11-28', repo: 'owner/repo', problem: null, merged_at: ['2026-11-28T07:00:00Z', '2026-11-28T08:00:00Z'] });
+    assert.deepEqual(body, { count: 2, goal: 100, day: '2026-11-28', repo: 'owner/repo', problem: null, merged_at: ['2026-11-28T07:00:00Z', '2026-11-28T08:00:00Z'], fetched_at: '2026-11-28T11:00:00.000Z' });
     assert.ok(githubCalls.some((u) => u === recentMergesUrl('owner/repo')));
   } finally {
     vi.useRealTimers();

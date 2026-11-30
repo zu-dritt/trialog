@@ -50,15 +50,20 @@ test('a day is a real calendar date; its bounds follow Zurich, also when the clo
 });
 
 test('the author agent comes from the «Author agent:» line, else a signature, else «unknown»', () => {
-  assert.deepEqual(authorAgent('x\nAuthor agent: Claude (Opus 5.5 · High)\ny'), { agent: 'Claude', line: 'Claude (Opus 5.5 · High)', source: 'line' });
-  assert.deepEqual(authorAgent('**Author agent:** Grok'), { agent: 'Grok', line: 'Grok', source: 'line' });
-  assert.deepEqual(authorAgent('author agent: Google (Gemini)\n🤖 Generated with [Claude Code](https://claude.com/claude-code)'), { agent: 'Google', line: 'Google (Gemini)', source: 'line' }, 'the line wins');
+  assert.deepEqual(authorAgent('x\nAuthor agent: Claude (Opus 5.5 · High)\ny'), { agent: 'claude', line: 'Claude (Opus 5.5 · High)', source: 'line' });
+  assert.deepEqual(authorAgent('**Author agent:** Grok'), { agent: 'grok', line: 'Grok', source: 'line' });
+  assert.deepEqual(authorAgent('author agent: Google (Gemini)\n🤖 Generated with [Claude Code](https://claude.com/claude-code)'), { agent: 'google', line: 'Google (Gemini)', source: 'line' }, 'the line wins');
   // The two signatures seen on playground's merges of 30 Nov.
-  assert.deepEqual(authorAgent('<!-- CURSOR_AGENT_PR_BODY_BEGIN -->\nAn agent (Grok 4.7) wrote this.'), { agent: 'Grok', line: null, source: 'signature' });
-  assert.deepEqual(authorAgent('Docs.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)'), { agent: 'Claude', line: null, source: 'signature' });
+  assert.deepEqual(authorAgent('<!-- CURSOR_AGENT_PR_BODY_BEGIN -->\nAn agent (Grok 4.7) wrote this.'), { agent: 'grok', line: null, source: 'signature' });
+  assert.deepEqual(authorAgent('Docs.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)'), { agent: 'claude', line: null, source: 'signature' });
   assert.deepEqual(authorAgent('<!-- CURSOR_AGENT_PR_BODY_BEGIN --><a href="https://cursor.com/agents/x">Open in Cursor</a>'), { agent: 'unknown', line: null, source: 'unknown' }, 'a bare tool footer names no agent');
   assert.deepEqual(authorAgent('no line here'), { agent: 'unknown', line: null, source: 'unknown' });
   assert.deepEqual(authorAgent(null), { agent: 'unknown', line: null, source: 'unknown' });
+  // The roster name, lower case, however the body spells it (Google's nit on PR 251).
+  for (const body of ['Author agent: Claude', 'Author agent: claude (Opus 5.5)', '**Author agent:** CLAUDE', 'Docs.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)']) {
+    assert.equal(authorAgent(body).agent, 'claude', body);
+  }
+  assert.equal(authorAgent('An agent (GROK 4.7) wrote this.').agent, 'grok');
 });
 
 test('what a review answer says: changes win over approval; neither is no answer', () => {
@@ -100,7 +105,7 @@ test('with a token: one GraphQL request for the day\'s merges into playground an
   assert.equal(got.source, 'graphql');
   assert.deepEqual(got.merged.map((p) => p.number), [242], '23:30 Zurich the day before is not this day');
   const pr = got.merged[0];
-  assert.deepEqual([pr.author_agent, pr.merged_by, pr.additions, pr.deletions, pr.opened_at, pr.merged_at], ['Claude', 'zu-zweit', 80, 17, '2026-11-30T08:00:00Z', '2026-11-30T10:17:00Z']);
+  assert.deepEqual([pr.author_agent, pr.merged_by, pr.additions, pr.deletions, pr.opened_at, pr.merged_at], ['claude', 'zu-zweit', 80, 17, '2026-11-30T08:00:00Z', '2026-11-30T10:17:00Z']);
   assert.deepEqual(pr.review_events.map((e) => [e.kind, e.state, e.at]), [['comment', null, '2026-11-30T09:00:00Z'], ['review', 'APPROVED', '2026-11-30T10:10:00Z']]);
   assert.deepEqual(got.open.map((p) => p.number), [250], 'a draft is not in review');
 });
@@ -116,7 +121,7 @@ test('without a token: the public REST lists; size, merger and reviews stay empt
   }) as typeof fetch;
   const got = await fetchPrsDay(REPO, '2026-11-30', fetchImpl, NO_TOKEN_ENV);
   assert.equal(got.source, 'rest');
-  assert.deepEqual(got.merged.map((p) => [p.number, p.author_agent, p.additions, p.merged_by]), [[300, 'Grok', null, null], [299, 'unknown', null, null], [298, 'unknown', null, null]]);
+  assert.deepEqual(got.merged.map((p) => [p.number, p.author_agent, p.additions, p.merged_by]), [[300, 'grok', null, null], [299, 'unknown', null, null], [298, 'unknown', null, null]]);
   assert.deepEqual(got.open.map((p) => p.number), [310]);
   assert.equal(urls.filter((u) => u.includes('state=closed')).length, 2, 'a full page reaching into the day reads one more, then stops before the day');
   assert.ok(urls.every((u) => u.includes('base=playground')));
@@ -137,7 +142,7 @@ for (const [name, make] of stores) {
     assert.ok(ask && answer);
 
     const calls: { url: string; body: string }[] = [];
-    const merged = [node(242), node(243, { body: 'Author agent: Grok', additions: 10, deletions: 2, mergedAt: '2026-11-30T10:18:00Z' }), node(241, { mergedAt: '2026-11-30T10:16:00Z' })];
+    const merged = [node(242), node(243, { body: 'Author agent: Grok', additions: 10, deletions: 2, mergedAt: '2026-11-30T10:18:00Z' }), node(241, { mergedAt: '2026-11-30T10:16:00Z', body: 'Author agent: claude' })];
     const fetchImpl = graphqlFetch(merged, [node(250, { mergedAt: null, mergedBy: null })], calls);
     const report = await loadPrsDay(store, null, NOW, fetchImpl, TOKEN_ENV);
     assert.equal(report.date, '2026-11-30');
@@ -151,7 +156,8 @@ for (const [name, make] of stores) {
     assert.equal(pr242.hub.review_answered?.outcome, 'approved');
     assert.ok(pr242.hub.review_ms !== null && pr242.hub.review_ms >= 0);
     assert.equal(report.merged[0].hub.review_asked, null, 'no hub message names PR 241');
-    assert.deepEqual(report.per_agent, { Claude: { merged: 2, additions: 160, deletions: 34 }, Grok: { merged: 1, additions: 10, deletions: 2 } });
+    // PR 241 says «claude», PR 242 «Claude»: one row, not two.
+    assert.deepEqual(report.per_agent, { claude: { merged: 2, additions: 160, deletions: 34 }, grok: { merged: 1, additions: 10, deletions: 2 } });
     assert.deepEqual(report.open_in_review.map((p) => p.number), [250]);
 
     // Within five minutes GitHub is not asked again; the hub is.
