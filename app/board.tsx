@@ -5,7 +5,7 @@
 // then the legend. From GET /api/board (lib/board.ts). On the page it opens from the «PRs today» chip;
 // on the phone it heads the Activity tab.
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import type { BoardDot, BoardItem, BoardReport } from '../lib/board';
+import { MERGE_LATE_MIN, REVIEW_LATE_MIN, type BoardDot, type BoardItem, type BoardReport } from '../lib/board';
 import { prsTodayAsOf } from '../lib/prs-today';
 import { labelOf, type Participant } from '../lib/shared';
 
@@ -64,7 +64,11 @@ export function BoardLine({ item, onOpenMessage, onOpenRoadmap }: { item: BoardI
     <>
       <Dot dot={item.dot} />
       <span className="flex-none text-[11px] font-semibold text-muted">{item.tag}</span>
-      <span className="min-w-0 flex-1 truncate" title={item.note ? `${item.title} · ${item.note}` : item.title}>{item.title}</span>
+      <span className="grid min-w-0 flex-1" title={item.note ? `${item.title} · ${item.note}` : item.title}>
+        <span className="truncate">{item.title}</span>
+        {/* How long a pull request has waited for its next step; red past its target (MERGE_LATE_MIN, REVIEW_LATE_MIN). */}
+        {item.waited_min != null ? <span data-late={item.late ? '' : undefined} className={`truncate text-[11.5px] ${item.late ? 'font-semibold text-bad' : 'text-muted'}`}>{item.note}</span> : null}
+      </span>
       {item.waits_on ? <span className="max-w-[45%] flex-none truncate text-right text-[12px]" style={{ color: item.dot === 'green' ? 'var(--color-muted)' : DOT_COLOUR[item.dot] }}>{item.waits_on}</span> : null}
     </>
   );
@@ -83,6 +87,8 @@ export function BoardLegend() {
   return (
     <p data-board-legend="" className="m-0 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted">
       {(['green', 'amber', 'red'] as const).map((d) => <span key={d} className="inline-flex items-center gap-1"><Dot dot={d} />{DOT_MEANING[d]}</span>)}
+      {/* The red time under a pull request: past its target, not a dot of its own. */}
+      <span data-board-late-legend=""><b className="font-semibold text-bad">red time</b>: late (merge after {MERGE_LATE_MIN} min, review after {REVIEW_LATE_MIN} min)</span>
     </p>
   );
 }

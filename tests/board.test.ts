@@ -213,3 +213,39 @@ test('GET /api/board needs a token, and answers without a repository (no GitHub 
   assert.deepEqual(body.items, []);
   assert.deepEqual(body.tiles.runs_left, []);
 });
+
+// Latency targets (card «Code Red: every agent answers within minutes»): how long a PR waits for its
+// next step, late past 10 min for a merge (approved and green) and 30 min for a review.
+const at = (minAgo: number) => new Date(NOW - minAgo * MIN).toISOString();
+const asked = (minAgo: number) => ({ message_id: 1, sender: 'claude', at: at(minAgo), excerpt: 'Google, please review PR 270' });
+const approved = (minAgo: number) => ({ message_id: 2, sender: 'google', at: at(minAgo), excerpt: 'Approved PR 270', outcome: 'approved' as const });
+
+test('approved and green: «approved and green for N min, not merged», late past 10 min; who merges on the right', () => {
+  const late = prItem(pr(270, { review_asked: asked(60), review_answered: approved(14) }, { ci: 'success' }), ctx());
+  assert.deepEqual([late.note, late.waited_min, late.late, late.waits_on, late.dot], ['approved and green for 14 min, not merged', 14, true, 'Google: merge', 'amber']);
+  const fresh = prItem(pr(270, { review_asked: asked(60), review_answered: approved(10) }, { ci: 'success' }), ctx());
+  assert.deepEqual([fresh.waited_min, fresh.late], [10, false], 'ten minutes is still on time');
+  assert.equal(prItem(pr(270, { review_answered: approved(40) }, { ci: 'failure' }), ctx()).note, 'approved; CI failed');
+  assert.equal(prItem(pr(270, { review_answered: approved(40) }, { ci: 'pending' }), ctx()).late, false);
+  const unknown = prItem(pr(270, { review_answered: approved(40) }, { ci: null }), ctx());
+  assert.deepEqual([unknown.note, unknown.late], ['approved 40 min ago, not merged', false], 'without a known green, the time but not «late»');
+});
+
+test('asked, no review: «asked N min ago, no review», late past 30 min; the reviewer on the right', () => {
+  const late = prItem(pr(270, { review_asked: asked(45) }), ctx());
+  assert.deepEqual([late.note, late.waited_min, late.late, late.waits_on], ['asked 45 min ago, no review', 45, true, 'Google: review']);
+  assert.equal(prItem(pr(270, { review_asked: asked(30) }), ctx()).late, false);
+  assert.equal(prItem(pr(270), ctx()).waited_min, null, 'not asked yet: no clock');
+});
+
+test('the board puts the late ones first within their colour, the longest wait first', () => {
+  const prsDay = { date: '2026-11-30', time_zone: 'Europe/Zurich', repo: REPO, base: 'playground', source: 'graphql', fetched_at: at(0), problem: null, merged: [], per_agent: {},
+    open_in_review: [
+      pr(271, { review_asked: asked(5) }),
+      pr(272, { review_asked: asked(40) }),
+      pr(273, { review_answered: approved(25) }, { ci: 'success' }),
+    ] } as PrsDayReport;
+  const health = { now: at(0), agents: [agent('claude'), agent('grok'), agent('google')] } as HealthReport;
+  const report = boardReport({ now: NOW, roster, repo: REPO, prsDay, roadmap: [], health, decisions: [], flights: [], statuses: [], build: { version: 'v0.3', build: '270' } });
+  assert.deepEqual(report.items.map((i) => [i.key, i.late]), [['pr-272', true], ['pr-273', true], ['pr-271', false]]);
+});

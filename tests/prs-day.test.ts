@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, beforeEach, test } from 'vitest';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
-import { authorAgent, clearPrsDayCache, dayBounds, fetchPrsDay, hubReview, loadPrsDay, parseDay, reviewOutcome } from '../lib/prs-day';
+import { authorAgent, ciOf, clearPrsDayCache, dayBounds, fetchPrsDay, hubReview, loadPrsDay, parseDay, reviewOutcome } from '../lib/prs-day';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 
 const REPO = 'zu-dritt/trialog';
@@ -108,6 +108,15 @@ test('with a token: one GraphQL request for the day\'s merges into playground an
   assert.deepEqual([pr.author_agent, pr.merged_by, pr.additions, pr.deletions, pr.opened_at, pr.merged_at], ['claude', 'zu-zweit', 80, 17, '2026-11-30T08:00:00Z', '2026-11-30T10:17:00Z']);
   assert.deepEqual(pr.review_events.map((e) => [e.kind, e.state, e.at]), [['comment', null, '2026-11-30T09:00:00Z'], ['review', 'APPROVED', '2026-11-30T10:10:00Z']]);
   assert.deepEqual(got.open.map((p) => p.number), [250], 'a draft is not in review');
+});
+
+test('the head commit\'s checks come along: success, failure, pending, or unknown', async () => {
+  assert.deepEqual(['SUCCESS', 'FAILURE', 'ERROR', 'PENDING', 'EXPECTED', undefined, 'WHAT'].map(ciOf), ['success', 'failure', 'failure', 'pending', 'pending', null, null]);
+  const calls: { url: string; body: string }[] = [];
+  const open = [node(250, { mergedAt: null, mergedBy: null, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] } }), node(251, { mergedAt: null, mergedBy: null, commits: { nodes: [] } })];
+  const got = await fetchPrsDay(REPO, '2026-11-30', graphqlFetch([], open, calls), TOKEN_ENV);
+  assert.deepEqual(got.open.map((p) => [p.number, p.ci]), [[250, 'success'], [251, null]]);
+  assert.match(calls[0].body, /statusCheckRollup \{ state \}/);
 });
 
 test('without a token: the public REST lists; size, merger and reviews stay empty', async () => {
