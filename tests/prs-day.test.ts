@@ -92,6 +92,45 @@ test('the hub review: the first ask, then the first answer by someone else; hub 
   assert.deepEqual(hubReview([{ id: 1, sender: 'google', created_at: at(0), text: 'Approved PR 242' }]), { review_asked: null, review_answered: null, review_ms: null }, 'no ask, no answer');
 });
 
+test('only the one who asked reopens a round, and only before the merge (Google, #2519)', () => {
+  const at = (min: number) => new Date(Date.parse('2026-11-30T09:00:00Z') + min * 60_000).toISOString();
+  const msg = (id: number, sender: string, min: number, text: string) => ({ id, sender, created_at: at(min), text });
+  const approved = [
+    msg(1, 'claude', 0, 'Google, please review PR 274'),
+    msg(2, 'google', 30, 'Approved PR 274'),
+  ];
+  // Grok's merge line says «review»: it neither reopens nor wipes the approval.
+  const squashed = hubReview([...approved, msg(3, 'grok', 40, 'Squashed PR 274 (Google review #2515)')], null, at(40));
+  assert.deepEqual([squashed.review_asked?.message_id, squashed.review_answered?.message_id, squashed.review_ms], [1, 2, 30 * 60_000]);
+  // Nor does Google saying it will review something else, before the merge.
+  assert.equal(hubReview([...approved, msg(3, 'google', 35, 'I will review PR 274 and PR 275 later')]).review_answered?.message_id, 2);
+  // The asker after the merge: not a new round either.
+  assert.equal(hubReview([...approved, msg(3, 'claude', 50, 'Thanks for the review of PR 274')], null, at(40)).review_answered?.message_id, 2);
+  // The asker before the merge, after the approval: a new round.
+  assert.deepEqual(hubReview([...approved, msg(3, 'claude', 35, 'Rebased, please review PR 274 again')], null, at(60)).review_answered, null);
+});
+
+test('after a rebase, «please review again» starts the clock at that ask, not at round one (Google, #2519)', () => {
+  const at = (min: number) => new Date(Date.parse('2026-11-30T09:00:00Z') + min * 60_000).toISOString();
+  const msg = (id: number, sender: string, min: number, text: string) => ({ id, sender, created_at: at(min), text });
+  const head = '4f3c2b1a0987654321fedcba9876543210abcdef';
+  const old = '1111111aaaaaaa2222222bbbbbbb3333333ccccc';
+  const rounds = [
+    msg(1, 'claude', 0, 'Google, please review PR 274'),
+    msg(2, 'google', 20, `Approved PR 274 @ ${old}`),
+    msg(3, 'claude', 60, 'Rebased on playground, please review PR 274 again'),
+  ];
+  const waiting = hubReview(rounds, head);
+  assert.deepEqual([waiting.review_asked?.message_id, waiting.review_answered], [3, null], 'open from the new ask');
+  const approvedAgain = hubReview([...rounds, msg(4, 'google', 75, `Approved PR 274 @ ${head}`)], head);
+  assert.deepEqual([approvedAgain.review_asked?.message_id, approvedAgain.review_answered?.message_id, approvedAgain.review_ms], [3, 4, 15 * 60_000], 'the older approval still bounds round one');
+  // The head unknown (no token): the same rounds by the asks alone.
+  assert.deepEqual([hubReview(rounds).review_asked?.message_id, hubReview(rounds).review_answered], [3, null]);
+  // No new ask after the rebase: the old approval names another commit, so the round is open from its ask.
+  const stale = hubReview(rounds.slice(0, 2), head);
+  assert.deepEqual([stale.review_asked?.message_id, stale.review_answered], [1, null]);
+});
+
 test('the current round: a re-review or a rebase after approval shows the new round (Google, #2508)', () => {
   const at = (min: number) => new Date(Date.parse('2026-11-30T09:00:00Z') + min * 60_000).toISOString();
   const msg = (id: number, sender: string, min: number, text: string) => ({ id, sender, created_at: at(min), text });

@@ -250,9 +250,10 @@ What comes back:
   - `review_events`: GitHub reviews and comments with `kind`, `state`, `by`, `at` and an `excerpt`;
   - `ci`: the head commit's checks together, `success`, `failure` or `pending`; `null` when unknown (no token, or no checks yet); `head_sha`: the head commit, or `null`;
   - `hub`: the current review round, from the hub messages that name the PR: `review_asked` and `review_answered` (with its `outcome`). Each gives `message_id`, `sender`, `at` and `excerpt`; `review_ms` is the time between them.
-    - An answer is a message by someone other than the one who asked, after the first ask, that approves or asks for changes, and doesn't name a commit other than `head_sha`.
-    - An ask after the last answer opens a new round (a re-review, or a rebase after approval): it waits for review again from that ask.
-    - Otherwise the round is the last answer and the first ask after the answer before it, so a nudge doesn't restart the clock.
+    - Later asks count only from the one who asked first, and only before the merge. Someone else's message that says «review» («Squashed PR 274 (Google review …)») neither reopens an approved PR nor wipes its answer.
+    - An answer is a message by someone else, after the first ask, that approves or asks for changes. Every answer bounds a round, also one about an older head.
+    - An ask after the last answer opens a new round (a re-review, or «please review again» after a rebase): it waits for review from that ask.
+    - Otherwise the round is the last answer and the first ask after the answer before it, so a nudge doesn't restart the clock. If that last answer names a commit other than `head_sha`, it was for an older head, and the round is still open from its ask.
 - **`open_in_review`**: the open pull requests against `playground`, drafts left out, in the same shape.
 - **`per_agent`**: per author agent, `merged`, `additions` and `deletions`.
 - **`source`**, `fetched_at` and `problem`.

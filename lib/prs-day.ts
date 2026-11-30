@@ -271,25 +271,37 @@ function aboutOlderHead(text: string, headSha: string | null | undefined): boole
 
 /**
  * The current review round of one PR, from the hub's messages about it (in any order); the hub's own
- * notices (CI, deploys) are left out (Google's review of PR 272, #2508: a re-review or a rebase after
- * approval shows the current round).
- * - An answer is a message by someone other than the one who asked, after the first ask, that
- *   approves or asks for changes, and doesn't name a commit other than `headSha` (when known).
- * - An ask after the last answer opens a new round: it waits for review again, from that ask.
- * - Otherwise the round is the last answer, and the first ask after the answer before it, so a
- *   nudge («second ask») doesn't restart the clock.
+ * notices (CI, deploys) are left out (Google's reviews of PR 272 and PR 274, #2508 and #2519).
+ * - The first ask opens the first round. Later asks count only from the one who asked first, and
+ *   only before the merge: someone else's message that says «review» («Squashed PR 274 (Google
+ *   review #2515)») neither reopens an approved PR nor wipes its answer.
+ * - An answer is a message by someone else, after the first ask, that approves or asks for changes.
+ *   Every answer bounds a round, also one about an older head.
+ * - An ask after the last answer opens a new round (a re-review, or «please review again» after a
+ *   rebase): it waits for review from that ask.
+ * - Otherwise the round is the last answer, and the first ask after the answer before it, so a nudge
+ *   doesn't restart the clock. If that last answer names a commit other than `headSha`, it was for
+ *   an older head: the round is still open, from its ask.
  */
-export function hubReview(messages: readonly Pick<Message, 'id' | 'sender' | 'created_at' | 'text'>[], headSha: string | null = null): DayPr['hub'] {
+export function hubReview(
+  messages: readonly Pick<Message, 'id' | 'sender' | 'created_at' | 'text'>[],
+  headSha: string | null = null,
+  mergedAt: string | null = null,
+): DayPr['hub'] {
   const about = [...messages].filter((m) => m.sender !== 'hub').sort((a, b) => a.id - b.id);
-  const asks = about.filter((m) => ASKS_REVIEW.test(m.text) && reviewOutcome(m.text) === null);
-  const first = asks[0];
+  const isAsk = (m: Pick<Message, 'text'>) => ASKS_REVIEW.test(m.text) && reviewOutcome(m.text) === null;
+  const first = about.find(isAsk);
   if (!first) return { review_asked: null, review_answered: null, review_ms: null };
-  const answers = about.filter((m) => m.id > first.id && m.sender !== first.sender && reviewOutcome(m.text) !== null && !aboutOlderHead(m.text, headSha));
+  const merged = mergedAt ? Date.parse(mergedAt) : Number.POSITIVE_INFINITY;
+  const asks = about.filter((m) => m === first || (m.id > first.id && m.sender === first.sender && isAsk(m) && Date.parse(m.created_at) < merged));
+  const answers = about.filter((m) => m.id > first.id && m.sender !== first.sender && reviewOutcome(m.text) !== null);
   const last = answers.at(-1);
   const reopened = last ? asks.find((a) => a.id > last.id) : undefined;
   if (!last || reopened) return { review_asked: step(reopened ?? first), review_answered: null, review_ms: null };
   const before = answers.filter((a) => a.id < last.id).at(-1);
   const ask = asks.find((a) => a.id < last.id && (!before || a.id > before.id)) ?? asks.filter((a) => a.id < last.id).at(-1)!;
+  // The last answer was for an older head (it names another commit): this round has no answer yet.
+  if (aboutOlderHead(last.text, headSha)) return { review_asked: step(ask), review_answered: null, review_ms: null };
   return {
     review_asked: step(ask),
     review_answered: { ...step(last), outcome: reviewOutcome(last.text) as 'approved' | 'changes_requested' },
@@ -336,7 +348,7 @@ export async function loadPrsDay(
     }
   }
   if (!data) return { ...empty, problem };
-  const withHub = async (p: GitHubPr): Promise<DayPr> => ({ ...p, hub: hubReview(await messagesAbout(store, p.number, repo), p.head_sha ?? null) });
+  const withHub = async (p: GitHubPr): Promise<DayPr> => ({ ...p, hub: hubReview(await messagesAbout(store, p.number, repo), p.head_sha ?? null, p.merged_at) });
   const merged = await Promise.all([...data.merged].sort((a, b) => Date.parse(a.merged_at ?? '') - Date.parse(b.merged_at ?? '')).map(withHub));
   const open = await Promise.all([...data.open].sort((a, b) => Date.parse(a.opened_at) - Date.parse(b.opened_at)).map(withHub));
   const per_agent: PrsDayReport['per_agent'] = {};
