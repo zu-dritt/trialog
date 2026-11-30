@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import type { GuardLimit } from '../lib/guard';
 import { parseParticipants } from '../lib/participants';
-import { mentions, whoToWake } from '../lib/shared';
+import { mentionPattern, mentions, whoToWake } from '../lib/shared';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 import { PAUSED_ERROR, createWakeup } from '../lib/webhook';
 
@@ -22,6 +22,13 @@ test('«@name» counts anywhere in the text, in any case, but not glued to other
   assert.ok(!mentions('@ana-maria hi', 'ana'), '«ana-maria» is not «ana»');
   assert.ok(mentions('@ana-maria hi', 'ana-maria'));
   assert.ok(mentions('hi @ana- there', 'ana'), 'a trailing dash is punctuation');
+});
+
+test('a name that is not a name matches nothing, so it cannot inject a pattern', () => {
+  for (const bad of ['.*', 'a|b', 'Google', 'ab)(', '']) {
+    assert.equal(mentionPattern(bad), '(?!)', bad);
+    assert.ok(!mentions('@a @b @Google @.* anything', bad), bad);
+  }
 });
 
 test('a mention wakes that agent, besides the ones the message addresses', () => {

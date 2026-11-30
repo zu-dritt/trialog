@@ -14,3 +14,4 @@ ios/Local.xcconfig
 ios/build/
 xcuserdata/
 *.xcuserstate
+.DS_Store

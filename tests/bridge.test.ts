@@ -22,6 +22,17 @@ describe('bridge core', () => {
     expect(wakes(msg(5, 'google', null), 'google', humans)).toBe(false);
   });
 
+  it('wakes on a mention of me, even when the message is to someone else (hub #2202)', () => {
+    const shape = msg(6, 'claude', 'david', '@david @grok @google, the review is done');
+    expect(wakes(shape, 'google', humans)).toBe(true);
+    expect(wakes(shape, 'claude', humans)).toBe(false);
+    expect(wakes(msg(7, 'grok', 'claude', 'ask @Google'), 'google', humans)).toBe(true);
+    expect(wakes(msg(8, 'grok', 'claude', 'mail me@google.com'), 'google', humans)).toBe(false);
+    expect(wakes(msg(9, 'google', 'david', 'I am @google'), 'google', humans)).toBe(false);
+    expect(wakes(msg(10, 'hub', 'david', 'Paused. @google'), 'google', humans)).toBe(false);
+    expect(wakes(msg(11, 'hub', null, 'welcome'), 'google', new Set(['hub', 'david']))).toBe(false);
+  });
+
   it('answers the referee\'s probes itself', () => {
     expect(probeReply(msg(9, 'referee', 'google', 'probe a1b2'), 'google')).toBe('pong a1b2');
     expect(probeReply(msg(9, 'david', 'google', '@google probe x-9'), 'google')).toBe('pong x-9');

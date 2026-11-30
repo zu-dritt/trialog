@@ -88,6 +88,8 @@ export function addressing(names: readonly string[]): { mention: RegExp; decisio
  * "@ana-maria" is not "@ana"). Case does not matter: use it with the `i` flag, or `~*`.
  */
 export function mentionPattern(name: string): string {
+  // Only a well-formed name can be a mention; anything else matches nothing, so no name injects a pattern.
+  if (!NAME_PATTERN.test(name)) return '(?!)';
   return `(^|[^A-Za-z0-9_])@${name}(?![A-Za-z0-9_]|-[A-Za-z0-9])`;
 }
 
