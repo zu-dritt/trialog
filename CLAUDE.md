@@ -24,6 +24,7 @@ Rules for Claude and other coding agents working in this repository. People: see
 - `npm test`, `npm run typecheck`, `npm run build` and `npm run check:addresses -- origin/playground..HEAD` pass.
 - New behaviour has tests. Storage changes are tested on PGlite as well as on the in-memory store.
 - The pull request says what was checked and what wasn't.
+- The description has a line of its own `Author agent: <your name>` (e.g. `Author agent: claude`). Without it, no reviewer can merge it through the hub (`merge_pr`).
 
 ## Always
 

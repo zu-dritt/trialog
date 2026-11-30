@@ -4,21 +4,28 @@
 // agy asks before an MCP call with kind «execute», a title such as «MCP Tool roadmap» or
 // «trialog/roadmap», and, when it has them, rawInput.ServerName and rawInput.ToolName.
 // A shell command that only mentions a hub tool («git grep roadmap», «MCP Tool roadmap; rm -rf ~»)
-// is not that tool. Execute, edit, delete and move stay refused, except the read-only hub tools
-// below: reading messages, reading the roadmap, and Agree or Object on a decision card.
+// is not that tool. Execute, edit, delete and move stay refused, except the hub tools below: the
+// reads (messages, the roadmap), Agree or Object on a decision card, and merging a pull request the
+// seat approved. Nothing beyond the hub's own tools is ever allowed this way.
 import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
 
 /** The hub's MCP tool names, in the order the server lists them. */
 export const HUB_TOOL_NAMES: readonly string[] = MCP_TOOLS.map((tool) => tool.name);
 
-/**
- * Hub tools a seat may run when the agent marks the call as execute.
- * Writes (send_message, propose_decision, set_flight, and the rest) are not here.
- * The server still refuses an agent's Agree on a decision addressed only to a human.
- */
-export const READ_ONLY_HUB_TOOLS = ['read_messages', 'roadmap', 'decide'] as const;
+/** Hub tools that only read, which a seat may run when the agent marks the call as execute. */
+export const READ_ONLY_HUB_TOOLS = ['read_messages', 'roadmap'] as const;
 
-const READ_ONLY = new Set<string>(READ_ONLY_HUB_TOOLS);
+/**
+ * Hub tools that write, which a seat may still run marked execute. decide: Agree or Object on a
+ * decision card; the server still refuses an agent's Agree on a decision addressed only to a human.
+ * merge_pr: merge a pull request the seat approved (playground #2243); the server decides whether it
+ * may (lib/pr-merge.ts). Not here, so refused when marked execute: send_message, propose_decision,
+ * set_flight, and the rest.
+ */
+export const SEAT_WRITE_HUB_TOOLS = ['decide', 'merge_pr'] as const;
+
+/** Every hub tool a seat may run marked execute. */
+const EXECUTE_OK = new Set<string>([...READ_ONLY_HUB_TOOLS, ...SEAT_WRITE_HUB_TOOLS]);
 /** agy may name the hub `trialog` (the configured server) or by the MCP server name. */
 const HUB_SERVERS = new Set([MCP_SERVER.name, 'trialog'].map((name) => name.trim().toLowerCase()));
 const NAMES = [...HUB_TOOL_NAMES].sort((a, b) => b.length - a.length).join('|');
@@ -83,17 +90,17 @@ function mcpCall(raw: unknown): { server: string; tool: string } | null {
   return { server, tool: body.ToolName.trim() };
 }
 
-/** True when this execute call is one of the read-only hub tools, and not a write wearing the same title. */
+/** True when this execute call is one of the allowed hub tools (EXECUTE_OK), and not another wearing the same title. */
 function readableExecute(req: PermissionRequest): boolean {
   const raw = mcpCall(req.toolCall?.rawInput);
   if (raw) {
     const tool = canonical(raw.tool);
     // No ServerName: the tool name is all agy sent. A present name counts only for this hub.
     const ourServer = raw.server === '' || HUB_SERVERS.has(raw.server);
-    return ourServer && tool !== null && READ_ONLY.has(tool);
+    return ourServer && tool !== null && EXECUTE_OK.has(tool);
   }
   const named = prefixedHubTool(req.toolCall?.title ?? '');
-  return named !== null && READ_ONLY.has(named);
+  return named !== null && EXECUTE_OK.has(named);
 }
 
 function pick(options: readonly PermissionOption[], preferred: readonly string[]): string | null {
@@ -108,7 +115,7 @@ function pick(options: readonly PermissionOption[], preferred: readonly string[]
  * What a seat answers when the agent asks permission. Both seats call this.
  * Looking (read, search, fetch, think) is allowed once, unless the title is a secret.
  * A hub tool is allowed by its exact name when the kind is empty or `other`.
- * Kind execute is refused, except read_messages, roadmap and decide.
+ * Kind execute is refused, except the hub tools in READ_ONLY_HUB_TOOLS and SEAT_WRITE_HUB_TOOLS.
  * Edit, delete and move are refused. A look never takes allow_always.
  */
 export function permit(req: PermissionRequest): string | null {

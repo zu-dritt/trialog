@@ -7,6 +7,7 @@ import { MCP_SERVER, MCP_TOOLS } from '../lib/mcp.ts';
 import {
   HUB_TOOL_NAMES,
   READ_ONLY_HUB_TOOLS,
+  SEAT_WRITE_HUB_TOOLS,
   hubToolName,
   loadReplyParents,
   messageByIdPath,
@@ -32,7 +33,25 @@ describe('the shared seat contract', () => {
     expect(grokPermit).toBe(permit);
     expect(defaultPolicy).toBe(permit);
     expect(HUB_TOOL_NAMES).toEqual(MCP_TOOLS.map((tool) => tool.name));
-    for (const name of READ_ONLY_HUB_TOOLS) expect(HUB_TOOL_NAMES).toContain(name);
+    for (const name of [...READ_ONLY_HUB_TOOLS, ...SEAT_WRITE_HUB_TOOLS]) expect(HUB_TOOL_NAMES).toContain(name);
+    expect([...READ_ONLY_HUB_TOOLS]).toEqual(['read_messages', 'roadmap']);
+    expect([...SEAT_WRITE_HUB_TOOLS]).toEqual(['decide', 'merge_pr']);
+  });
+
+  it('allows merge_pr marked execute, only for this hub, and never on a look-alike title (playground #2243)', () => {
+    for (const title of ['merge_pr', 'MCP Tool merge_pr', 'trialog/merge_pr', 'trialog: merge_pr']) {
+      expect(permit(ask(title, 'other')), `${title} other`).toBe('y');
+    }
+    for (const title of ['MCP Tool merge_pr', 'trialog/merge_pr', 'MCP Tool merge_pr (215)']) {
+      expect(permit(ask(title, 'execute')), `${title} execute`).toBe('y');
+    }
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'trialog-hub', ToolName: 'merge_pr', Arguments: { number: 215, sha: 'a'.repeat(40) } }))).toBe('y');
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'github', ToolName: 'merge_pr' })), 'another server\'s merge tool').toBe('n');
+    expect(permit(ask('merge_pr', 'execute')), 'a bare word marked execute is a shell').toBe('n');
+    expect(permit(ask('MCP Tool merge_pr; git push origin main', 'execute'))).toBe('n');
+    expect(permit(ask('gh pr merge 215', 'execute'))).toBe('n');
+    expect(permit(ask('MCP Tool merge_pr', 'edit'))).toBe('n');
+    expect(permit(ask('MCP Tool merge_pr', 'delete'))).toBe('n');
   });
 
   it('allows read_messages, roadmap and decide on a title, including kind execute and trialog/roadmap', () => {

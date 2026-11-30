@@ -1,0 +1,345 @@
+// Merging through the hub (lib/pr-merge.ts, POST /api/pr/<n>/merge, the MCP tool merge_pr;
+// playground #2243): every refusal, the squash at the approved commit, the hourly limit, a hub
+// without the token, and the one Workshop line. GitHub is mocked; the store is PGlite and memory.
+import { afterEach, beforeAll, test, vi } from 'vitest';
+import assert from 'node:assert/strict';
+import { PGlite } from '@electric-sql/pglite';
+import { currentGuard } from '../lib/guard-hub';
+import { parseParticipants } from '../lib/participants';
+import {
+  MERGES_PER_HOUR, MERGE_LINE_PREFIX, authorAgent, mergeCommit, mergeLine, mergePullRequest, mergeSettings, protectedBy, type MergeSettings,
+} from '../lib/pr-merge';
+import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
+
+const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+const OTHER = 'b2c3d4e5f60718293a4b5c6d7e8f901234567890';
+const MERGED = 'c3d4e5f60718293a4b5c6d7e8f9012345678901a';
+const TOKEN = 'github_pat_test_merge_token_0123456789';
+const BODY = '## What\n\nA close button.\n\nAuthor agent: claude\n\n🤖 Generated with Claude Code';
+const open = (over: Record<string, unknown>) => ({ state: 'open', draft: false, body: BODY, base: { ref: 'playground' }, head: HEAD, mergeable: true, ...over });
+const settings = (over: Partial<MergeSettings> = {}): MergeSettings => ({ agents: ['google'], token: TOKEN, repo: 'zu-dritt/trialog', authors: ['grok', 'claude', 'google'], room: 'workshop', ...over });
+const HEAD = { sha: SHA, repo: { full_name: 'zu-dritt/trialog' } };
+
+interface FakeGitHub {
+  pr: Record<string, unknown> | null;
+  files: { filename: string; previous_filename?: string }[];
+  checks: { name: string; status: string; conclusion: string | null }[];
+  merge: { status: number; body: unknown };
+  calls: { method: string; url: string; body: unknown; auth: string | null }[];
+}
+
+function fakeGitHub(over: Partial<FakeGitHub> = {}): FakeGitHub & { fetch: typeof fetch } {
+  const gh: FakeGitHub = {
+    pr: { number: 215, state: 'open', merged: false, title: 'Close for decision cards', body: BODY, mergeable: true, changed_files: 2, base: { ref: 'playground' }, head: HEAD },
+    files: [{ filename: 'lib/decision.ts' }, { filename: 'tests/decision-close.test.ts' }],
+    checks: [{ name: 'test', status: 'completed', conclusion: 'success' }, { name: 'build', status: 'completed', conclusion: 'success' }],
+    merge: { status: 200, body: { merged: true, sha: MERGED, message: 'Pull Request successfully merged' } },
+    calls: [],
+    ...over,
+  };
+  const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    const headers = new Headers(init?.headers);
+    gh.calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined, auth: headers.get('authorization') });
+    const path = url.replace('https://api.github.com/repos/zu-dritt/trialog', '');
+    const page = Number(new URL(url).searchParams.get('page') ?? 1);
+    if (method === 'GET' && /^\/pulls\/\d+$/.test(path)) return gh.pr ? answer(200, gh.pr) : answer(404, { message: 'Not Found' });
+    if (method === 'GET' && /^\/pulls\/\d+\/files\?/.test(path)) return answer(200, gh.files.slice((page - 1) * 100, page * 100));
+    if (method === 'GET' && /^\/commits\/[0-9a-f]{40}\/check-runs\?/.test(path)) return answer(200, { total_count: gh.checks.length, check_runs: gh.checks.slice((page - 1) * 100, page * 100) });
+    if (method === 'PUT' && /^\/pulls\/\d+\/merge$/.test(path)) return answer(gh.merge.status, gh.merge.body);
+    return answer(404, { message: `unexpected ${method} ${path}` });
+  }) as typeof fetch;
+  return Object.assign(gh, { fetch: fetchImpl });
+}
+
+const merges = (gh: FakeGitHub) => gh.calls.filter((c) => c.method === 'PUT');
+const lines = async (store: Store, room = 'workshop') => (await store.list({ limit: 200, room })).filter((m) => m.sender === 'hub' && m.text.startsWith(MERGE_LINE_PREFIX));
+
+function pgliteDb(pg: PGlite): Db {
+  return {
+    query: async (text, params) => (await pg.query(text, params)).rows as Row[],
+    transaction: (fn) => pg.transaction((tx) => fn({ query: async (text, params) => (await tx.query(text, params)).rows as Row[] })),
+  };
+}
+
+const withWorkshop = async (store: Store) => { await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' }); return store; };
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+test('the settings: google by default, the merge token alone, the repository and the Workshop room', () => {
+  assert.deepEqual(mergeSettings({}), { agents: ['google'], token: null, repo: null, authors: ['grok', 'claude'], room: 'workshop' });
+  assert.deepEqual(mergeSettings({ MERGE_PR_AGENTS: '  ', TRIALOG_GITHUB_MERGE_TOKEN: ` ${TOKEN} `, TRIALOG_REPO: 'zu-dritt/trialog', GUARD_WORKSHOP_ROOM: 'shop' }),
+    { agents: ['google'], token: TOKEN, repo: 'zu-dritt/trialog', authors: ['grok', 'claude'], room: 'shop' });
+  const roster = { PARTICIPANTS: 'david:human,grok:agent,google:agent', DAVID_TOKEN: 'd'.repeat(20), GROK_TOKEN: 'g'.repeat(20), GOOGLE_TOKEN: 'o'.repeat(20) };
+  assert.deepEqual(mergeSettings(roster).authors, ['grok', 'google'], 'the agents of PARTICIPANTS, never a human');
+  assert.deepEqual(mergeSettings({ MERGE_PR_AGENTS: 'Google, gemini ,not a name!,google' }).agents, ['google', 'gemini']);
+  assert.equal(mergeSettings({ TRIALOG_GITHUB_TOKEN: TOKEN }).token, null, 'never the read token');
+});
+
+test('protected paths: the database, CI, deploy scripts, the seats and their permit, and the merge route and tool', () => {
+  for (const path of ['lib/store.ts', 'lib/shared.ts', 'Lib/Store.ts', 'connectors/grok/decide.ts', 'bridge/core.ts', 'lib/extra.sql', 'docs/seed.sql', 'drizzle.config.ts', 'drizzle/0001.sql', 'lib/schema.ts', 'migrations/024_x.sql', 'Migrations/024.sql', 'schema.sql', '.github/workflows/ci.yml', 'scripts/playground-deploy.sh', 'scripts/sub/deploy.ts',
+    'lib/hub-permit.ts', 'lib/pr-merge.ts', 'app/api/pr/[n]/merge/route.ts', 'lib/mcp.ts', 'app/api/mcp/route.ts', './schema.sql']) {
+    assert.notEqual(protectedBy(path), null, path);
+  }
+  for (const path of ['lib/decision.ts', 'tests/schema-before-any-participants.sql', 'tests/fixtures/x.sql', 'docs/connectors.md', 'lib/store-extra.ts', 'lib/shared-ui.ts', 'tests/store.test.ts', 'docs/api.md', 'scripts/check-addresses.mjs', 'app/api/pr/[n]/route.ts', 'lib/mcp-extra.ts', 'docs/migrations.md']) {
+    assert.equal(protectedBy(path), null, path);
+  }
+});
+
+test('the author line: one name, in any case, with a little Markdown around it; none, or two names, is no author', () => {
+  assert.equal(authorAgent('Text\n\nAuthor agent: claude\n'), 'claude');
+  assert.equal(authorAgent('**Author agent:** Grok'), 'grok');
+  assert.equal(authorAgent('- author agent: claude.'), 'claude');
+  assert.equal(authorAgent('Author agent: claude\nAuthor agent: Claude'), 'claude', 'the same name twice');
+  assert.equal(authorAgent('Author agent: claude\nAuthor agent: grok'), null);
+  assert.equal(authorAgent('The author agent: claude wrote this'), null, 'only a line of its own');
+  assert.equal(authorAgent('Author agent: claude and grok'), null);
+  assert.equal(authorAgent(''), null);
+  assert.equal(authorAgent(null), null);
+});
+
+test('another listed reviewer merges what Claude wrote: Grok, once the orchestrator adds it', async () => {
+  const store = await withWorkshop(createMemoryStore());
+  const gh = fakeGitHub();
+  const res = await mergePullRequest(store, { caller: 'grok', number: 215, sha: SHA }, settings({ agents: ['google', 'grok'] }), gh.fetch);
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal((merges(gh)[0].body as { commit_message: string }).commit_message, 'Reviewed and merged by grok via the hub.');
+  assert.deepEqual((await lines(store)).map((m) => m.text), ['Merged PR 215 «Close for decision cards» (reviewed by grok)']);
+  assert.equal((await mergePullRequest(store, { caller: 'grok', number: 215, sha: SHA }, settings(), fakeGitHub().fetch)).status, 403, 'not listed by default');
+});
+
+test('the commit and the Workshop line', () => {
+  assert.deepEqual(mergeCommit(215, 'Close for decision cards', 'google', 'Checked on PGlite.'), {
+    commit_title: 'Close for decision cards (#215)',
+    commit_message: 'Reviewed and merged by google via the hub. Checked on PGlite.',
+  });
+  assert.equal(mergeCommit(215, 'T', 'google', '').commit_message, 'Reviewed and merged by google via the hub.');
+  assert.equal(mergeCommit(215, 'Close for decision cards (#215)', 'google', '').commit_title, 'Close for decision cards (#215)', 'not «(#215) (#215)»');
+  assert.equal(mergeCommit(215, 'Follow-up to (#200) ', 'google', '').commit_title, 'Follow-up to (#215)', 'a trailing «(#n)» is replaced by this one');
+  assert.equal(mergeLine(215, 'Close for\ndecision cards', 'google'), 'Merged PR 215 «Close for decision cards» (reviewed by google)');
+});
+
+const stores: [string, () => Promise<{ store: Store; age?: (id: number) => Promise<void> }>][] = [
+  ['sql (PGlite)', async () => {
+    const pg = new PGlite();
+    const store = createSqlStore(pgliteDb(pg));
+    return { store, age: async (id) => { await pg.query(`UPDATE messages SET created_at = now() - interval '61 minutes' WHERE id = $1`, [id]); } };
+  }],
+  ['memory', async () => ({ store: createMemoryStore() })],
+];
+
+for (const [name, make] of stores) {
+  test(`${name}: hubNoticesInLastHour counts the hub's lines with that prefix in that room, of the last hour`, async () => {
+    const { store, age } = await make();
+    await withWorkshop(store);
+    await store.createRoom({ id: 'other', name: 'Other', created_by: 'david' });
+    const one = await store.addHubNoticeOnce({ room: 'workshop', prefix: MERGE_LINE_PREFIX, decide: () => mergeLine(1, 'one', 'google') });
+    await store.addHubNoticeOnce({ room: 'workshop', prefix: MERGE_LINE_PREFIX, decide: () => mergeLine(2, 'two', 'google') });
+    await store.addHubNoticeOnce({ room: 'other', prefix: MERGE_LINE_PREFIX, decide: () => mergeLine(3, 'three', 'google') });
+    await store.addHubNoticeOnce({ room: 'workshop', prefix: 'Playground now on ', decide: () => 'Playground now on a1b2c3d' });
+    await store.add({ sender: 'grok', recipient: null, text: 'Merged PR 9 «by hand»', room: 'workshop' });
+    assert.equal(await store.hubNoticesInLastHour('workshop', MERGE_LINE_PREFIX), 2, 'not another room, prefix or sender');
+    if (age) {
+      await age(one!.id);
+      assert.equal(await store.hubNoticesInLastHour('workshop', MERGE_LINE_PREFIX), 1, 'a line older than an hour no longer counts');
+    }
+  });
+
+  test(`${name}: the happy path squashes at the approved commit and posts one Workshop line that counts for no guard`, async () => {
+    const { store } = await make();
+    await withWorkshop(store);
+    const gh = fakeGitHub();
+    const res = await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA.toUpperCase(), note: 'Checked the close button.' }, settings(), gh.fetch);
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(res.data.merged, true);
+    assert.equal(res.data.sha, MERGED);
+    assert.equal(merges(gh).length, 1);
+    assert.match(merges(gh)[0].url, /\/pulls\/215\/merge$/);
+    assert.deepEqual(merges(gh)[0].body, {
+      merge_method: 'squash', sha: SHA,
+      commit_title: 'Close for decision cards (#215)',
+      commit_message: 'Reviewed and merged by google via the hub. Checked the close button.',
+    });
+    assert.ok(gh.calls.every((c) => c.auth === `Bearer ${TOKEN}`), 'every call with the merge token');
+    const posted = await lines(store);
+    assert.deepEqual(posted.map((m) => [m.text, m.recipient]), [['Merged PR 215 «Close for decision cards» (reviewed by google)', null]]);
+    assert.equal(res.data.message_id, posted[0].id);
+    assert.deepEqual(await lines(store, 'main'), [], 'nothing in Main');
+    const roster = parseParticipants('david:human,grok:agent,claude:agent,google:agent');
+    const guard = await currentGuard(store, { roster, limits: { perHour: 1, inARow: 1, perDay: 1 }, workshop: { room: 'workshop', limits: { perHour: 1, inARow: 1, perDay: 1 } } }, 'workshop');
+    assert.deepEqual(guard, { hour: 0, inARow: 0, day: 0, tripped: null }, 'the hub\'s line is no agent message');
+    assert.deepEqual(await store.listPendingWakes(), [], 'and it wakes no one');
+  });
+
+  test(`${name}: at most ${MERGES_PER_HOUR} merges an hour through the hub`, async () => {
+    const { store } = await make();
+    await withWorkshop(store);
+    for (let i = 1; i < MERGES_PER_HOUR; i++) await store.addHubNoticeOnce({ room: 'workshop', prefix: MERGE_LINE_PREFIX, decide: () => mergeLine(i, `pr ${i}`, 'google') });
+    const gh = fakeGitHub();
+    assert.equal((await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), gh.fetch)).status, 200, 'the 30th still goes');
+    const again = fakeGitHub();
+    const res = await mergePullRequest(store, { caller: 'google', number: 216, sha: SHA }, settings(), again.fetch);
+    assert.equal(res.status, 429);
+    assert.match(String(res.data.error), /At most 30 merges an hour/);
+    assert.equal(again.calls.length, 0, 'GitHub is not even asked');
+  });
+}
+
+test('the hourly limit opens again after an hour (memory clock)', async () => {
+  let clock = Date.parse('2026-11-30T09:00:00Z');
+  const store = await withWorkshop(createMemoryStore({ now: () => clock }));
+  for (let i = 0; i < MERGES_PER_HOUR; i++) await store.addHubNoticeOnce({ room: 'workshop', prefix: MERGE_LINE_PREFIX, decide: () => mergeLine(i + 1, 't', 'google') });
+  assert.equal((await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), fakeGitHub().fetch)).status, 429);
+  clock += 61 * 60_000;
+  assert.equal((await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), fakeGitHub().fetch)).status, 200);
+});
+
+test('refusals: each rule, with a clear text, and no merge', async () => {
+  const cases: [string, Partial<FakeGitHub> | null, Partial<{ caller: string; number: number; sha: unknown; note: unknown }>, Partial<MergeSettings>, number, RegExp][] = [
+    ['not in MERGE_PR_AGENTS', null, { caller: 'claude' }, {}, 403, /Only google may merge through the hub/],
+    ['nobody listed', null, { caller: 'google' }, { agents: [] }, 403, /Only nobody may merge/],
+    ['no token', null, {}, { token: null }, 503, /Merging is not set up on this hub/],
+    ['no repository', null, {}, { repo: null }, 503, /Merging is not set up on this hub/],
+    ['a short sha', null, { sha: 'a1b2c3d' }, {}, 400, /full 40-character head commit/],
+    ['no sha', null, { sha: undefined }, {}, 400, /full 40-character/],
+    ['a note that is not text', null, { note: 7 }, {}, 400, /«note» must be text/],
+    ['a long note', null, { note: 'x'.repeat(501) }, {}, 400, /at most 500 characters/],
+    ['no Workshop room', null, {}, { room: 'nowhere' }, 503, /needs the nowhere room/],
+    ['no such PR', { pr: null }, {}, {}, 404, /There is no PR 215/],
+    ['closed', { pr: { state: 'closed', merged: false, base: { ref: 'playground' }, head: { sha: SHA } } }, {}, {}, 409, /not open \(closed\)/],
+    ['already merged', { pr: { state: 'closed', merged: true, base: { ref: 'playground' }, head: { sha: SHA } } }, {}, {}, 409, /already merged/],
+    ['into main', { pr: open({ base: { ref: 'main' } }) }, {}, {}, 409, /goes into main\. The hub merges into playground only/],
+    ['new commits since the approval', { pr: open({ head: { ...HEAD, sha: OTHER } }) }, {}, {}, 409, /now at b2c3d4e, not at a1b2c3d, which you approved/],
+    ['no author line', { pr: open({ body: '## What\n\nA close button.' }) }, {}, {}, 403, /doesn't say who wrote it: its description needs one line «Author agent: <name>»/],
+    ['an empty description', { pr: open({ body: null }) }, {}, {}, 403, /doesn't say who wrote it/],
+    ['two different authors', { pr: open({ body: 'Author agent: claude\nAuthor agent: grok' }) }, {}, {}, 403, /doesn't say who wrote it/],
+    ['the caller wrote it', { pr: open({ body: 'Author agent: Google' }) }, {}, {}, 403, /names you as its author \(Author agent: google\)\. A reviewer never merges its own work/],
+    ['Grok, now listed, wrote it', { pr: open({ body: BODY.replace('claude', 'grok') }) }, { caller: 'grok' }, { agents: ['google', 'grok'] }, 403, /names you as its author/],
+    ['a fork', { pr: open({ head: { sha: SHA, repo: { full_name: 'someone/trialog' } } }) }, {}, {}, 403, /comes from someone\/trialog, not a branch of zu-dritt\/trialog/],
+    ['a deleted fork', { pr: open({ head: { sha: SHA, repo: null } }) }, {}, {}, 403, /comes from a deleted repository/],
+    ['an unknown author', { pr: open({ body: 'Author agent: mallory' }) }, {}, {}, 403, /names mallory as its author, who is no agent of this hub \(grok, claude, google\)/],
+    ['a human named as author', { pr: open({ body: 'Author agent: david' }) }, {}, {}, 403, /names david as its author, who is no agent/],
+    ['a draft', { pr: open({ draft: true }) }, {}, {}, 409, /PR 215 is a draft/],
+    ['connectors/', { files: [{ filename: 'connectors/grok/decide.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /connectors\/grok\/decide\.ts/],
+    ['bridge/', { files: [{ filename: 'bridge/core.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /bridge\/core\.ts/],
+    ['lib/store.ts (its schema statements)', { files: [{ filename: 'lib/store.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /stay with Grok and the human orchestrator \(lib\/store\.ts\)/],
+    ['lib/shared.ts (its schema constants)', { files: [{ filename: 'lib/x.ts' }, { filename: 'lib/shared.ts' }] }, {}, {}, 403, /\(lib\/shared\.ts\)/],
+    ['a .sql outside tests', { files: [{ filename: 'lib/seed.sql' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /lib\/seed\.sql/],
+    ['GitHub still computing', { pr: open({ mergeable: null }) }, {}, {}, 409, /still working out/],
+    ['a conflict', { pr: open({ mergeable: false }) }, {}, {}, 409, /can't be merged/],
+    ['a migration', { files: [{ filename: 'lib/decision.ts' }, { filename: 'migrations/024_merge.sql' }] }, {}, {}, 403, /stay with Grok and the human orchestrator \(migrations\/024_merge\.sql\)/],
+    ['schema.sql', { files: [{ filename: 'schema.sql' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /schema\.sql/],
+    ['CI', { files: [{ filename: '.github/workflows/ci.yml' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /\.github\/workflows\/ci\.yml/],
+    ['a deploy script', { files: [{ filename: 'scripts/playground-deploy.sh' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /scripts\/playground-deploy\.sh/],
+    ['the permit', { files: [{ filename: 'lib/hub-permit.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /lib\/hub-permit\.ts/],
+    ['the merge route', { files: [{ filename: 'app/api/pr/[n]/merge/route.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /merge\/route\.ts/],
+    ['the tool', { files: [{ filename: 'lib/mcp.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /lib\/mcp\.ts/],
+    ['a rename out of migrations', { files: [{ filename: 'lib/old.sql', previous_filename: 'migrations/001.sql' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /migrations\/001\.sql/],
+    ['more files than listed', { files: [{ filename: 'lib/x.ts' }] }, {}, {}, 409, /changes 2 files, more than the hub can check/],
+    ['no checks', { checks: [] }, {}, {}, 409, /has no checks on a1b2c3d/],
+    ['a check still running', { checks: [{ name: 'test', status: 'completed', conclusion: 'success' }, { name: 'build', status: 'in_progress', conclusion: null }] }, {}, {}, 409, /Checks still running on PR 215: build/],
+    ['a check queued', { checks: [{ name: 'test', status: 'queued', conclusion: null }] }, {}, {}, 409, /still running on PR 215: test/],
+    ['a failed check', { checks: [{ name: 'test', status: 'completed', conclusion: 'failure' }, { name: 'build', status: 'completed', conclusion: 'success' }] }, {}, {}, 409, /Checks not green on PR 215: test \(failure\)/],
+    ['a skipped check is not success', { checks: [{ name: 'test', status: 'completed', conclusion: 'skipped' }] }, {}, {}, 409, /test \(skipped\)/],
+    ['GitHub refuses the merge', { merge: { status: 409, body: { message: 'Head branch was modified. Review and try the merge again.' } } }, {}, {}, 409, /was not merged\. GitHub answered 409: Head branch was modified/],
+    ['GitHub falls over', { merge: { status: 500, body: null } }, {}, {}, 502, /was not merged\. GitHub answered 500/],
+  ];
+  for (const [label, github, req, over, status, text] of cases) {
+    const store = await withWorkshop(createMemoryStore());
+    const gh = fakeGitHub(github ?? {});
+    const res = await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA, ...req }, settings(over), gh.fetch);
+    assert.equal(res.status, status, `${label}: ${JSON.stringify(res.data)}`);
+    assert.match(String(res.data.error), text, label);
+    assert.doesNotMatch(JSON.stringify(res.data), /github_pat_/, `${label}: no token in the answer`);
+    if (label !== 'GitHub refuses the merge' && label !== 'GitHub falls over') assert.equal(merges(gh).length, 0, `${label}: no merge`);
+    assert.deepEqual(await lines(store), [], `${label}: no Workshop line`);
+  }
+});
+
+test('the checks are read on the approved commit, and the files of a long PR across pages', async () => {
+  const store = await withWorkshop(createMemoryStore());
+  const files = Array.from({ length: 150 }, (_, i) => ({ filename: `lib/f${i}.ts` }));
+  const gh = fakeGitHub({ files, pr: open({ title: 'Big', changed_files: 150 }) });
+  assert.equal((await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), gh.fetch)).status, 200);
+  assert.equal(gh.calls.filter((c) => c.url.includes('/files?')).length, 2);
+  assert.ok(gh.calls.some((c) => c.url.includes(`/commits/${SHA}/check-runs`)));
+});
+
+test('the Workshop line is posted once per pull request', async () => {
+  const store = await withWorkshop(createMemoryStore());
+  await store.addHubNoticeOnce({ room: 'workshop', prefix: MERGE_LINE_PREFIX, decide: () => mergeLine(21, 'Another', 'google') });
+  const first = await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), fakeGitHub().fetch);
+  const again = await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), fakeGitHub().fetch);
+  assert.equal(first.status, 200);
+  assert.equal(again.status, 200, 'GitHub said merged (mocked)');
+  assert.equal(again.data.message_id, null, 'no second line');
+  assert.deepEqual((await lines(store)).map((m) => m.text), ['Merged PR 21 «Another» (reviewed by google)', 'Merged PR 215 «Close for decision cards» (reviewed by google)'], 'PR 21\'s line doesn\'t stop PR 215\'s');
+});
+
+test('a merge whose Workshop line fails to post still answers merged', async () => {
+  const store = await withWorkshop(createMemoryStore());
+  vi.spyOn(store, 'addHubNoticeOnce').mockRejectedValue(new Error('database asleep'));
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const res = await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), fakeGitHub().fetch);
+  assert.equal(res.status, 200);
+  assert.equal(res.data.message_id, null);
+  assert.match(String(error.mock.calls[0]?.[1]), /database asleep/);
+  assert.ok(!JSON.stringify(error.mock.calls).includes(TOKEN), 'the token is never logged');
+});
+
+// Through the hub: the MCP tool merge_pr → POST /api/pr/<n>/merge, as the caller, with the environment's settings.
+const TOKENS: Record<string, string> = {
+  google: 'google-merge-token-0123456789abcdef',
+  claude: 'claude-merge-token-0123456789abcdef',
+  david: 'david-merge-token-0123456789abcdefg',
+  grok: 'grok-merge-token-0123456789abcdefgh',
+};
+type Handler = (request: Request) => Promise<Response>;
+let mcp: { POST: Handler };
+
+beforeAll(async () => {
+  delete process.env.DATABASE_URL;
+  process.env.PARTICIPANTS = 'david:human,grok:agent,claude:agent,google:agent';
+  for (const [who, token] of Object.entries(TOKENS)) process.env[`${who.toUpperCase()}_TOKEN`] = token;
+  console.warn = () => {};
+  mcp = (await import('../app/api/mcp/route')) as unknown as typeof mcp;
+  const { getStore } = await import('../lib/store');
+  await withWorkshop(await getStore());
+});
+
+const tool = async (who: string, args: Record<string, unknown>) => {
+  const res = await mcp.POST(new Request('http://hub.test/api/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKENS[who]}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'merge_pr', arguments: args } }),
+  }));
+  return (await res.json()).result as { content: { text: string }[]; isError: boolean; structuredContent?: Record<string, unknown> };
+};
+
+test('through MCP: no merge token → 503; Claude is refused; Google merges with the sha', async () => {
+  vi.stubEnv('TRIALOG_REPO', 'zu-dritt/trialog');
+  vi.stubEnv('TRIALOG_GITHUB_MERGE_TOKEN', '');
+  vi.stubEnv('TRIALOG_GITHUB_TOKEN', 'github_pat_read_only_never_used_here');
+  const gh = fakeGitHub();
+  vi.stubGlobal('fetch', gh.fetch);
+  const unset = await tool('google', { number: 215, sha: SHA });
+  assert.equal(unset.isError, true);
+  assert.equal(unset.content[0].text, '503: Merging is not set up on this hub.');
+  assert.equal(gh.calls.length, 0, 'no fallback to another token');
+
+  vi.stubEnv('TRIALOG_GITHUB_MERGE_TOKEN', TOKEN);
+  const claude = await tool('claude', { number: 215, sha: SHA });
+  assert.match(claude.content[0].text, /^403: Only google may merge/);
+  const bad = await tool('google', { number: 215 });
+  assert.equal(bad.content[0].text, '«sha» is required');
+
+  const done = await tool('google', { number: 215, sha: SHA, note: 'Looks right.' });
+  assert.equal(done.isError, false, done.content[0].text);
+  assert.equal(done.structuredContent?.merged, true);
+  assert.equal(merges(gh).length, 1);
+  assert.equal((merges(gh)[0].body as { sha: string }).sha, SHA);
+  assert.ok(gh.calls.every((c) => c.auth === `Bearer ${TOKEN}`));
+  vi.unstubAllEnvs();
+});
