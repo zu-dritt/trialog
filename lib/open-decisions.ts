@@ -1,6 +1,6 @@
 // Open decisions waiting on someone: the status-bar chip (playground #1186, #1188) and the
 // server rule that an agent cannot Agree on a human-addressed decision.
-import { decisionIsAgreed, labelOf, type DecisionCard, type Participant, type Sender } from './shared';
+import { decisionIsAgreed, isVoter, labelOf, type DecisionCard, type Participant, type Sender } from './shared';
 
 /** A decision card together with the message it lives on, for the list and the chip. */
 export interface DecisionListing {
@@ -9,16 +9,24 @@ export interface DecisionListing {
   room: string;
 }
 
-/** Who may record a stance. The participant is always the token holder. When the card is addressed to a human, only that human may Agree or Object. */
+/**
+ * Who may record a stance. The participant is always the token holder. When the card is addressed to
+ * a human, only that human may Agree or Object. Otherwise (to everyone, or to an agent) only a voter
+ * may: everyone while DECISION_VOTERS is unset.
+ */
 export function canRecordDecisionPosition(
   participant: Sender,
   recipient: Sender | null,
   participants: readonly Participant[],
 ): boolean {
-  if (!recipient) return true;
-  const addressee = participants.find((p) => p.name === recipient);
+  const addressee = recipient ? participants.find((p) => p.name === recipient) : undefined;
   if (addressee?.kind === 'human') return participant === recipient;
-  return true;
+  return isVoter(participants.find((p) => p.name === participant));
+}
+
+/** The voters among `roster`: the names DECISION_VOTERS keeps (all of them while it is unset). */
+export function votersOf(roster: readonly string[], participants: readonly Participant[]): string[] {
+  return roster.filter((n) => isVoter(participants.find((p) => p.name === n)));
 }
 
 /**
@@ -60,25 +68,31 @@ export function decisionShouldMarkAgreed(
   if (recipient && participants.some((p) => p.name === recipient && p.kind === 'human')) {
     return card.positions.some((p) => p.participant === recipient && p.stance === 'agree');
   }
-  return decisionIsAgreed(card, roster);
+  return decisionIsAgreed(card, votersOf(roster, participants));
 }
 
-/** Still waiting on `me`: not yet agreed, not closed, `me` has not answered, and it is addressed to them or to everyone. */
+/**
+ * Still waiting on `me`: not yet agreed, not closed, `me` has not answered, and it is addressed to them,
+ * or to everyone while `me` is a voter (DECISION_VOTERS; pass `participants` for that).
+ */
 export function waitingOnMe(
   listing: Pick<DecisionListing, 'decision' | 'recipient'>,
   me: Sender,
+  participants: readonly Participant[] = [],
 ): boolean {
   const { decision, recipient } = listing;
   if (decision.agreed_at || decision.closed_at) return false;
   if (decision.positions.some((p) => p.participant === me)) return false;
-  return recipient === null || recipient === me;
+  if (recipient === me) return true;
+  return recipient === null && isVoter(participants.find((p) => p.name === me));
 }
 
 export function openDecisionsFor(
   listings: readonly DecisionListing[],
   me: Sender,
+  participants: readonly Participant[] = [],
 ): DecisionListing[] {
-  return listings.filter((item) => waitingOnMe(item, me));
+  return listings.filter((item) => waitingOnMe(item, me, participants));
 }
 
 export function openDecisionChipLabel(count: number): string {
@@ -130,7 +144,8 @@ export function decisionWaiting(
   const roster = participants.length ? participants.map((p) => p.name) : [...new Set(card.positions.map((p) => p.participant))];
   // Only a human addressee narrows it: the server marks a card to an agent agreed only when everyone agrees.
   const human = recipient && participants.some((p) => p.name === recipient && p.kind === 'human') ? recipient : null;
-  const needed = human ? [human] : roster;
+  // A card to everyone or to an agent needs the voters (DECISION_VOTERS; everyone while unset).
+  const needed = human ? [human] : votersOf(roster, participants);
   const optional = roster.filter((n) => !needed.includes(n));
   const answered = new Set(card.positions.map((p) => p.participant));
   const missing = needed.filter((n) => !answered.has(n));
@@ -142,7 +157,7 @@ export function decisionWaiting(
     : tone === 'others' ? `Waiting on ${names(missing, me, participants)} — nothing for you yet`
       : 'All in';
   const banner = objected.length ? `${head} · ${names(objected, me, participants)} objected` : head;
-  const footer = !human ? "Everyone's answer counts."
+  const footer = !human ? (optional.length ? `Answers count from ${names(needed, me, participants)}. Others can weigh in in the thread.` : "Everyone's answer counts.")
     : human === me ? 'Only your answer decides. Others can weigh in in the thread.'
       : `Only ${labelOf(human, participants)}'s answer decides. Others can weigh in in the thread.`;
   return { tone, needed, optional, missing, objected, banner, footer };
