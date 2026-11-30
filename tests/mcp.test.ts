@@ -155,6 +155,7 @@ test('pull_request (hub #2202): the review as text the model reads, the rest as 
     assert.equal(pr.isError, false, pr.content[0].text);
     assert.match(pr.content[0].text, /^PR 7 «A PR» · merged · by zu-zweit\nb → playground · head cafe123\nChecks: Tests: success\n/);
     assert.match(pr.content[0].text, /Diff:\ndiff --git a\/x b\/x\n\+one\n/);
+    assert.match(pr.content[0].text, /\nBody:\n\(empty\)\n\nComments and reviews \(0\):\n {2}none\n/);
     const data = pr.structuredContent as { review: { head_sha: string; diff?: string; files: unknown[] } };
     assert.equal(data.review.head_sha, 'cafe123');
     assert.equal(data.review.diff, undefined, 'the diff is in the text only, not twice');

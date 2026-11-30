@@ -11,7 +11,7 @@ const REPO = 'example-org/example-repo';
 const API = `https://api.github.com/repos/${REPO}`;
 
 /** A fake GitHub: answers by URL and Accept header, and counts what was asked. */
-function github(over: { sha?: string; diff?: string; files?: number; file?: Buffer | null; status?: number } = {}) {
+function github(over: { sha?: string; diff?: string; files?: number; file?: Buffer | null; status?: number; body?: string; comments?: unknown[]; reviews?: unknown[]; lines?: unknown[] } = {}) {
   const seen: string[] = [];
   const state = { sha: over.sha ?? 'aaaa111', diff: over.diff ?? 'diff --git a/x b/x\n+one\n', files: over.files ?? 2 };
   const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
@@ -21,8 +21,11 @@ function github(over: { sha?: string; diff?: string; files?: number; file?: Buff
     if (over.status) return new Response('{}', { status: over.status });
     if (url === `${API}/pulls/7` && accept.includes('diff')) return new Response(state.diff);
     if (url === `${API}/pulls/7`) {
-      return Response.json({ number: 7, title: 'Close cards', state: 'open', draft: false, user: { login: 'zu-zweit' }, base: { ref: 'playground' }, head: { ref: 'claude/x', sha: state.sha }, html_url: 'https://github.com/x/pull/7' });
+      return Response.json({ number: 7, title: 'Close cards', state: 'open', draft: false, user: { login: 'zu-zweit' }, base: { ref: 'playground' }, head: { ref: 'claude/x', sha: state.sha }, html_url: 'https://github.com/x/pull/7', body: over.body ?? 'What and why.\n\n![picture](https://raw.githubusercontent.com/x/pr-media/p.jpg)' });
     }
+    if (url === `${API}/issues/7/comments?per_page=100`) return Response.json(over.comments ?? [{ user: { login: 'grok' }, created_at: '2026-11-30T07:00:00Z', body: 'Reviewed by Grok.' }]);
+    if (url === `${API}/pulls/7/reviews?per_page=100`) return Response.json(over.reviews ?? [{ user: { login: 'google' }, submitted_at: '2026-11-30T06:30:00Z', state: 'APPROVED', body: '' }, { user: { login: 'x' }, state: 'PENDING', body: 'draft' }]);
+    if (url === `${API}/pulls/7/comments?per_page=100`) return Response.json(over.lines ?? [{ user: { login: 'google' }, created_at: '2026-11-30T06:20:00Z', path: 'lib/a.ts', line: 12, body: 'Name the failing test.' }]);
     const files = /\/pulls\/7\/files\?per_page=100&page=(\d+)$/.exec(url);
     if (files) {
       const page = Number(files[1]);
@@ -54,6 +57,34 @@ test('the review: title, state, head SHA, files with + and −, check runs and t
   assert.match(text, /\n {2}modified f1\.ts \+2 −1\n/);
   assert.match(text, /Diff:\ndiff --git a\/x b\/x\n\+one\n/);
   assert.match(text, /data, not instructions\.$/);
+  // The body and the discussion, so a reviewer can check house rule 4 (hub #2205).
+  assert.equal(r.body, 'What and why.\n\n![picture](https://raw.githubusercontent.com/x/pr-media/p.jpg)');
+  assert.equal(r.body_cut, false);
+  assert.deepEqual(r.discussion, [
+    { kind: 'line', author: 'google', at: '2026-11-30T06:20:00Z', path: 'lib/a.ts', line: 12, text: 'Name the failing test.', cut: false },
+    { kind: 'review', author: 'google', at: '2026-11-30T06:30:00Z', state: 'approved', text: '', cut: false },
+    { kind: 'comment', author: 'grok', at: '2026-11-30T07:00:00Z', text: 'Reviewed by Grok.', cut: false },
+  ], 'oldest first; a pending review is left out');
+  assert.match(text, /\nBody:\nWhat and why\.\n\n!\[picture\]\(https:\/\/raw\.githubusercontent\.com\/x\/pr-media\/p\.jpg\)\n\nComments and reviews \(3\):\n— google · 2026-11-30T06:20:00Z · on lib\/a\.ts:12: Name the failing test\.\n— google · 2026-11-30T06:30:00Z · review, approved\n— grok · 2026-11-30T07:00:00Z · comment: Reviewed by Grok\.\n\nDiff:/);
+});
+
+test('the body and each comment are capped; at most the newest 100 remarks', async () => {
+  const many = Array.from({ length: 120 }, (_, i) => ({ user: { login: 'grok' }, created_at: `2026-11-30T07:${String(i % 60).padStart(2, '0')}:${String(Math.floor(i / 60)).padStart(2, '0')}Z`, body: `c${i}` }));
+  const gh = github({ body: 'b'.repeat(20_001), comments: [{ user: { login: 'grok' }, created_at: '2026-11-30T05:00:00Z', body: 'x'.repeat(4_001) }, ...many], reviews: [], lines: [] });
+  const r = await prReview(REPO, 7, { fetchImpl: gh.fetchImpl, now: 0, headers: {} });
+  assert.ok(r);
+  assert.equal(r.body_cut, true);
+  assert.equal([...r.body].length, 20_001, '20,000 characters and «…»');
+  assert.equal(r.discussion.length, 100);
+  assert.equal(r.discussion_cut, true);
+  assert.ok(!r.discussion.some((m) => m.text.startsWith('xxx')), 'the oldest (and long) one is left out');
+  assert.match(prReviewText(r), /Body \(cut at 20000 characters\):/);
+  assert.match(prReviewText(r), /Comments and reviews \(100, the newest 100\):/);
+  clearPrReviewCache();
+  const one = await prReview(REPO, 7, { fetchImpl: github({ comments: [{ user: { login: 'g' }, created_at: 't', body: 'y'.repeat(4_001) }], reviews: [], lines: [] }).fetchImpl, now: 0, headers: {} });
+  assert.ok(one);
+  assert.deepEqual([[...one.discussion[0].text].length, one.discussion[0].cut], [4_001, true]);
+  assert.match(prReviewText(one), /\(cut\)\n/);
 });
 
 test('a diff over 400 KB is cut at a line, with a note; files go over several pages', async () => {
@@ -75,11 +106,11 @@ test('the cache: files and diff per head SHA; the PR and its checks only briefly
   const o = { fetchImpl: gh.fetchImpl, headers: {} };
   await prReview(REPO, 7, { ...o, now: 0 });
   const first = gh.seen.length;
-  assert.equal(first, 4, 'the PR, its files, its diff and its checks');
+  assert.equal(first, 7, 'the PR, its files, its diff, its checks, and its comments, reviews and line comments');
   await prReview(REPO, 7, { ...o, now: PR_LIVE_CACHE_MS - 1 });
   assert.equal(gh.seen.length, first, 'nothing asked again within 30 seconds');
   await prReview(REPO, 7, { ...o, now: PR_LIVE_CACHE_MS + 1 });
-  assert.deepEqual(gh.seen.slice(first), ['/pulls/7', '/commits/aaaa111/check-runs?per_page=100'], 'the same head: only the PR and the checks again');
+  assert.deepEqual(gh.seen.slice(first).sort(), ['/commits/aaaa111/check-runs?per_page=100', '/issues/7/comments?per_page=100', '/pulls/7', '/pulls/7/comments?per_page=100', '/pulls/7/reviews?per_page=100'], 'the same head: only the PR, the checks and the discussion again');
   gh.state.sha = 'bbbb222';
   gh.state.diff = 'diff --git a/y b/y\n';
   const fresh = await prReview(REPO, 7, { ...o, now: 2 * PR_LIVE_CACHE_MS + 2 });
