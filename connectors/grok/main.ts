@@ -47,6 +47,14 @@ export function readHubToken(file: string | undefined, read: (path: string) => s
   return token;
 }
 
+/** GROK_HUB_TOOLS: on (default) or off. */
+export function onOff(name: string, source: Readonly<Record<string, string | undefined>>): boolean {
+  const value = (source[name] ?? 'on').trim().toLowerCase();
+  if (value === 'on') return true;
+  if (value === 'off') return false;
+  throw new Error(`${name} must be on or off.`);
+}
+
 /** The shared cap is used only when GROK_BUDGET_URL is set; then its key file is needed too. */
 export function readBudget(
   source: Readonly<Record<string, string | undefined>>,
@@ -97,6 +105,7 @@ export function loadConfig(source: Readonly<Record<string, string | undefined>>,
     consolePort: num('GROK_CONSOLE_PORT', DEFAULT_CONSOLE_PORT, source),
     wake,
     budget: readBudget(source),
+    hubTools: onOff('GROK_HUB_TOOLS', source),
   };
 }
 

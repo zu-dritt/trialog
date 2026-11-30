@@ -4,7 +4,7 @@
 // fails, the daemon restarts the process and keeps probing without it.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { permit, type PermissionRequest } from './decide.ts';
+import { permit, seatPermit, type PermissionRequest } from './decide.ts';
 
 export type WorkerEvent =
   | { kind: 'text'; text: string }
@@ -20,6 +20,8 @@ export interface WorkerOptions {
   env: NodeJS.ProcessEnv;
   /** SIGKILL this long after SIGTERM if the process is still there. */
   killAfterMs?: number;
+  /** false: refuse every MCP call (GROK_HUB_TOOLS=off). Default true. */
+  hubTools?: boolean;
   onEvent?: (event: WorkerEvent) => void;
   onStderr?: (line: string) => void;
   onExit?: (code: number | null) => void;
@@ -216,7 +218,7 @@ export class AcpWorker {
   private answer(id: number | string, method: string, params: Record<string, unknown>): void {
     if (method === 'session/request_permission') {
       const req = params as PermissionRequest;
-      const optionId = permit(req);
+      const optionId = this.opts.hubTools === false ? seatPermit(req, false) : permit(req);
       const chosen = req.options?.find((option) => option.optionId === optionId);
       const allowed = (chosen?.kind ?? '').toLowerCase().startsWith('allow');
       this.opts.onEvent?.({ kind: 'permission', title: req.toolCall?.title ?? '', outcome: optionId ?? 'cancelled', allowed });
