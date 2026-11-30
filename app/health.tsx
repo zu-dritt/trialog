@@ -9,7 +9,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { FlightText, flightAge } from './flight';
 import { REPO, messageHref, pullRequestUrl } from './links';
-import { heartbeatOf, type AgentHealth, type Heartbeat, type HealthReport } from '../lib/health';
+import { heartbeatOf, isStuck, type AgentHealth, type Heartbeat, type HealthReport } from '../lib/health';
 import { colorOf, labelOf, type Participant } from '../lib/shared';
 
 /** How often the chips ask GET /api/health (the flight strip asks every 15 s too). */
@@ -50,7 +50,7 @@ export function missedWakeLine(wake: NonNullable<AgentHealth['missed_wake']>, fo
 /** The chip's look: heartbeat colour, emoji and word, and whether it is red. Blocked on a human wins over stuck. */
 export function chipLook(agent: AgentHealth, ageMs: number | null): { heartbeat: Heartbeat; emoji: string; word: string; blocked: boolean; stuck: boolean } {
   const blocked = agent.blocked !== null;
-  const stuck = !blocked && !!agent.missed_wake;
+  const stuck = isStuck(agent);
   return { heartbeat: heartbeatOf(ageMs), emoji: blocked ? '⛔' : stuck ? '💤' : agent.emoji, word: blocked ? 'blocked' : stuck ? 'stuck' : agent.word, blocked, stuck };
 }
 

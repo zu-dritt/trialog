@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { missedWakeOf, MISSED_WAKE_MINUTES } from '../lib/missed-wake';
-import { healthReport, type AgentHealth } from '../lib/health';
+import { healthReport, isStuck, type AgentHealth } from '../lib/health';
+const activity_src = () => readFileSync(new URL('../app/m/activity.tsx', import.meta.url), 'utf8');
 import { HealthRow, chipLook, missedWakeLine } from '../app/health';
 import { agentChip } from '../app/m/needs-me';
 import type { Participant, ReadPosition } from '../lib/shared';
@@ -72,6 +73,13 @@ test('the desktop chip says «stuck» with a link to the message; blocked on a h
 test('the phone: «stuck» on the Needs me chip, and on the Activity card a line that opens the message', () => {
   assert.equal(agentChip(agent(), 'Grok'), 'Grok · stuck');
   assert.equal(agentChip(agent({ missed_wake: null, heartbeat: 'grey' }), 'Grok'), 'Grok · silent');
+  // Waiting on a human wins over stuck, on the phone as on the page (Google's nit on PR 239).
+  const blocked = agent({ blocked: { on: 'Orchestrator', text: 'a secret', since: '' }, word: 'waiting' });
+  assert.equal(chipLook(blocked, 5 * MIN).word, 'blocked');
+  assert.equal(agentChip(blocked, 'Grok'), 'Grok · waiting');
+  assert.equal(isStuck(blocked), false);
+  assert.equal(isStuck(agent()), true);
+  assert.match(activity_src(), /\{isStuck\(a\)\s*\n\s*\? <span/);
   const activity = readFileSync(new URL('../app/m/activity.tsx', import.meta.url), 'utf8');
   assert.match(activity, /onClick=\{\(\) => onOpenMessage\?\.\(a\.missed_wake!\.message_id\)\} data-missed-wake=""/);
   assert.match(activity, />stuck</);
