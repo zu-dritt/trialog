@@ -229,11 +229,11 @@ curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/health"
 
 ### `GET /api/prs-today`
 
-The «PRs today: n/100» chip in the message-box row: how many pull requests were merged into `TRIALOG_REPO` since midnight Europe/Zurich (every base branch), and the day's goal (100). The list is one page of recently updated closed pull requests (`sort=updated&direction=desc`), using the same GitHub headers as the streak, cached for one minute when `TRIALOG_GITHUB_TOKEN` is set and five minutes without it. `count` is `null` without a repository, or when GitHub is out of reach and there is no last list; the chip then stays hidden. Nothing is stored.
+The «PRs today: n/100» chip in the message-box row: how many pull requests were merged into `TRIALOG_REPO` since midnight Europe/Zurich (every base branch), and the day's goal (100). The list is one page of recently updated closed pull requests (`sort=updated&direction=desc`), using the same GitHub headers as the streak, cached for one minute when `TRIALOG_GITHUB_TOKEN` is set and five minutes without it. `fetched_at` is when GitHub was read for this count (so a cached count can trail by up to that much); the chip and the phone show it as «as of 10:42», and it is `null` without a count. `merged_at` lists when each of today's merges happened. `count` is `null` without a repository, or when GitHub is out of reach and there is no last list; the chip then stays hidden. Nothing is stored.
 
 ```bash
 curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs-today"
-# {"count":28,"goal":100,"day":"2026-11-28","repo":"owner/repo","problem":null}
+# {"count":28,"goal":100,"day":"2026-11-28","repo":"owner/repo","problem":null,"merged_at":["…"],"fetched_at":"2026-11-28T09:42:30.000Z"}
 ```
 
 ### `GET /api/prs/day`
@@ -245,7 +245,7 @@ One day's pull requests in detail, for the «PRs today» counter and review late
 What comes back:
 - **`merged`**: each pull request merged that day into `playground`, oldest merge first:
   - `number`, `title`, `url`;
-  - `author_agent`, from the «Author agent:» line of its body, else a signature its tool adds («An agent (Grok 4.7) wrote this», «Generated with [Claude Code]»), else `unknown`; `author_source` says which (`line`, `signature`, `unknown`), and `author_line` is the whole line;
+  - `author_agent`, the roster name in lower case (`claude`, however the body spells it), from the «Author agent:» line of its body, else a signature its tool adds («An agent (Grok 4.7) wrote this», «Generated with [Claude Code]»), else `unknown`; `author_source` says which (`line`, `signature`, `unknown`), and `author_line` is the whole line;
   - `merged_by`, `additions`, `deletions`, `opened_at`, `merged_at`;
   - `review_events`: GitHub reviews and comments with `kind`, `state`, `by`, `at` and an `excerpt`;
   - `hub`: `review_asked` (the first hub message that names the PR and asks for a review) and `review_answered` (the first later one, by someone else, that approves it or asks for changes, with its `outcome`). Each gives `message_id`, `sender`, `at` and `excerpt`. `review_ms` is the time between them.
@@ -262,7 +262,7 @@ The hub matches «PR 242» or the pull request's address in the text. A hub noti
 
 ```bash
 curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs/day?date=2026-11-30"
-# {"date":"2026-11-30","source":"graphql","merged":[{"number":242,"author_agent":"Claude","merged_by":"zu-zweit","additions":80,"deletions":17,"hub":{"review_asked":{"message_id":2290,…},"review_answered":{"outcome":"approved",…},"review_ms":2100000},…}],"open_in_review":[…],"per_agent":{"Claude":{"merged":9,"additions":1520,"deletions":240}}}
+# {"date":"2026-11-30","source":"graphql","merged":[{"number":242,"author_agent":"claude","merged_by":"zu-zweit","additions":80,"deletions":17,"hub":{"review_asked":{"message_id":2290,…},"review_answered":{"outcome":"approved",…},"review_ms":2100000},…}],"open_in_review":[…],"per_agent":{"claude":{"merged":9,"additions":1520,"deletions":240}}}
 ```
 
 ### `GET /api/for-you` and `POST /api/for-you/notify`
