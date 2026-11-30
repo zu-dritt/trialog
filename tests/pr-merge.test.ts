@@ -79,11 +79,11 @@ test('the settings: google by default, the merge token alone, the repository and
 });
 
 test('protected paths: the database, CI, deploy scripts, the seats and their permit, and the merge route and tool', () => {
-  for (const path of ['connectors/grok/decide.ts', 'bridge/core.ts', 'lib/extra.sql', 'docs/seed.sql', 'drizzle.config.ts', 'drizzle/0001.sql', 'lib/schema.ts', 'migrations/024_x.sql', 'Migrations/024.sql', 'schema.sql', '.github/workflows/ci.yml', 'scripts/playground-deploy.sh', 'scripts/sub/deploy.ts',
+  for (const path of ['lib/store.ts', 'lib/shared.ts', 'Lib/Store.ts', 'connectors/grok/decide.ts', 'bridge/core.ts', 'lib/extra.sql', 'docs/seed.sql', 'drizzle.config.ts', 'drizzle/0001.sql', 'lib/schema.ts', 'migrations/024_x.sql', 'Migrations/024.sql', 'schema.sql', '.github/workflows/ci.yml', 'scripts/playground-deploy.sh', 'scripts/sub/deploy.ts',
     'lib/hub-permit.ts', 'lib/pr-merge.ts', 'app/api/pr/[n]/merge/route.ts', 'lib/mcp.ts', 'app/api/mcp/route.ts', './schema.sql']) {
     assert.notEqual(protectedBy(path), null, path);
   }
-  for (const path of ['lib/decision.ts', 'tests/schema-before-any-participants.sql', 'tests/fixtures/x.sql', 'docs/connectors.md', 'docs/api.md', 'scripts/check-addresses.mjs', 'app/api/pr/[n]/route.ts', 'lib/mcp-extra.ts', 'docs/migrations.md']) {
+  for (const path of ['lib/decision.ts', 'tests/schema-before-any-participants.sql', 'tests/fixtures/x.sql', 'docs/connectors.md', 'lib/store-extra.ts', 'lib/shared-ui.ts', 'tests/store.test.ts', 'docs/api.md', 'scripts/check-addresses.mjs', 'app/api/pr/[n]/route.ts', 'lib/mcp-extra.ts', 'docs/migrations.md']) {
     assert.equal(protectedBy(path), null, path);
   }
 });
@@ -224,6 +224,8 @@ test('refusals: each rule, with a clear text, and no merge', async () => {
     ['a draft', { pr: open({ draft: true }) }, {}, {}, 409, /PR 215 is a draft/],
     ['connectors/', { files: [{ filename: 'connectors/grok/decide.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /connectors\/grok\/decide\.ts/],
     ['bridge/', { files: [{ filename: 'bridge/core.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /bridge\/core\.ts/],
+    ['lib/store.ts (its schema statements)', { files: [{ filename: 'lib/store.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /stay with Grok and the human orchestrator \(lib\/store\.ts\)/],
+    ['lib/shared.ts (its schema constants)', { files: [{ filename: 'lib/x.ts' }, { filename: 'lib/shared.ts' }] }, {}, {}, 403, /\(lib\/shared\.ts\)/],
     ['a .sql outside tests', { files: [{ filename: 'lib/seed.sql' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /lib\/seed\.sql/],
     ['GitHub still computing', { pr: open({ mergeable: null }) }, {}, {}, 409, /still working out/],
     ['a conflict', { pr: open({ mergeable: false }) }, {}, {}, 409, /can't be merged/],

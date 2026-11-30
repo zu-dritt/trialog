@@ -64,6 +64,11 @@ export const PROTECTED_PATHS: readonly { test: (path: string) => boolean; label:
   { label: 'migrations/', test: (p) => p.startsWith('migrations/') },
   { label: 'schema.sql', test: (p) => p === 'schema.sql' },
   { label: 'a schema file (.sql, schema.ts, drizzle)', test: isSchemaPath },
+  // The deploy also reads schema out of these two (schemaRegion, schemaConstants in
+  // scripts/playground-deploy.js): the SQL statements in lib/store.ts, and NAME_PATTERN, MAIN_ROOM and
+  // MAX_ATTACHMENT_BYTES in lib/shared.ts. Any change to either file stays with Grok and the orchestrator.
+  { label: 'a schema file (lib/store.ts)', test: (p) => p === 'lib/store.ts' },
+  { label: 'a schema file (lib/shared.ts)', test: (p) => p === 'lib/shared.ts' },
   { label: 'connectors/', test: (p) => p.startsWith('connectors/') },
   { label: 'bridge/', test: (p) => p.startsWith('bridge/') },
   { label: '.github/', test: (p) => p.startsWith('.github/') },
