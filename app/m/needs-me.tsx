@@ -19,9 +19,10 @@ import { pollsWaitingOn, settledBy, shortAgo, stillWaiting, type Answered } from
 import { Btn, Card, Dot, Notice, Section, Title, haptic, usePoll, type ApiFn } from './ui';
 
 /** «Grok · working», «Claude · silent»: an agent's chip at the top. */
-export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'heartbeat'>, label?: string): string {
+export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'heartbeat'> & { missed_wake?: HealthReport['agents'][number]['missed_wake'] }, label?: string): string {
   const name = label || `${a.participant[0].toUpperCase()}${a.participant.slice(1)}`;
-  return `${name} · ${a.heartbeat === 'grey' ? 'silent' : a.word}`;
+  // Stuck (a wake-up let pass, lib/missed-wake.ts) says more than silent: the hub knows what it missed.
+  return `${name} · ${a.missed_wake ? 'stuck' : a.heartbeat === 'grey' ? 'silent' : a.word}`;
 }
 
 const HEARTBEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
@@ -94,7 +95,7 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         {(health.data?.agents ?? []).map((a) => (
           <button key={a.participant} type="button" onClick={() => onOpenTab('activity')}
             className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 text-[11.5px] text-fg">
-            <Dot colour={HEARTBEAT[a.heartbeat]} />{agentChip(a, labelOf(a.participant, participants))}
+            <Dot colour={a.missed_wake ? 'var(--color-decision)' : HEARTBEAT[a.heartbeat]} />{agentChip(a, labelOf(a.participant, participants))}
           </button>
         ))}
       </div>
