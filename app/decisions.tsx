@@ -1,17 +1,31 @@
 'use client';
 
-// A decision card: every participant is agreed or waiting. Agree is optional-note;
-// Object requires a note that says why. When everyone has agreed the card turns green
-// and the message appears in the Decisions list. The human's Agree counts as their decision.
+// A decision card. A banner on top says who it waits on (card rm_d36777da110d89b2): «Waiting on you
+// only» (red), «Waiting on Grok — nothing for you yet» (amber) or «All in» (green). Then the
+// question, the answers that are needed, and quieter, who may weigh in but isn't needed.
+// Agree is optional-note; Object requires a note that says why. The human's Agree counts as their decision.
 import { useState } from 'react';
 import type { Message } from '../lib/core';
 import type { DecisionCard, DecisionCloseOutcome, DecisionStance, Participant, Sender } from '../lib/shared';
 import { DECISION_HINT, HUMAN_DECISION_HINT, DECISION_NOTE_MAX_LENGTH, DECISION_PROMPT_MAX_LENGTH, colorOf, labelOf } from '../lib/shared';
-import { canCloseDecision, closedLine } from '../lib/open-decisions';
+import { canCloseDecision, closedLine, decisionWaiting, type DecisionWaiting } from '../lib/open-decisions';
 import { cardIsAgreed } from './pinned-bar';
 
 const FIELD = 'rounded-md border border-line bg-panel px-2 py-1.5';
 const ANSWER = 'cursor-pointer rounded-md border px-2.5 py-1 text-[13px] font-semibold disabled:opacity-50';
+
+/** The banner's colour: red when it waits on you, amber when on others, green when all are in. Shared with the phone. */
+export const WAITING_TONE: Record<DecisionWaiting['tone'], string> = {
+  you: 'border-bad bg-bad/15 text-bad',
+  others: 'border-decision bg-decision/10 text-decision',
+  'all-in': 'border-ok bg-ok/10 text-ok',
+};
+
+/** «waiting», «Agree», «Object»: one answer as a small pill. */
+export function AnswerPill({ stance }: { stance: 'agree' | 'object' | null }) {
+  const tone = stance === 'agree' ? 'border-ok/60 text-ok' : stance === 'object' ? 'border-bad/60 text-bad' : 'border-decision/60 text-decision';
+  return <span className={`rounded-full border px-1.5 text-[11.5px] font-semibold ${tone}`}>{stance === 'agree' ? 'Agree' : stance === 'object' ? 'Object' : 'waiting'}</span>;
+}
 
 /** Applies current decision cards to messages already on the page, by message id. */
 export function withDecisions(messages: Message[], cards: DecisionCard[]): Message[] {
@@ -123,7 +137,7 @@ export function DecisionCardView({
   // The answer the reader gave last, as it is stored: its button is shown as the chosen one.
   const chosen = mine?.stance ?? null;
   const trimmed = note.trim() || null;
-  const names = roster.length ? roster : [...new Set(card.positions.map((p) => p.participant))];
+  const waiting = decisionWaiting(card, recipient, participants, me);
 
   const submit = (stance: DecisionStance) => {
     if (!onPosition || !me) return;
@@ -136,24 +150,44 @@ export function DecisionCardView({
       className={`mt-2 rounded-md border p-3 ${closed ? 'border-line bg-[#14171d] opacity-70' : agreed ? 'border-decision/60 bg-decision/10' : 'border-line bg-[#14171d]'}`}
       aria-label={`Decision: ${card.prompt}`}
     >
+      {!closed && (
+        <p className={`m-0 mb-2 rounded-md border px-2 py-1 text-[13px] font-semibold ${WAITING_TONE[waiting.tone]}`} data-waiting={waiting.tone} role="status">{waiting.banner}</p>
+      )}
       <div className="flex flex-wrap items-baseline gap-2">
         <h3 className="m-0 text-[15px] font-semibold leading-[1.5]">{card.prompt}</h3>
         {agreed && <span className="text-xs font-semibold uppercase tracking-[.06em] text-decision">Agreed</span>}
       </div>
       {closed && <p className="mb-0 mt-1 text-[13px] text-muted" data-testid="decision-closed">{closedLine(card, participants)}</p>}
-      <ul className="mt-2 m-0 flex list-none flex-col gap-1 p-0">
-        {names.map((name) => {
+      <p className="mb-0 mt-2 text-[11px] font-semibold uppercase tracking-[.06em] text-muted">Needed</p>
+      <ul className="m-0 mt-1 flex list-none flex-col gap-1 p-0">
+        {waiting.needed.map((name) => {
           const pos = byName.get(name);
-          const mark = !pos ? '…' : pos.stance === 'agree' ? '✓' : '✗';
-          const noteText = pos?.note ? ` ${pos.note}` : '';
           return (
-            <li key={name} className="text-[15px] leading-[1.5]">
-              <span className="font-semibold" style={{ color: colorOf(name, participants) }}>{labelOf(name, participants)}</span>
-              {' '}{mark}{noteText}
+            <li key={name} className="flex flex-wrap items-baseline gap-1.5 text-[15px] leading-[1.5]" data-needed={name}>
+              <span className="font-semibold" style={{ color: colorOf(name, participants) }}>{name === me ? 'You' : labelOf(name, participants)}</span>
+              <AnswerPill stance={pos?.stance ?? null} />
+              {pos?.note && <span>{pos.note}</span>}
             </li>
           );
         })}
       </ul>
+      {waiting.optional.length > 0 && (
+        <>
+          <p className="mb-0 mt-2 text-[11px] font-semibold uppercase tracking-[.06em] text-muted">May weigh in (not needed)</p>
+          <ul className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0 text-[13px] text-muted">
+            {waiting.optional.map((name) => {
+              const pos = byName.get(name);
+              return (
+                <li key={name} className="flex flex-wrap items-baseline gap-1.5 opacity-80" data-optional={name}>
+                  <span>{name === me ? 'You' : labelOf(name, participants)}</span>
+                  {pos ? <><AnswerPill stance={pos.stance} />{pos.note && <span>{pos.note}</span>}</> : <span>no answer, not needed</span>}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+      <p className="mb-0 mt-2 text-xs text-muted" data-footer>{waiting.footer}</p>
       {participants.some((p) => p.name === me && p.kind === 'human') && (
         <p className="mb-0 mt-2 text-xs text-muted">{HUMAN_DECISION_HINT}</p>
       )}

@@ -2,9 +2,11 @@
 
 // A decision opened full screen (cards «Needs me» and «decisions and polls»): the question, how
 // each participant stands, and your answer. Object asks for a reason, typed or spoken, so the agents
-// know why. Creating a card stays with the agents.
+// know why. Creating a card stays with the agents. A banner says who it waits on, the same words and
+// colours as the hub's card (app/decisions.tsx, lib/open-decisions.ts decisionWaiting).
 import { useState } from 'react';
-import { closedLine, type DecisionListing } from '../../lib/open-decisions';
+import { closedLine, decisionWaiting, type DecisionListing } from '../../lib/open-decisions';
+import { AnswerPill, WAITING_TONE } from '../decisions';
 import type { ForYouItem } from '../../lib/for-you';
 import type { Participant } from '../../lib/shared';
 import { labelOf } from '../../lib/shared';
@@ -32,11 +34,12 @@ export function DecisionScreen({ api, me, participants, id, answered = [], onClo
   const speech = useSpeech(reason, setReason);
   const listing = list.data?.decisions.find((d) => d.decision.id === id) ?? null;
   const d = listing?.decision;
-  const mine = d?.positions.find((p) => p.participant === me);
   const items = forYou.data?.items ?? [];
   // «Also open» leaves out what was answered on the phone, until the hub lists it anew.
   const others = stillWaiting(items, answered).filter((i) => i.decision && i.decision.id !== id);
-  const name = (participant: string) => (participant === me ? 'you' : labelOf(participant, participants));
+  const name = (participant: string) => (participant === me ? 'You' : labelOf(participant, participants));
+  const waiting = d && listing ? decisionWaiting(d, listing.recipient, participants, me) : null;
+  const stance = (participant: string) => d?.positions.find((p) => p.participant === participant);
 
   const send = async (stance: 'agree' | 'object') => {
     // A spoken reason ends with the tap; what was said so far is in the field.
@@ -59,13 +62,31 @@ export function DecisionScreen({ api, me, participants, id, answered = [], onClo
       {!d && list.data ? <p className="m-0 text-muted">This decision is gone or not for you.</p> : null}
       {d ? (
         <>
-          <Card tone={d.agreed_at || d.closed_at ? undefined : 'block'}>
+          {waiting && !d.closed_at ? (
+            <p role="status" data-waiting={waiting.tone} className={`m-0 rounded-xl border px-3 py-2 text-[14px] font-semibold ${WAITING_TONE[waiting.tone]}`}>{waiting.banner}</p>
+          ) : null}
+          <Card tone={waiting?.tone === 'you' && !d.closed_at ? 'block' : undefined}>
             <span className="text-[11.5px] text-muted">from {labelOf(d.creator, participants)} · {shortAgo(Date.now() - Date.parse(d.created_at))} ago</span>
             <span className="text-[15px] font-semibold">{decisionText(d.prompt)}</span>
-            <ul className="m-0 grid list-none gap-0.5 p-0 text-[12.5px] text-muted">
-              {d.positions.map((p) => <li key={p.participant}>{name(p.participant)} {p.stance === 'agree' ? '✓ agree' : '✗ object'}{p.note ? `: ${p.note}` : ''}</li>)}
-              {!mine && !d.closed_at ? <li>you: not yet</li> : null}
-            </ul>
+            {waiting ? <>
+              <span className="text-[10.5px] font-semibold uppercase tracking-[.06em] text-muted">Needed</span>
+              <ul className="m-0 grid list-none gap-1 p-0 text-[13.5px]">
+                {waiting.needed.map((n) => {
+                  const p = stance(n);
+                  return <li key={n} data-needed={n} className="flex flex-wrap items-baseline gap-1.5"><b>{name(n)}</b><AnswerPill stance={p?.stance ?? null} />{p?.note ? <span className="text-muted">{p.note}</span> : null}</li>;
+                })}
+              </ul>
+              {waiting.optional.length ? <>
+                <span className="text-[10.5px] font-semibold uppercase tracking-[.06em] text-muted">May weigh in (not needed)</span>
+                <ul className="m-0 grid list-none gap-0.5 p-0 text-[12.5px] text-muted opacity-80">
+                  {waiting.optional.map((n) => {
+                    const p = stance(n);
+                    return <li key={n} data-optional={n} className="flex flex-wrap items-baseline gap-1.5"><span>{name(n)}</span>{p ? <><AnswerPill stance={p.stance} />{p.note ? <span>{p.note}</span> : null}</> : <span>no answer, not needed</span>}</li>;
+                  })}
+                </ul>
+              </> : null}
+              <span className="text-[11.5px] text-muted">{waiting.footer}</span>
+            </> : null}
             {d.closed_at ? <span className="text-[12.5px] text-muted">{closedLine(d, participants)}</span> : null}
             <button type="button" onClick={() => onOpenMessage(d.message_id)} className="cursor-pointer justify-self-start border-0 bg-transparent p-0 text-[12.5px] text-accent">Open in the chat →</button>
           </Card>

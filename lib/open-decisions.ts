@@ -91,3 +91,54 @@ export function promptPreview(prompt: string, max = 80): string {
   const chars = [...line];
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : line;
 }
+
+/**
+ * Who a decision waits on (card rm_d36777da110d89b2, after decision #1839 read as «waiting for
+ * everyone» when only the orchestrator's answer counted). A card addressed to someone needs that
+ * one answer; everyone else may weigh in. A card to all needs everyone. Seen from `me`:
+ * - `you`: your answer is missing («Waiting on you only», or «Waiting on you, and Grok»);
+ * - `others`: only others' answers are missing («Waiting on Grok, Google — nothing for you yet»);
+ * - `all-in`: every needed answer is in («All in»).
+ * The banner adds «· Grok objected» when anyone objected.
+ */
+export interface DecisionWaiting {
+  tone: 'you' | 'others' | 'all-in';
+  /** Whose answers count, in roster order. */
+  needed: string[];
+  /** Who may weigh in but isn't needed. */
+  optional: string[];
+  /** Needed and not answered yet. */
+  missing: string[];
+  /** Anyone (needed or not) who objected. */
+  objected: string[];
+  banner: string;
+  footer: string;
+}
+
+const names = (list: readonly string[], me: Sender | null, participants: readonly Participant[]): string =>
+  list.map((n) => (n === me ? 'you' : labelOf(n, participants))).join(', ');
+
+export function decisionWaiting(
+  card: Pick<DecisionCard, 'positions'>,
+  recipient: Sender | null,
+  participants: readonly Participant[],
+  me: Sender | null,
+): DecisionWaiting {
+  const roster = participants.length ? participants.map((p) => p.name) : [...new Set(card.positions.map((p) => p.participant))];
+  const needed = recipient ? [recipient] : roster;
+  const optional = roster.filter((n) => !needed.includes(n));
+  const answered = new Set(card.positions.map((p) => p.participant));
+  const missing = needed.filter((n) => !answered.has(n));
+  const objected = [...roster, ...card.positions.map((p) => p.participant)]
+    .filter((n, i, all) => all.indexOf(n) === i && card.positions.some((p) => p.participant === n && p.stance === 'object'));
+  const tone = me !== null && missing.includes(me) ? 'you' : missing.length ? 'others' : 'all-in';
+  const rest = missing.filter((n) => n !== me);
+  const head = tone === 'you' ? (rest.length ? `Waiting on you, and ${names(rest, me, participants)}` : 'Waiting on you only')
+    : tone === 'others' ? `Waiting on ${names(missing, me, participants)} — nothing for you yet`
+      : 'All in';
+  const banner = objected.length ? `${head} · ${names(objected, me, participants)} objected` : head;
+  const footer = !recipient ? "Everyone's answer counts."
+    : recipient === me ? 'Only your answer decides. Others may weigh in.'
+      : `Only ${labelOf(recipient, participants)}'s answer decides. Others may weigh in.`;
+  return { tone, needed, optional, missing, objected, banner, footer };
+}
