@@ -20,6 +20,7 @@ const card = (over: Partial<DecisionCard> = {}): DecisionCard => ({
   prompt: 'Ship the chip?',
   created_at: 't',
   agreed_at: null,
+  closed_at: null, closed_by: null, close_outcome: null, close_note: null,
   positions: [],
   ...over,
 });
@@ -53,6 +54,9 @@ test('waitingOnMe and the chip label: it goes once the person has answered', () 
   assert.equal(waitingOnMe(listing({ recipient: null }), 'david'), true);
   assert.equal(waitingOnMe(listing({ recipient: 'claude' }), 'david'), false, 'addressed to someone else');
   assert.equal(waitingOnMe(listing({ decision: card({ agreed_at: 't' }), recipient: 'david' }), 'david'), false);
+  // A closed card (hub #2178, #2180) waits on nobody either: not the chip, «⛔ for you» or the morning push.
+  assert.equal(waitingOnMe(listing({ decision: card({ closed_at: 't', closed_by: 'grok', close_outcome: 'dropped' }), recipient: 'david' }), 'david'), false);
+  assert.equal(waitingOnMe(listing({ decision: card({ closed_at: 't', closed_by: 'grok', close_outcome: 'done' }), recipient: null }), 'claude'), false);
   const answered = listing({
     decision: card({ positions: [{ participant: 'david', stance: 'agree', note: null, updated_at: 't' }] }),
     recipient: 'david',

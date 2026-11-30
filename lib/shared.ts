@@ -293,7 +293,16 @@ export interface DecisionCard {
   /** Set when every current participant has agreed; cleared if that stops being true. */
   agreed_at: string | null;
   positions: DecisionPosition[];
+  /** Set when the card was closed (hub #2178): it then drops out of every open list. Null while open. */
+  closed_at: string | null;
+  closed_by: Sender | null;
+  close_outcome: DecisionCloseOutcome | null;
+  close_note: string | null;
 }
+
+/** How a decision card was closed: what it asked was done, or it was dropped. */
+export type DecisionCloseOutcome = 'done' | 'dropped';
+export const DECISION_CLOSE_OUTCOMES: readonly DecisionCloseOutcome[] = ['done', 'dropped'];
 
 /** True when every name in `roster` has agreed. A missing or objecting participant means it is not agreed. */
 export function decisionIsAgreed(card: Pick<DecisionCard, 'positions'>, roster: readonly string[]): boolean {
