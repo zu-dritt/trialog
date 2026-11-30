@@ -18,6 +18,13 @@
 // Vercel CLI 68: `--env NAME` with no equals sign reads the value from the process environment,
 // so the PEM and the token are not command-line arguments. `--environment preview` only.
 //
+// Before `vercel deploy`, the Action's env values are checked: APNS_* non-empty, the
+// PARTICIPANTS roster, and no REFEREE_TOKEN. Vercel sets VERCEL_GIT_COMMIT_SHA and
+// VERCEL_GIT_COMMIT_MESSAGE from the deploy, so those names are not read from the Action
+// environment. The SHA and the commit subject passed as meta are checked instead.
+// After the deployment is Ready, the deployment object is inspected (state, target,
+// project, team, git meta, runtime env names). The env-pull API is not called.
+//
 // `vercel link` is skipped when VERCEL_ORG_ID and VERCEL_PROJECT_ID are already the
 // amberleaf collab-hub ids. The link command asks the CLI to load the user before it
 // does anything else. If either id is missing, or either id is not that project, the
@@ -378,30 +385,38 @@ function envNames(value) {
   return null;
 }
 
-function asRecord(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  return value;
-}
-
-function sameSha(value, sha) {
-  return typeof value === 'string' && value.trim() === sha;
-}
-
-function gitProblem(record, sha, label, mode) {
-  const hasSha = !!record && Object.prototype.hasOwnProperty.call(record, 'VERCEL_GIT_COMMIT_SHA');
-  const hasMessage = !!record && Object.prototype.hasOwnProperty.call(record, 'VERCEL_GIT_COMMIT_MESSAGE');
-  if (mode === 'if-shown' && !hasSha && !hasMessage) return null;
-  if (!hasSha || !sameSha(record.VERCEL_GIT_COMMIT_SHA, sha)) return `${label} VERCEL_GIT_COMMIT_SHA is not acceptable`;
-  const message = hasMessage ? record.VERCEL_GIT_COMMIT_MESSAGE : '';
-  if (typeof message !== 'string' || message.trim() === '') return `${label} VERCEL_GIT_COMMIT_MESSAGE is not acceptable`;
-  return null;
-}
-
 function safeState(value) {
   return typeof value === 'string' && READY_STATES.has(value) ? value : 'unknown';
 }
 
-export function preAliasVerdict({ deployment, pull, sha }) {
+// Values the Action passes. VERCEL_GIT_* are not among them: Vercel sets those from the deploy.
+export function actionEnvVerdict(env) {
+  const source = env && typeof env === 'object' ? env : {};
+  const lines = [];
+  const fail = (reason) => ({ ok: false, reason, lines });
+  for (const name of ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8']) {
+    const value = source[name];
+    if (typeof value !== 'string' || value.trim() === '') return fail(`${name} is empty`);
+  }
+  if (Object.prototype.hasOwnProperty.call(source, 'REFEREE_TOKEN')) return fail('action env includes REFEREE_TOKEN');
+  const roster = participantsVerdict(source.PARTICIPANTS);
+  lines.push(`participants: ${roster.ok ? 'ok' : 'fail'}`);
+  if (!roster.ok) return fail(roster.reason);
+  return { ok: true, reason: 'action env', lines };
+}
+
+// The names VERCEL_GIT_COMMIT_SHA and VERCEL_GIT_COMMIT_MESSAGE are filled by Vercel
+// during deploy. They are not in the Action environment yet, so this does not read them.
+// It checks the SHA and the commit subject that deployArgs passes as git meta.
+export function gitNamesVerdict(sha, message) {
+  if (shaError(normalizeSha(sha))) return { ok: false, reason: 'the deploy SHA is not an exact 40-character SHA' };
+  if (typeof message !== 'string' || message.trim() === '' || message.includes('\n') || message.includes('\r')) {
+    return { ok: false, reason: 'the commit subject is empty, so VERCEL_GIT_COMMIT_MESSAGE cannot be set' };
+  }
+  return { ok: true, reason: 'sha and commit subject' };
+}
+
+export function preAliasVerdict({ deployment, sha }) {
   const lines = [];
   const fail = (message) => ({ ok: false, lines: [...lines, `pre-alias: fail: ${message}`] });
   if (!deployment || typeof deployment !== 'object') return fail('deployment inspect was empty');
@@ -428,29 +443,6 @@ export function preAliasVerdict({ deployment, pull, sha }) {
       if (!buildNames.has(name)) return fail(`build env is missing ${name}`);
     }
   }
-
-  const pullEnv = asRecord(pull && pull.env);
-  const pullBuild = asRecord(pull && pull.buildEnv);
-  if (!pullEnv) return fail('deployment env values could not be read');
-  if (Object.prototype.hasOwnProperty.call(pullEnv, 'REFEREE_TOKEN') || (pullBuild && Object.prototype.hasOwnProperty.call(pullBuild, 'REFEREE_TOKEN'))) {
-    return fail('deployment env includes REFEREE_TOKEN');
-  }
-  for (const name of ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8']) {
-    if (!Object.prototype.hasOwnProperty.call(pullEnv, name) || typeof pullEnv[name] !== 'string' || pullEnv[name].trim() === '') {
-      return fail(`pulled env is missing ${name}`);
-    }
-  }
-  if (!Object.prototype.hasOwnProperty.call(pullEnv, 'PARTICIPANTS') || typeof pullEnv.PARTICIPANTS !== 'string') {
-    return fail('PARTICIPANTS value could not be confirmed');
-  }
-  const roster = participantsVerdict(pullEnv.PARTICIPANTS);
-  lines.push(`participants: ${roster.ok ? 'ok' : 'fail'}`);
-  if (!roster.ok) return { ok: false, lines: [...lines, `pre-alias: fail: ${roster.reason}`] };
-
-  const runtimeGit = gitProblem(pullEnv, sha, 'runtime', 'required');
-  if (runtimeGit) return fail(runtimeGit);
-  const buildGit = gitProblem(pullBuild, sha, 'build', 'if-shown');
-  if (buildGit) return fail(buildGit);
 
   lines.push('git-meta: ok');
   lines.push('pre-alias: ok');
@@ -580,13 +572,11 @@ async function waitUntilReady(host) {
 }
 
 function requireSecrets() {
-  for (const name of ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8']) {
-    const value = process.env[name];
-    if (typeof value !== 'string' || value.trim() === '') refuse(`fail: ${name} is empty`);
-  }
-  const roster = participantsVerdict(process.env.PARTICIPANTS);
-  console.log(`participants: ${roster.ok ? 'ok' : 'fail'}`);
-  if (!roster.ok) refuse(`fail: ${roster.reason}`);
+  const token = process.env.VERCEL_TOKEN;
+  if (typeof token !== 'string' || token.trim() === '') refuse('fail: VERCEL_TOKEN is empty');
+  const verdict = actionEnvVerdict(process.env);
+  for (const line of verdict.lines) console.log(line);
+  if (!verdict.ok) refuse(`fail: ${verdict.reason}`);
 }
 
 function fetchPlayground() {
@@ -637,9 +627,8 @@ async function run() {
   assertAncestor(sha);
   checkoutSha(sha);
   const subject = commitSubject(sha);
-  if (!subject || subject.includes('\n') || subject.includes('\r')) {
-    refuse('refusing: the commit subject is empty, so VERCEL_GIT_COMMIT_MESSAGE cannot be set');
-  }
+  const gitNames = gitNamesVerdict(sha, subject);
+  if (!gitNames.ok) refuse(`refusing: ${gitNames.reason}`);
 
   const alias = await vercelGet(`/v13/deployments/${encodeURIComponent(ALIAS)}`);
   const live = alias.ok ? aliasCommit(alias.body) : null;
@@ -683,9 +672,7 @@ async function run() {
   if (!deploymentUrl) refuse('vercel: deployment URL is not a preview host; not moving the alias');
   console.log(`vercel: deployment ${deployment.id} is Ready`);
 
-  const pulled = await vercelGet(`/v3/env/pull/${deployment.id}?source=${encodeURIComponent('vercel-cli:env:pull')}`);
-  if (!pulled.ok) refuse(`vercel: env pull returned ${pulled.status}; not moving the alias`);
-  const verdict = preAliasVerdict({ deployment, pull: pulled.body, sha });
+  const verdict = preAliasVerdict({ deployment, sha });
   for (const line of verdict.lines) console.log(line);
   if (!verdict.ok) refuse('pre-alias checks failed; the Playground alias was not moved');
 
@@ -726,9 +713,8 @@ async function command(name) {
     const sha = normalizeSha(input.sha);
     const shape = shaError(sha);
     if (shape) refuse(shape);
-    if (typeof input.message !== 'string' || input.message.trim() === '' || input.message.includes('\n')) {
-      refuse('refusing: the commit subject is empty, so VERCEL_GIT_COMMIT_MESSAGE cannot be set');
-    }
+    const gitNames = gitNamesVerdict(sha, input.message);
+    if (!gitNames.ok) refuse(`refusing: ${gitNames.reason}`);
     const args = deployArgs({ sha, message: input.message });
     assertPreviewDeployArgs(args, secretValues());
     console.log(JSON.stringify(args));
@@ -804,9 +790,26 @@ async function command(name) {
     process.stdout.write(redact(input.text, { secrets: input.secrets || [], subjects: input.subjects || [] }));
     return 0;
   }
+  if (name === 'before-deploy-verdict') {
+    const input = parseJson(await readStdin());
+    const envVerdict = actionEnvVerdict(input.env || {});
+    for (const line of envVerdict.lines) console.log(line);
+    if (!envVerdict.ok) {
+      console.log(`before-deploy: fail: ${envVerdict.reason}`);
+      return 1;
+    }
+    const gitNames = gitNamesVerdict(input.sha, input.message);
+    if (!gitNames.ok) {
+      console.log(`before-deploy: fail: ${gitNames.reason}`);
+      return 1;
+    }
+    console.log('git-names: ok');
+    console.log('before-deploy: ok');
+    return 0;
+  }
   if (name === 'pre-alias-verdict') {
     const input = parseJson(await readStdin());
-    const verdict = preAliasVerdict({ deployment: input.deployment, pull: input.pull, sha: normalizeSha(input.sha) });
+    const verdict = preAliasVerdict({ deployment: input.deployment, sha: normalizeSha(input.sha) });
     for (const line of verdict.lines) console.log(line);
     return verdict.ok ? 0 : 1;
   }

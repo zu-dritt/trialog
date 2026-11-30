@@ -451,56 +451,159 @@ test('the live alias commit comes from the git meta, or the deploy stops', () =>
   assert.equal(missing.stdout.trim(), 'undetermined');
 });
 
-test('pre-alias checks the roster, the git metadata, and prints neither secrets nor the commit subject', () => {
-  const ok = preAlias({ sha: SHA, deployment: deployment(), pull: pull() });
+test('pre-alias inspects the deployment without a pull body, and prints neither secrets nor the commit subject', () => {
+  const ok = preAlias({ sha: SHA, deployment: deployment() });
   assert.equal(ok.status, 0, ok.text);
-  assert.match(ok.stdout, /participants: ok/);
   assert.match(ok.stdout, /git-meta: ok/);
   assert.match(ok.stdout, /pre-alias: ok/);
+  assert.equal(ok.stdout.includes('participants:'), false);
   for (const secret of [ROSTER, SUBJECT, SECRET, 'KEYIDVALUE1', 'LINE-OF-KEY-MATERIAL', 'project-roster-not-the-inject']) {
     assert.equal(ok.text.includes(secret), false, secret);
   }
 
-  const badRoster = preAlias({
+  // A pull body is not read. Bad values in it do not fail the inspect, and are not printed.
+  const ignoredPull = preAlias({
     sha: SHA,
     deployment: deployment(),
-    pull: pull({ env: { PARTICIPANTS: 'referee:agent,hidden-roster-value' } }),
+    pull: pull({
+      env: { PARTICIPANTS: 'referee:agent,hidden-roster-value', VERCEL_GIT_COMMIT_MESSAGE: '   ', REFEREE_TOKEN: 'hidden-referee-token' },
+      buildEnv: { VERCEL_GIT_COMMIT_SHA: OTHER, VERCEL_GIT_COMMIT_MESSAGE: '' },
+    }),
   });
-  assert.equal(badRoster.status, 1, badRoster.text);
-  assert.match(badRoster.stdout, /contains referee/);
-  assert.equal(badRoster.text.includes('hidden-roster-value'), false);
-  assert.equal(badRoster.text.includes('pre-alias: ok'), false);
-
-  const badGit = preAlias({
-    sha: SHA,
-    deployment: deployment(),
-    pull: pull({ buildEnv: { VERCEL_GIT_COMMIT_SHA: OTHER, VERCEL_GIT_COMMIT_MESSAGE: '' } }),
-  });
-  assert.equal(badGit.status, 1, badGit.text);
-  assert.match(badGit.stdout, /build VERCEL_GIT_COMMIT_SHA is not acceptable/);
-  assert.equal(badGit.text.includes(OTHER), false);
-  assert.equal(badGit.text.includes(SUBJECT), false);
+  assert.equal(ignoredPull.status, 0, ignoredPull.text);
+  assert.match(ignoredPull.stdout, /pre-alias: ok/);
+  for (const secret of ['hidden-roster-value', 'hidden-referee-token', OTHER, SUBJECT, ROSTER]) {
+    assert.equal(ignoredPull.text.includes(secret), false, secret);
+  }
 
   const emptyMessage = preAlias({
     sha: SHA,
-    deployment: deployment(),
-    pull: pull({ env: { VERCEL_GIT_COMMIT_MESSAGE: '   ' } }),
+    deployment: deployment({
+      meta: {
+        githubCommitRef: 'playground',
+        githubCommitSha: SHA,
+        gitCommitSha: SHA,
+        githubCommitOrg: 'zu-dritt',
+        githubCommitRepo: 'trialog',
+        githubCommitMessage: '   ',
+      },
+    }),
   });
   assert.equal(emptyMessage.status, 1, emptyMessage.text);
-  assert.match(emptyMessage.stdout, /runtime VERCEL_GIT_COMMIT_MESSAGE is not acceptable/);
+  assert.match(emptyMessage.stdout, /githubCommitMessage is empty/);
+  assert.equal(emptyMessage.text.includes('pre-alias: ok'), false);
 
-  const production = preAlias({ sha: SHA, deployment: deployment({ target: 'production' }), pull: pull() });
+  const missingGitName = preAlias({
+    sha: SHA,
+    deployment: deployment({ env: ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'VERCEL_GIT_COMMIT_SHA'] }),
+  });
+  assert.equal(missingGitName.status, 1, missingGitName.text);
+  assert.match(missingGitName.stdout, /runtime env is missing VERCEL_GIT_COMMIT_MESSAGE/);
+
+  const halfBuild = preAlias({
+    sha: SHA,
+    deployment: deployment({ build: { env: ['VERCEL_GIT_COMMIT_SHA'] } }),
+  });
+  assert.equal(halfBuild.status, 1, halfBuild.text);
+  assert.match(halfBuild.stdout, /build env is missing VERCEL_GIT_COMMIT_MESSAGE/);
+
+  const production = preAlias({ sha: SHA, deployment: deployment({ target: 'production' }) });
   assert.equal(production.status, 1, production.text);
   assert.match(production.stdout, /not preview/);
 
   const referee = preAlias({
     sha: SHA,
     deployment: deployment({ env: ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'REFEREE_TOKEN', 'VERCEL_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_MESSAGE'] }),
-    pull: pull(),
   });
   assert.equal(referee.status, 1, referee.text);
   assert.match(referee.stdout, /REFEREE_TOKEN/);
   assert.equal(referee.text.includes(ROSTER), false);
+});
+
+test('action env is refused before deploy, and VERCEL_GIT_* are not required in that env', () => {
+  const actionEnv = {
+    APNS_KEY_ID: 'KEYIDVALUE1',
+    APNS_TEAM_ID: 'TEAMIDVALUE',
+    APNS_KEY_P8: PEM,
+    PARTICIPANTS: ROSTER,
+  };
+  const beforeDeploy = (body: unknown) => run(['before-deploy-verdict'], { input: JSON.stringify(body) });
+
+  const ok = beforeDeploy({ env: actionEnv, sha: SHA, message: SUBJECT });
+  assert.equal(ok.status, 0, ok.text);
+  assert.match(ok.stdout, /participants: ok/);
+  assert.match(ok.stdout, /git-names: ok/);
+  assert.match(ok.stdout, /before-deploy: ok/);
+  for (const secret of [ROSTER, SUBJECT, 'KEYIDVALUE1', 'TEAMIDVALUE', 'LINE-OF-KEY-MATERIAL']) {
+    assert.equal(ok.text.includes(secret), false, secret);
+  }
+
+  // Stale VERCEL_GIT_* in the Action env are not the deployment's git env. Vercel sets those
+  // from the deploy, so a wrong or empty value here is not a before-deploy failure.
+  const staleGit = beforeDeploy({
+    env: { ...actionEnv, VERCEL_GIT_COMMIT_SHA: OTHER, VERCEL_GIT_COMMIT_MESSAGE: '' },
+    sha: SHA,
+    message: SUBJECT,
+  });
+  assert.equal(staleGit.status, 0, staleGit.text);
+  assert.match(staleGit.stdout, /git-names: ok/);
+  assert.equal(staleGit.text.includes(OTHER), false);
+
+  const emptyKey = beforeDeploy({ env: { ...actionEnv, APNS_KEY_P8: '  \n' }, sha: SHA, message: SUBJECT });
+  assert.equal(emptyKey.status, 1, emptyKey.text);
+  assert.match(emptyKey.stdout, /before-deploy: fail: APNS_KEY_P8 is empty/);
+  assert.equal(emptyKey.text.includes('LINE-OF-KEY-MATERIAL'), false);
+  assert.equal(emptyKey.text.includes('before-deploy: ok'), false);
+
+  const badRoster = beforeDeploy({ env: { ...actionEnv, PARTICIPANTS: 'referee:agent,hidden-roster-value' }, sha: SHA, message: SUBJECT });
+  assert.equal(badRoster.status, 1, badRoster.text);
+  assert.match(badRoster.stdout, /participants: fail/);
+  assert.match(badRoster.stdout, /before-deploy: fail: PARTICIPANTS contains referee/);
+  assert.equal(badRoster.text.includes('hidden-roster-value'), false);
+
+  const referee = beforeDeploy({ env: { ...actionEnv, REFEREE_TOKEN: 'hidden-referee-token' }, sha: SHA, message: SUBJECT });
+  assert.equal(referee.status, 1, referee.text);
+  assert.match(referee.stdout, /before-deploy: fail: action env includes REFEREE_TOKEN/);
+  assert.equal(referee.text.includes('hidden-referee-token'), false);
+  assert.equal(referee.text.includes(ROSTER), false);
+
+  const emptyMessage = beforeDeploy({ env: actionEnv, sha: SHA, message: '   ' });
+  assert.equal(emptyMessage.status, 1, emptyMessage.text);
+  assert.match(emptyMessage.stdout, /before-deploy: fail: the commit subject is empty, so VERCEL_GIT_COMMIT_MESSAGE cannot be set/);
+  assert.equal(emptyMessage.text.includes(SUBJECT), false);
+
+  const branch = beforeDeploy({ env: actionEnv, sha: 'playground', message: SUBJECT });
+  assert.equal(branch.status, 1, branch.text);
+  assert.match(branch.stdout, /exact 40-character SHA/);
+
+  const job = {
+    EVENT_NAME: 'workflow_dispatch',
+    INPUT_SHA: SHA,
+    INPUT_ACTION: 'deploy',
+    GITHUB_REF: 'refs/heads/playground',
+    GITHUB_REPOSITORY: 'zu-dritt/trialog',
+    VERCEL_TOKEN: SECRET,
+    ...actionEnv,
+  };
+  const refused = run(['run'], { env: { ...job, REFEREE_TOKEN: 'hidden-referee-token' } });
+  assert.equal(refused.status, 1, refused.text);
+  assert.match(refused.stderr, /fail: action env includes REFEREE_TOKEN/);
+  assert.equal(refused.text.includes('vercel: deploying'), false);
+  assert.equal(refused.text.includes('hidden-referee-token'), false);
+
+  const emptyApns = run(['run'], { env: { ...job, APNS_TEAM_ID: '   ' } });
+  assert.equal(emptyApns.status, 1, emptyApns.text);
+  assert.match(emptyApns.stderr, /fail: APNS_TEAM_ID is empty/);
+  assert.equal(emptyApns.text.includes('vercel: deploying'), false);
+
+  const source = readFileSync(script, 'utf8');
+  const runBody = source.slice(source.indexOf('async function run()'), source.indexOf('async function command('));
+  assert.ok(runBody.indexOf('requireSecrets()') < runBody.indexOf('deployArgs('));
+  assert.ok(runBody.indexOf('gitNamesVerdict(') < runBody.indexOf('deployArgs('));
+  assert.ok(runBody.indexOf('waitUntilReady(') < runBody.indexOf('preAliasVerdict('));
+  assert.ok(runBody.indexOf('preAliasVerdict(') < runBody.indexOf('aliasArgs('));
+  assert.equal(runBody.includes('/v3/env/pull/'), false);
+  assert.equal(runBody.includes('env pull returned'), false);
 });
 
 test('the deploy step passes the job token so the CI wait can run', () => {
