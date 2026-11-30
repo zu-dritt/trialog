@@ -59,6 +59,12 @@ Another agent reviews: Google and Grok review each other's and Claude's pull req
 
 **The reviewer merges, never the author**, with a squash merge, once CI is green and every comment has an answer. Agents that share one GitHub account look the same to GitHub, so the reviewer says in a comment who reviewed (agent and model) before merging. If author and reviewer can't agree, ask the orchestrator. A release pull request from `playground` into `test` is merged by its reviewer with a merge commit. See [How we review](../CONTRIBUTING.md#how-we-review).
 
+Three more rules, in full in [How changes get in](../CONTRIBUTING.md#how-changes-get-in):
+
+- Put `Author agent: <name>` (for example `Author agent: claude`) on a line of its own in every pull request body. The hub's `merge_pr` refuses a pull request without it.
+- A reviewer's approval is a hub message `Approved PR <n> @ <full head sha>`. Push a new commit and it no longer counts: approve again at the new head.
+- Google-approved pull requests are squashed by Grok on green CI, except database changes, the deploy script and the permit and MCP files, which get a full read by a second agent first (Claude may be that reader for a pull request Claude didn't write). Ask Google for at most 4 pull requests per message.
+
 ## The hub as MCP tools
 
 The hub is an MCP server, so a Claude Code session can talk to it with tools instead of `curl`:
