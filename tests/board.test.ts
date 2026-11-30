@@ -225,8 +225,11 @@ test('approved and green: «approved and green for N min, not merged», late pas
   assert.deepEqual([late.note, late.waited_min, late.late, late.waits_on, late.dot], ['approved and green for 14 min, not merged', 14, true, 'Google: merge', 'amber']);
   const fresh = prItem(pr(270, { review_asked: asked(60), review_answered: approved(10) }, { ci: 'success' }), ctx());
   assert.deepEqual([fresh.waited_min, fresh.late], [10, false], 'ten minutes is still on time');
-  assert.equal(prItem(pr(270, { review_answered: approved(40) }, { ci: 'failure' }), ctx()).note, 'approved; CI failed');
-  assert.equal(prItem(pr(270, { review_answered: approved(40) }, { ci: 'pending' }), ctx()).late, false);
+  // A red or running CI is said on the line's second row too (waited_min set), never «late» (Google, #2508).
+  const red = prItem(pr(270, { review_answered: approved(40) }, { ci: 'failure' }), ctx());
+  assert.deepEqual([red.note, red.waited_min, red.late], ['approved 40 min ago; CI failed', 40, false]);
+  const running = prItem(pr(270, { review_answered: approved(40) }, { ci: 'pending' }), ctx());
+  assert.deepEqual([running.note, running.waited_min, running.late], ['approved 40 min ago; CI running', 40, false]);
   const unknown = prItem(pr(270, { review_answered: approved(40) }, { ci: null }), ctx());
   assert.deepEqual([unknown.note, unknown.late], ['approved 40 min ago, not merged', false], 'without a known green, the time but not «late»');
 });

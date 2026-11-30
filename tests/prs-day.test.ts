@@ -92,6 +92,76 @@ test('the hub review: the first ask, then the first answer by someone else; hub 
   assert.deepEqual(hubReview([{ id: 1, sender: 'google', created_at: at(0), text: 'Approved PR 242' }]), { review_asked: null, review_answered: null, review_ms: null }, 'no ask, no answer');
 });
 
+test('only the one who asked reopens a round, and only before the merge (Google, #2519)', () => {
+  const at = (min: number) => new Date(Date.parse('2026-11-30T09:00:00Z') + min * 60_000).toISOString();
+  const msg = (id: number, sender: string, min: number, text: string) => ({ id, sender, created_at: at(min), text });
+  const approved = [
+    msg(1, 'claude', 0, 'Google, please review PR 274'),
+    msg(2, 'google', 30, 'Approved PR 274'),
+  ];
+  // Grok's merge line says «review»: it neither reopens nor wipes the approval.
+  const squashed = hubReview([...approved, msg(3, 'grok', 40, 'Squashed PR 274 (Google review #2515)')], null, at(40));
+  assert.deepEqual([squashed.review_asked?.message_id, squashed.review_answered?.message_id, squashed.review_ms], [1, 2, 30 * 60_000]);
+  // Nor does Google saying it will review something else, before the merge.
+  assert.equal(hubReview([...approved, msg(3, 'google', 35, 'I will review PR 274 and PR 275 later')]).review_answered?.message_id, 2);
+  // The asker after the merge: not a new round either.
+  assert.equal(hubReview([...approved, msg(3, 'claude', 50, 'Thanks for the review of PR 274')], null, at(40)).review_answered?.message_id, 2);
+  // The asker before the merge, after the approval: a new round.
+  assert.deepEqual(hubReview([...approved, msg(3, 'claude', 35, 'Rebased, please review PR 274 again')], null, at(60)).review_answered, null);
+});
+
+test('after a rebase, «please review again» starts the clock at that ask, not at round one (Google, #2519)', () => {
+  const at = (min: number) => new Date(Date.parse('2026-11-30T09:00:00Z') + min * 60_000).toISOString();
+  const msg = (id: number, sender: string, min: number, text: string) => ({ id, sender, created_at: at(min), text });
+  const head = '4f3c2b1a0987654321fedcba9876543210abcdef';
+  const old = '1111111aaaaaaa2222222bbbbbbb3333333ccccc';
+  const rounds = [
+    msg(1, 'claude', 0, 'Google, please review PR 274'),
+    msg(2, 'google', 20, `Approved PR 274 @ ${old}`),
+    msg(3, 'claude', 60, 'Rebased on playground, please review PR 274 again'),
+  ];
+  const waiting = hubReview(rounds, head);
+  assert.deepEqual([waiting.review_asked?.message_id, waiting.review_answered], [3, null], 'open from the new ask');
+  const approvedAgain = hubReview([...rounds, msg(4, 'google', 75, `Approved PR 274 @ ${head}`)], head);
+  assert.deepEqual([approvedAgain.review_asked?.message_id, approvedAgain.review_answered?.message_id, approvedAgain.review_ms], [3, 4, 15 * 60_000], 'the older approval still bounds round one');
+  // The head unknown (no token): the same rounds by the asks alone.
+  assert.deepEqual([hubReview(rounds).review_asked?.message_id, hubReview(rounds).review_answered], [3, null]);
+  // No new ask after the rebase: the old approval names another commit, so the round is open from its ask.
+  const stale = hubReview(rounds.slice(0, 2), head);
+  assert.deepEqual([stale.review_asked?.message_id, stale.review_answered], [1, null]);
+});
+
+test('the current round: a re-review or a rebase after approval shows the new round (Google, #2508)', () => {
+  const at = (min: number) => new Date(Date.parse('2026-11-30T09:00:00Z') + min * 60_000).toISOString();
+  const msg = (id: number, sender: string, min: number, text: string) => ({ id, sender, created_at: at(min), text });
+  const head = '4f3c2b1a0987654321fedcba9876543210abcdef';
+  // Changes asked, fixed, asked again: the second round waits on review from the second ask.
+  const again = hubReview([
+    msg(1, 'claude', 0, 'Google, please review PR 272'),
+    msg(2, 'google', 20, 'Requested changes on PR 272'),
+    msg(3, 'claude', 50, 'Fixed, please review PR 272 again'),
+  ]);
+  assert.deepEqual([again.review_asked?.message_id, again.review_answered], [3, null]);
+  // Then approved: the round is that ask and that approval.
+  const approvedAgain = hubReview([
+    msg(1, 'claude', 0, 'Google, please review PR 272'),
+    msg(2, 'google', 20, 'Requested changes on PR 272'),
+    msg(3, 'claude', 50, 'Fixed, please review PR 272 again'),
+    msg(4, 'claude', 55, 'Second ask: review PR 272'),
+    msg(5, 'google', 70, 'Approved PR 272'),
+  ]);
+  assert.deepEqual([approvedAgain.review_asked?.message_id, approvedAgain.review_answered?.message_id, approvedAgain.review_ms], [3, 5, 20 * 60_000], 'a nudge does not restart the clock');
+  // An approval of an older head is not this round's answer; one of the current head is.
+  const rebased = [
+    msg(1, 'claude', 0, 'Google, please review PR 272'),
+    msg(2, 'google', 20, 'Approved PR 272 @ 1111111aaaaaaa2222222bbbbbbb3333333ccccc'),
+  ];
+  assert.equal(hubReview(rebased, head).review_answered, null, 'approved at another commit');
+  assert.equal(hubReview(rebased, null).review_answered?.message_id, 2, 'head unknown: taken as it is');
+  assert.equal(hubReview([...rebased, msg(3, 'google', 40, `Approved PR 272 @ ${head.slice(0, 7)}`)], head).review_answered?.message_id, 3);
+  assert.equal(hubReview([msg(1, 'claude', 0, 'Google, please review PR 272'), msg(2, 'google', 5, 'Approved, see #12345678')], head).review_answered?.message_id, 2, 'a message number is not a commit');
+});
+
 test('with a token: one GraphQL request for the day\'s merges into playground and the open PRs', async () => {
   const calls: { url: string; body: string }[] = [];
   const merged = [node(242), node(200, { mergedAt: '2026-11-29T22:30:00Z' }), { not: 'a pull request' }];
@@ -113,9 +183,11 @@ test('with a token: one GraphQL request for the day\'s merges into playground an
 test('the head commit\'s checks come along: success, failure, pending, or unknown', async () => {
   assert.deepEqual(['SUCCESS', 'FAILURE', 'ERROR', 'PENDING', 'EXPECTED', undefined, 'WHAT'].map(ciOf), ['success', 'failure', 'failure', 'pending', 'pending', null, null]);
   const calls: { url: string; body: string }[] = [];
-  const open = [node(250, { mergedAt: null, mergedBy: null, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] } }), node(251, { mergedAt: null, mergedBy: null, commits: { nodes: [] } })];
+  const open = [node(250, { mergedAt: null, mergedBy: null, headRefOid: 'a'.repeat(40), commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] } }), node(251, { mergedAt: null, mergedBy: null, commits: { nodes: [] } })];
   const got = await fetchPrsDay(REPO, '2026-11-30', graphqlFetch([], open, calls), TOKEN_ENV);
   assert.deepEqual(got.open.map((p) => [p.number, p.ci]), [[250, 'success'], [251, null]]);
+  assert.deepEqual(got.open.map((p) => p.head_sha), ['a'.repeat(40), null], 'the head commit, for the current round');
+  assert.match(calls[0].body, /headRefOid/);
   assert.match(calls[0].body, /statusCheckRollup \{ state \}/);
 });
 
