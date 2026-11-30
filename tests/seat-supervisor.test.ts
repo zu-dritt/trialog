@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseConfig, seatEnvironment, type SupervisorConfig } from '../connectors/supervisor/config.ts';
+import { loadEnvFile, parseConfig, parseEnvFile, seatEnvironment, type SupervisorConfig } from '../connectors/supervisor/config.ts';
 import { Ledger, take, today } from '../connectors/supervisor/ledger.ts';
 import { jobFromEvents } from '../connectors/supervisor/page.ts';
 import { Supervisor } from '../connectors/supervisor/supervisor.ts';
@@ -64,6 +64,8 @@ describe('seat supervisor config', () => {
       GROK_HUB_TOKEN_FILE: '/Users/seat/tokens/google-desk-1',
       GROK_AGENT: 'agy --model gemini-4-neon-medium acp',
       GROK_WAKE: 'addressed',
+      GROK_HUB_TOOLS: 'off',
+      GROK_AGENT_CWD: '/Users/seat/trialog',
       GROK_ROOMS: 'workshop',
       GROK_RUNS_PER_DAY: '20',
       GROK_CONSOLE_PORT: '4548',
@@ -71,6 +73,24 @@ describe('seat supervisor config', () => {
       GROK_BUDGET_URL: 'http://127.0.0.1:4550/budget',
       GROK_BUDGET_KEY_FILE: '/Users/seat/.trialog-seats/budget.key',
     });
+  });
+});
+
+describe('seat supervisor env file and desk tools (Google, #2447)', () => {
+  it('passes the env file to seats, never over GROK_* settings, and turns MCP off for desks only', () => {
+    expect(parseEnvFile('# vertex\nexport GOOGLE_CLOUD_PROJECT="p-1"\nCLOUDSDK_CORE_ACCOUNT=\'a\'\nGROK_WAKE=all\nbad line\nlower=x\n'))
+      .toEqual({ GOOGLE_CLOUD_PROJECT: 'p-1', CLOUDSDK_CORE_ACCOUNT: 'a' });
+    const c = example() as Record<string, any>;
+    c.envFile = '/Users/seat/agy.env';
+    const cfg = parseConfig(c);
+    expect(cfg.seats.map((s) => s.hubTools)).toEqual([true, false]);
+    const extra = loadEnvFile(cfg, () => 'GOOGLE_CLOUD_PROJECT=p-1\nGROK_HUB_TOOLS=on\n');
+    const desk = seatEnvironment(cfg, cfg.seats[1], { HOME: '/h', TMPDIR: '/t' }, extra);
+    expect(desk).toMatchObject({ GOOGLE_CLOUD_PROJECT: 'p-1', GROK_HUB_TOOLS: 'off', TMPDIR: '/t' });
+    expect(seatEnvironment(cfg, cfg.seats[0], {}, extra).GROK_HUB_TOOLS).toBe('on');
+    expect(() => loadEnvFile(cfg, () => { throw new Error('ENOENT secret-ish'); })).toThrow('Could not read envFile.');
+    c.seats[1].hubTools = 'yes';
+    expect(() => parseConfig(c)).toThrow(/hubTools/);
   });
 });
 
@@ -113,10 +133,11 @@ describe('the supervisor, with stand-in seats', () => {
       stateDir: dir,
       port: 0,
       agent: 'agy',
+      envFile: null,
       shared: { runsPerDay: cap, chfPerRun: 1 },
       seats: [
-        { name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main'], consolePort: 4601 },
-        { name: 'google-desk-1', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'addressed', rooms: ['crash'], consolePort: 4602 },
+        { name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main'], consolePort: 4601, hubTools: true },
+        { name: 'google-desk-1', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'addressed', rooms: ['crash'], consolePort: 4602, hubTools: false },
       ],
     };
   }

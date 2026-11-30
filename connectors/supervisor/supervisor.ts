@@ -8,13 +8,14 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { retryDelay } from '../grok/decide.ts';
-import { budgetKeyFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
+import { budgetKeyFile, loadEnvFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
 import { Ledger, total } from './ledger.ts';
 import { PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
 
 /** A seat that stayed up this long starts its back-off again from 1 s. */
 export const HEALTHY_MS = 60_000;
-export const STOP_GRACE_MS = 5_000;
+/** Longer than the seat's own 5 s grace for its agy, so the seat can stop agy before it is killed (Google, #2447). */
+export const STOP_GRACE_MS = 10_000;
 
 export type SeatState = 'starting' | 'up' | 'restarting' | 'stopped';
 
@@ -69,6 +70,7 @@ export class Supervisor {
   private readonly opts: SupervisorOptions;
   private server: Server | null = null;
   private stopped = false;
+  private extraEnv: Record<string, string> = {};
 
   constructor(cfg: SupervisorConfig, opts: SupervisorOptions = {}) {
     this.cfg = cfg;
@@ -97,6 +99,7 @@ export class Supervisor {
   }
 
   async start(): Promise<void> {
+    this.extraEnv = loadEnvFile(this.cfg);
     mkdirSync(this.cfg.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(budgetKeyFile(this.cfg), `${this.key}\n`, { mode: 0o600 });
     this.server = createServer((req, res) => {
@@ -179,9 +182,9 @@ export class Supervisor {
   private launch(seat: Seat): void {
     if (this.stopped || seat.held) return;
     const dir = seatDir(this.cfg, seat.cfg);
-    mkdirSync(join(dir, 'work'), { recursive: true, mode: 0o700 });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     const { command, args } = this.opts.seatCommand?.(this.cfg) ?? { command: process.execPath, args: [join(this.cfg.checkout, 'connectors/grok/main.ts')] };
-    const env = seatEnvironment(this.cfg, seat.cfg, this.opts.env ?? process.env);
+    const env = seatEnvironment(this.cfg, seat.cfg, this.opts.env ?? process.env, this.extraEnv);
     env.GROK_BUDGET_URL = this.budgetUrl;
     seat.state = 'starting';
     seat.since = new Date();
