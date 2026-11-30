@@ -18,7 +18,7 @@ export function PrsTodayChip({ count, goal = PRS_TODAY_GOAL, fetchedAt = null }:
     <span
       data-prs-today={count}
       className="flex-none rounded-full border border-ok/60 bg-ok/10 px-2 py-0.5 text-[12px] font-semibold text-ok"
-      title={`Pull requests merged into this repository since midnight Europe/Zurich${asOf ? `; GitHub read ${asOf.slice(3)}` : ''}`}
+      title={`Pull requests merged into this repository since midnight Europe/Zurich${asOf ? `; ${asOf}` : ''}`}
       aria-label={asOf ? `${prsTodayLabel(count, goal)}, ${asOf}` : prsTodayLabel(count, goal)}
     >
       {prsTodayLabel(count, goal)}
