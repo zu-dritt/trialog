@@ -7,7 +7,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { currentGuard } from '../lib/guard-hub';
 import { parseParticipants } from '../lib/participants';
 import {
-  MERGES_PER_HOUR, MERGE_LINE_PREFIX, authorAgent, mergeCommit, mergeLine, mergePullRequest, mergeSettings, protectedBy, type MergeSettings,
+  MERGES_PER_HOUR, MERGE_LINE_PREFIX, approvedInHub, authorAgent, mergeCommit, mergeLine, mergePullRequest, mergeSettings, protectedBy, signedBy, type MergeSettings,
 } from '../lib/pr-merge';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 
@@ -19,11 +19,14 @@ const BODY = '## What\n\nA close button.\n\nAuthor agent: claude\n\n🤖 Generat
 const open = (over: Record<string, unknown>) => ({ state: 'open', draft: false, body: BODY, base: { ref: 'playground' }, head: HEAD, mergeable: true, ...over });
 const settings = (over: Partial<MergeSettings> = {}): MergeSettings => ({ agents: ['google'], token: TOKEN, repo: 'zu-dritt/trialog', authors: ['grok', 'claude', 'google'], room: 'workshop', ...over });
 const HEAD = { sha: SHA, repo: { full_name: 'zu-dritt/trialog' } };
+const commit = (author: string, message: string, committer = author) => ({ commit: { author: { name: author }, committer: { name: committer }, message } });
+const CLAUDE_COMMIT = commit('Claude', 'Close for decision cards\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>');
 
 interface FakeGitHub {
   pr: Record<string, unknown> | null;
   files: { filename: string; previous_filename?: string }[];
   checks: { name: string; status: string; conclusion: string | null }[];
+  commits: { commit: { author: { name: string }; committer: { name: string }; message: string } }[];
   merge: { status: number; body: unknown };
   calls: { method: string; url: string; body: unknown; auth: string | null }[];
 }
@@ -34,6 +37,7 @@ function fakeGitHub(over: Partial<FakeGitHub> = {}): FakeGitHub & { fetch: typeo
     files: [{ filename: 'lib/decision.ts' }, { filename: 'tests/decision-close.test.ts' }],
     checks: [{ name: 'test', status: 'completed', conclusion: 'success' }, { name: 'build', status: 'completed', conclusion: 'success' }],
     merge: { status: 200, body: { merged: true, sha: MERGED, message: 'Pull Request successfully merged' } },
+    commits: [CLAUDE_COMMIT],
     calls: [],
     ...over,
   };
@@ -46,6 +50,7 @@ function fakeGitHub(over: Partial<FakeGitHub> = {}): FakeGitHub & { fetch: typeo
     const path = url.replace('https://api.github.com/repos/zu-dritt/trialog', '');
     const page = Number(new URL(url).searchParams.get('page') ?? 1);
     if (method === 'GET' && /^\/pulls\/\d+$/.test(path)) return gh.pr ? answer(200, gh.pr) : answer(404, { message: 'Not Found' });
+    if (method === 'GET' && /^\/pulls\/\d+\/commits\?/.test(path)) return answer(200, gh.commits.slice((page - 1) * 100, page * 100));
     if (method === 'GET' && /^\/pulls\/\d+\/files\?/.test(path)) return answer(200, gh.files.slice((page - 1) * 100, page * 100));
     if (method === 'GET' && /^\/commits\/[0-9a-f]{40}\/check-runs\?/.test(path)) return answer(200, { total_count: gh.checks.length, check_runs: gh.checks.slice((page - 1) * 100, page * 100) });
     if (method === 'PUT' && /^\/pulls\/\d+\/merge$/.test(path)) return answer(gh.merge.status, gh.merge.body);
@@ -64,13 +69,21 @@ function pgliteDb(pg: PGlite): Db {
   };
 }
 
-const withWorkshop = async (store: Store) => { await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' }); return store; };
+/** A hub with the Workshop room, where Google and Grok have each approved PR 215 at SHA. */
+const withWorkshop = async (store: Store) => {
+  await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' });
+  for (const sender of ['google', 'grok']) await store.add({ sender, recipient: null, text: `Review of PR 215: looks right.\n\nApproved PR 215 @ ${SHA}` });
+  return store;
+};
+const bare = async () => { const store = createMemoryStore(); await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' }); return store; };
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 test('the settings: google by default, the merge token alone, the repository and the Workshop room', () => {
   assert.deepEqual(mergeSettings({}), { agents: ['google'], token: null, repo: null, authors: ['grok', 'claude'], room: 'workshop' });
-  assert.deepEqual(mergeSettings({ MERGE_PR_AGENTS: '  ', TRIALOG_GITHUB_MERGE_TOKEN: ` ${TOKEN} `, TRIALOG_REPO: 'zu-dritt/trialog', GUARD_WORKSHOP_ROOM: 'shop' }),
+  assert.deepEqual(mergeSettings({ MERGE_PR_AGENTS: '  ' }).agents, [], 'set but blank: nobody, not google');
+  assert.deepEqual(mergeSettings({ MERGE_PR_AGENTS: '' }).agents, [], 'empty: nobody');
+  assert.deepEqual(mergeSettings({ TRIALOG_GITHUB_MERGE_TOKEN: ` ${TOKEN} `, TRIALOG_REPO: 'zu-dritt/trialog', GUARD_WORKSHOP_ROOM: 'shop' }),
     { agents: ['google'], token: TOKEN, repo: 'zu-dritt/trialog', authors: ['grok', 'claude'], room: 'shop' });
   const roster = { PARTICIPANTS: 'david:human,grok:agent,google:agent', DAVID_TOKEN: 'd'.repeat(20), GROK_TOKEN: 'g'.repeat(20), GOOGLE_TOKEN: 'o'.repeat(20) };
   assert.deepEqual(mergeSettings(roster).authors, ['grok', 'google'], 'the agents of PARTICIPANTS, never a human');
@@ -79,7 +92,7 @@ test('the settings: google by default, the merge token alone, the repository and
 });
 
 test('protected paths: the database, CI, deploy scripts, the seats and their permit, and the merge route and tool', () => {
-  for (const path of ['lib/store.ts', 'lib/shared.ts', 'Lib/Store.ts', 'connectors/grok/decide.ts', 'bridge/core.ts', 'lib/extra.sql', 'docs/seed.sql', 'drizzle.config.ts', 'drizzle/0001.sql', 'lib/schema.ts', 'migrations/024_x.sql', 'Migrations/024.sql', 'schema.sql', '.github/workflows/ci.yml', 'scripts/playground-deploy.sh', 'scripts/sub/deploy.ts',
+  for (const path of ['lib/http.ts', 'lib/participants.ts', 'app/links.ts', 'lib/store.ts', 'lib/shared.ts', 'Lib/Store.ts', 'connectors/grok/decide.ts', 'bridge/core.ts', 'lib/extra.sql', 'docs/seed.sql', 'drizzle.config.ts', 'drizzle/0001.sql', 'lib/schema.ts', 'migrations/024_x.sql', 'Migrations/024.sql', 'schema.sql', '.github/workflows/ci.yml', 'scripts/playground-deploy.sh', 'scripts/sub/deploy.ts',
     'lib/hub-permit.ts', 'lib/pr-merge.ts', 'app/api/pr/[n]/merge/route.ts', 'lib/mcp.ts', 'app/api/mcp/route.ts', './schema.sql']) {
     assert.notEqual(protectedBy(path), null, path);
   }
@@ -224,6 +237,14 @@ test('refusals: each rule, with a clear text, and no merge', async () => {
     ['a draft', { pr: open({ draft: true }) }, {}, {}, 409, /PR 215 is a draft/],
     ['connectors/', { files: [{ filename: 'connectors/grok/decide.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /connectors\/grok\/decide\.ts/],
     ['bridge/', { files: [{ filename: 'bridge/core.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /bridge\/core\.ts/],
+    ['lib/http.ts', { files: [{ filename: 'lib/http.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /\(lib\/http\.ts\)/],
+    ['lib/participants.ts', { files: [{ filename: 'lib/participants.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /\(lib\/participants\.ts\)/],
+    ['app/links.ts', { files: [{ filename: 'app/links.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /\(app\/links\.ts\)/],
+    ['a commit by Google', { commits: [CLAUDE_COMMIT, commit('Google', 'Fix a typo')] }, {}, {}, 403, /looks like your own work: a commit's author is Google\. The «Author agent:» line is declared, not proven/],
+    ['committed by Gemini', { commits: [commit('Claude', 'x', 'Gemini CLI')] }, {}, {}, 403, /a commit's committer is Gemini CLI/],
+    ['co-authored by Gemini', { commits: [commit('Claude', 'x\n\nCo-Authored-By: Gemini 3 <noreply@google.com>')] }, {}, {}, 403, /a commit says «Co-Authored-By: Gemini 3/],
+    ['a description generated by Antigravity', { pr: open({ body: `${BODY}\n\nGenerated with Antigravity` }) }, {}, {}, 403, /its description says «Generated with Antigravity»/],
+    ['too many commits to check', { pr: open({ commits: 251 }) }, {}, {}, 409, /251 commits, more than the hub can check/],
     ['lib/store.ts (its schema statements)', { files: [{ filename: 'lib/store.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /stay with Grok and the human orchestrator \(lib\/store\.ts\)/],
     ['lib/shared.ts (its schema constants)', { files: [{ filename: 'lib/x.ts' }, { filename: 'lib/shared.ts' }] }, {}, {}, 403, /\(lib\/shared\.ts\)/],
     ['a .sql outside tests', { files: [{ filename: 'lib/seed.sql' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /lib\/seed\.sql/],
@@ -265,6 +286,49 @@ test('the checks are read on the approved commit, and the files of a long PR acr
   assert.equal((await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), gh.fetch)).status, 200);
   assert.equal(gh.calls.filter((c) => c.url.includes('/files?')).length, 2);
   assert.ok(gh.calls.some((c) => c.url.includes(`/commits/${SHA}/check-runs`)));
+});
+
+const flat = (c: ReturnType<typeof commit>) => ({ author: c.commit.author.name, committer: c.commit.committer.name, message: c.commit.message });
+test('signedBy: whole words in author, committer and signature lines only', () => {
+  assert.equal(signedBy('google', 'Google reviewed this.\nAuthor agent: claude', [flat(CLAUDE_COMMIT)]), null, 'a mention in the text is no signature');
+  assert.equal(signedBy('google', '', [flat(commit('Claude', 'Ask Gemini later'))]), null, 'nor in a commit message line');
+  assert.equal(signedBy('grok', '', [flat(commit('Grokker', 'x'))]), null, 'whole words only');
+  assert.match(signedBy('grok', '', [flat(commit('Grok', 'x'))]) ?? '', /author is Grok/);
+  assert.match(signedBy('claude', '🤖 Generated with [Claude Code](https://claude.com/claude-code)', []) ?? '', /description says/);
+  assert.equal(signedBy('google', '🤖 Generated with [Claude Code](https://claude.com/claude-code)', [flat(CLAUDE_COMMIT)]), null);
+});
+
+test('the approval: the caller\'s own line in the hub, at that exact commit, the newest verdict counting', async () => {
+  const merge = async (store: Store, caller = 'google') => (await mergePullRequest(store, { caller, number: 215, sha: SHA }, settings({ agents: ['google', 'grok'] }), fakeGitHub().fetch));
+  const none = await bare();
+  const res = await merge(none);
+  assert.equal(res.status, 403);
+  assert.match(String(res.data.error), new RegExp(`You haven't approved PR 215 at a1b2c3d in the hub\\. Post a line «Approved PR 215 @ ${SHA}»`));
+
+  for (const [label, sender, text] of [
+    ['another commit', 'google', `Approved PR 215 @ ${OTHER}`],
+    ['another PR', 'google', `Approved PR 21 @ ${SHA}`],
+    ['someone else', 'claude', `Approved PR 215 @ ${SHA}`],
+    ['not a line of its own', 'google', `I have not yet Approved PR 215 @ ${SHA}`],
+    ['a short sha', 'google', `Approved PR 215 @ ${SHA.slice(0, 7)}`],
+  ] as const) {
+    const store = await bare();
+    await store.add({ sender, recipient: null, text });
+    assert.equal((await merge(store)).status, 403, label);
+  }
+
+  const revoked = await bare();
+  await revoked.add({ sender: 'google', recipient: null, text: `Approved PR 215 @ ${SHA}` });
+  await revoked.add({ sender: 'google', recipient: null, text: `Wait, the test is wrong.\nChanges requested PR 215 @ ${SHA}` });
+  assert.equal((await merge(revoked)).status, 403, 'a newer «Changes requested» withdraws it');
+  await revoked.add({ sender: 'google', recipient: null, text: `**Approved:** PR #215 @ ${SHA.toUpperCase()}` });
+  assert.equal(await approvedInHub(revoked, 'google', 215, SHA), true, 'and a newer approval counts again, in any case and with a little Markdown');
+
+  const elsewhere = await bare();
+  await elsewhere.createRoom({ id: 'reviews', name: 'Reviews', created_by: 'david' });
+  await elsewhere.add({ sender: 'grok', recipient: 'claude', text: `Approved PR 215 @ ${SHA}`, room: 'reviews' });
+  assert.equal((await merge(elsewhere, 'grok')).status, 200, 'any room counts');
+  assert.equal((await merge(elsewhere, 'google')).status, 403, 'Grok\'s approval is not Google\'s');
 });
 
 test('the Workshop line is posted once per pull request', async () => {
