@@ -4,6 +4,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
+import type { GuardLimit } from '../lib/guard';
 import { parseParticipants } from '../lib/participants';
 import { mentions, whoToWake } from '../lib/shared';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
@@ -74,7 +75,7 @@ for (const [name, make] of STORES) {
     const store = await make();
     const roster = parseParticipants('ana:human,grok:agent,google:agent');
     const sent: string[] = [];
-    let tripped: string | null = null;
+    let tripped = null as GuardLimit | null;
     const wakeup = createWakeup({
       store, roster, sleep: async () => {}, debounceMs: 0, enforcePublicTarget: false,
       fallbackTargets: { google: { url: 'https://google.example/wake', secret: 'google-secret-0123456789' } },
@@ -91,7 +92,7 @@ for (const [name, make] of STORES) {
     assert.equal(await wakeup.onMessage(notice), null, 'a hub notice wakes nobody');
     assert.equal(sent.length, 1);
 
-    tripped = 'a loop';
+    tripped = 'in-a-row';
     const held = must(await store.add({ sender: 'grok', recipient: 'ana', text: '@google again' }));
     assert.equal((await wakeup.onMessage(held))?.status, 'paused');
     assert.equal(sent.length, 1);
