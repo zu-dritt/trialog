@@ -5,7 +5,9 @@
 //
 // Wake rule: a message from a human wakes every agent, whoever it is addressed to. A message
 // from an agent wakes only the agents it addresses (a message to everyone addresses every
-// agent), never the sender. Messages from the hub wake no one.
+// agent), never the sender. An agent whose «@name» is in the text of an agent's message is woken
+// too, whoever the message is addressed to (hub #2205). Messages from the hub wake no one, a
+// mention in them included.
 //
 // The loop and cost guard (lib/guard.ts) can hold wake-ups back. Each wake-up asks the budget of
 // its message's room (Workshop has its own, every other room shares the main one). While that
