@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Message, Poll, Sender } from '../lib/core';
-import type { Attachment, DecisionCard, DecisionStance, ReadPosition, Room } from '../lib/shared';
+import type { Attachment, DecisionCard, DecisionCloseOutcome, DecisionStance, ReadPosition, Room } from '../lib/shared';
 import { MAIN_ROOM, MAX_ATTACHMENTS_PER_MESSAGE, attachmentLabel, colorOf, labelOf, formatSeen, type Participant } from '../lib/shared';
 import { createSseParser, type SseEvent } from '../lib/sse';
 import { eitherSignal, watchNap } from './nap';
@@ -899,6 +899,18 @@ export function RoomPane({
     }
   };
 
+  const closeDecision = async (cardId: string, outcome: DecisionCloseOutcome, note: string | null) => {
+    try {
+      const data = (await (await api(`/api/decisions/${cardId}/close`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ outcome, note }),
+      })).json()) as { decision: DecisionCard; message: Message; reply: Message | null };
+      applyDecision(data.decision, data.message);
+      if (data.reply) setMessages((list) => merge(list, [data.reply!]));
+    } catch (e) {
+      if (errorMessage(e) !== 'unauthorized') setNotice(errorMessage(e));
+    }
+  };
+
   const messageIds = useMemo(() => messages.map((m) => m.id), [messages]);
   useVisibleReadMarker(listRef, messageIds, Boolean(token && me), (upTo) => {
     void (async () => {
@@ -1031,7 +1043,9 @@ export function RoomPane({
                       card={m.decision}
                       me={me}
                       participants={participants}
+                      recipient={m.recipient}
                       onPosition={(cardId, stance, note) => { void recordDecisionPosition(cardId, stance, note); }}
+                      onClose={(cardId, outcome, note) => { void closeDecision(cardId, outcome, note); }}
                     />
                   )}
                   <MessageImages attachments={m.attachments ?? []} load={loadImage} />

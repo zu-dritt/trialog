@@ -20,6 +20,7 @@ const card = (over: Partial<DecisionCard> = {}): DecisionCard => ({
   prompt: 'Ship the chip?',
   created_at: 't',
   agreed_at: null,
+  closed_at: null, closed_by: null, close_outcome: null, close_note: null,
   positions: [],
   ...over,
 });

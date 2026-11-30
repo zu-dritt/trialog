@@ -5,8 +5,9 @@
 // and the message appears in the Decisions list. The human's Agree counts as their decision.
 import { useState } from 'react';
 import type { Message } from '../lib/core';
-import type { DecisionCard, DecisionStance, Participant, Sender } from '../lib/shared';
+import type { DecisionCard, DecisionCloseOutcome, DecisionStance, Participant, Sender } from '../lib/shared';
 import { DECISION_HINT, HUMAN_DECISION_HINT, DECISION_NOTE_MAX_LENGTH, DECISION_PROMPT_MAX_LENGTH, colorOf, labelOf } from '../lib/shared';
+import { canCloseDecision, closedLine } from '../lib/open-decisions';
 import { cardIsAgreed } from './pinned-bar';
 
 const FIELD = 'rounded-md border border-line bg-panel px-2 py-1.5';
@@ -64,19 +65,58 @@ export function DecisionComposer({
   );
 }
 
+/** Close a card as done or dropped, with an optional note. Shown only to those allowed to close it. */
+function CloseDecision({ cardId, onClose }: { cardId: string; onClose: (cardId: string, outcome: DecisionCloseOutcome, note: string | null) => void }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+  if (!open) {
+    return (
+      <button type="button" className="mt-2 cursor-pointer rounded-md border border-transparent px-0 py-0.5 text-xs text-muted underline-offset-2 hover:underline" onClick={() => setOpen(true)}>
+        Close…
+      </button>
+    );
+  }
+  const close = (outcome: DecisionCloseOutcome) => { onClose(cardId, outcome, note.trim() || null); setOpen(false); };
+  return (
+    <div className="mt-2 flex flex-col gap-2 border-t border-line pt-2" role="group" aria-label="Close this decision">
+      <label className="block text-xs text-muted" htmlFor={`decision-close-${cardId}`}>Close this card (note optional)</label>
+      <input
+        id={`decision-close-${cardId}`}
+        className={`${FIELD} w-full text-[15px]`}
+        maxLength={DECISION_NOTE_MAX_LENGTH}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder="e.g. shipped in PR 12"
+      />
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={`${ANSWER} border-line bg-panel`} onClick={() => close('done')}>Done</button>
+        <button type="button" className={`${ANSWER} border-line`} onClick={() => close('dropped')}>Dropped</button>
+        <button type="button" className="cursor-pointer rounded-md border border-transparent px-2.5 py-1 text-[13px] text-muted" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 export function DecisionCardView({
   card,
   me,
   participants = [],
+  recipient = null,
   onPosition,
+  onClose,
 }: {
   card: DecisionCard;
   me: Sender | null;
   participants?: readonly Participant[];
+  /** Whom the card's message is addressed to: they may close it, as may its creator and a human. */
+  recipient?: Sender | null;
   onPosition?: (cardId: string, stance: DecisionStance, note: string | null) => void;
+  onClose?: (cardId: string, outcome: DecisionCloseOutcome, note: string | null) => void;
 }) {
   const roster = participants.map((p) => p.name);
+  const closed = Boolean(card.closed_at);
   const agreed = cardIsAgreed(card, roster);
+  const mayClose = Boolean(onClose && me && !closed && canCloseDecision(me, card, recipient, participants));
   const byName = new Map(card.positions.map((p) => [p.participant, p]));
   const mine = me ? byName.get(me) : undefined;
   const [note, setNote] = useState(mine?.note ?? '');
@@ -93,13 +133,14 @@ export function DecisionCardView({
 
   return (
     <section
-      className={`mt-2 rounded-md border p-3 ${agreed ? 'border-decision/60 bg-decision/10' : 'border-line bg-[#14171d]'}`}
+      className={`mt-2 rounded-md border p-3 ${closed ? 'border-line bg-[#14171d] opacity-70' : agreed ? 'border-decision/60 bg-decision/10' : 'border-line bg-[#14171d]'}`}
       aria-label={`Decision: ${card.prompt}`}
     >
       <div className="flex flex-wrap items-baseline gap-2">
         <h3 className="m-0 text-[15px] font-semibold leading-[1.5]">{card.prompt}</h3>
         {agreed && <span className="text-xs font-semibold uppercase tracking-[.06em] text-decision">Agreed</span>}
       </div>
+      {closed && <p className="mb-0 mt-1 text-[13px] text-muted" data-testid="decision-closed">{closedLine(card, participants)}</p>}
       <ul className="mt-2 m-0 flex list-none flex-col gap-1 p-0">
         {names.map((name) => {
           const pos = byName.get(name);
@@ -117,7 +158,7 @@ export function DecisionCardView({
         <p className="mb-0 mt-2 text-xs text-muted">{HUMAN_DECISION_HINT}</p>
       )}
       <p className="mb-0 mt-2 text-xs text-muted">{DECISION_HINT}</p>
-      {onPosition && me && !agreed && (
+      {onPosition && me && !agreed && !closed && (
         <div className="mt-2 flex flex-col gap-2">
           <label className="block text-xs text-muted" htmlFor={`decision-note-${card.id}`}>Note (optional for Agree, required for Object)</label>
           <input
@@ -146,6 +187,7 @@ export function DecisionCardView({
           </div>
         </div>
       )}
+      {mayClose && onClose && <CloseDecision cardId={card.id} onClose={onClose} />}
     </section>
   );
 }

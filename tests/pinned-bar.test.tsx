@@ -10,7 +10,7 @@ import { FoldedList, PinnedBar, agreedWhen, cardIsAgreed, foldLabel, splitPinned
 const THREE = ['grok', 'claude', 'david'];
 
 const card = (id: number, prompt: string, agreed_at: string | null = null, positions: DecisionCard['positions'] = []): DecisionCard => ({
-  id: `decision_${id}`, message_id: id, creator: 'david', prompt, created_at: '2026-11-27T06:00:00.000Z', agreed_at, positions,
+  id: `decision_${id}`, message_id: id, creator: 'david', prompt, created_at: '2026-11-27T06:00:00.000Z', agreed_at, positions, closed_at: null, closed_by: null, close_outcome: null, close_note: null,
 });
 
 const message = (id: number, text: string, decision: DecisionCard | null = null, sender = 'david'): Message => ({

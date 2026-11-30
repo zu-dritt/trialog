@@ -5,7 +5,7 @@ import { MIN_TOKEN_LENGTH, loadRoster, tokenEnvName } from './participants';
 import {
   MAX_ATTACHMENTS_PER_MESSAGE, MAX_TEXT_BYTES, POLL_ID, POLL_MAX_OPTIONS, POLL_MIN_OPTIONS,
   POLL_OPTION_MAX_LENGTH, POLL_QUESTION_MAX_LENGTH,
-  DECISION_ID, DECISION_NOTE_MAX_LENGTH, DECISION_PROMPT_MAX_LENGTH,
+  DECISION_ID, DECISION_NOTE_MAX_LENGTH, DECISION_PROMPT_MAX_LENGTH, type DecisionCloseOutcome,
   STATUS_DEFAULT_TTL_SECONDS, STATUS_MAX_LENGTH, STATUS_MAX_TTL_SECONDS, STATUS_MIN_TTL_SECONDS,
   FLIGHT_STATES, FLIGHT_TEXT_MAX_LENGTH, type FlightState,
   MAIN_ROOM, RESERVED_ROOM_IDS, ROOM_ID_PATTERN, ROOM_NAME_MAX_LENGTH,
@@ -19,13 +19,13 @@ export {
   IMAGE_TYPES, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, NAME_PATTERN, RESERVED_NAMES,
   POLL_ID, POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, POLL_OPTION_MAX_LENGTH, POLL_QUESTION_MAX_LENGTH,
   RECENTLY_CLOSED_MS, VOTE_HINT,
-  DECISION_HINT, HUMAN_DECISION_HINT, DECISION_ID, DECISION_NOTE_MAX_LENGTH, DECISION_PROMPT_MAX_LENGTH, decisionIsAgreed, decisionPositionText,
+  DECISION_HINT, HUMAN_DECISION_HINT, DECISION_ID, DECISION_NOTE_MAX_LENGTH, DECISION_PROMPT_MAX_LENGTH, DECISION_CLOSE_OUTCOMES, decisionIsAgreed, decisionPositionText, decisionCloseText,
   UNSEEN_AFTER_MS, UNSEEN_LABEL, addressedAgents, applyReads, unseenAgents, unseenByAgents, unseenFlagText,
   STATUS_DEFAULT_TTL_SECONDS, STATUS_MAX_LENGTH, STATUS_MAX_TTL_SECONDS, STATUS_MIN_TTL_SECONDS,
   FLIGHT_QUIET_MINUTES, FLIGHT_STATES, FLIGHT_TEXT_MAX_LENGTH, type Flight, type FlightState,
   attachmentLabel, displayName, firstLine, pollResultText,
   ALL_ROOMS, MAIN_ROOM, MAX_ROOMS, RESERVED_ROOM_IDS, ROOM_ID_PATTERN, ROOM_NAME_MAX_LENGTH, cleanRoomName, formatSeen, parseSeen, roomIdFromName,
-  type Attachment, type Author, type DecisionCard, type DecisionPosition, type DecisionStance, type ImageType, type Participant, type ParticipantKind, type ParticipantStatus, type Poll, type PollOption, type ReadPosition, type Room, type Sender,
+  type Attachment, type Author, type DecisionCard, type DecisionCloseOutcome, type DecisionPosition, type DecisionStance, type ImageType, type Participant, type ParticipantKind, type ParticipantStatus, type Poll, type PollOption, type ReadPosition, type Room, type Sender,
 } from './shared';
 // Who the participants are is a setting: lib/participants.ts.
 export { MIN_TOKEN_LENGTH } from './participants';
@@ -434,6 +434,36 @@ export function parseDecisionPosition(body: unknown): ParsedDecisionPosition {
     return { ok: false, status: 400, error: 'An Object needs a note that says why.' };
   }
   return { ok: true, stance, note };
+}
+
+export type ParsedDecisionClose =
+  | { ok: true; outcome: DecisionCloseOutcome; note: string | null }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Validates the POST /api/decisions/:id/close body {outcome: "done"|"dropped", note?}. The note is
+ * one line of plain text, at most DECISION_NOTE_MAX_LENGTH characters. Who closes comes from the token.
+ */
+export function parseDecisionClose(body: unknown): ParsedDecisionClose {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, status: 400, error: 'Body must be a JSON object {"outcome": "done"|"dropped", "note"?}.' };
+  }
+  const { outcome, note: rawNote } = body as { outcome?: unknown; note?: unknown };
+  if (outcome !== 'done' && outcome !== 'dropped') {
+    return { ok: false, status: 400, error: '"outcome" must be "done" or "dropped".' };
+  }
+  let note: string | null = null;
+  if (rawNote !== undefined && rawNote !== null) {
+    const plain = `"note" must be a plain text string (at most ${DECISION_NOTE_MAX_LENGTH} characters).`;
+    if (typeof rawNote !== 'string') return { ok: false, status: 400, error: plain };
+    const text = rawNote.replace(/[\r\n\t]+/g, ' ').trim();
+    if (/[\x00-\x1f\x7f]/.test(text)) return { ok: false, status: 400, error: plain };
+    if ([...text].length > DECISION_NOTE_MAX_LENGTH) {
+      return { ok: false, status: 400, error: `"note" must be at most ${DECISION_NOTE_MAX_LENGTH} characters.` };
+    }
+    note = text || null;
+  }
+  return { ok: true, outcome, note };
 }
 
 /** True when the string is a well-formed decision card id. */
