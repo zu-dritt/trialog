@@ -9,6 +9,7 @@ import type { PrsTodayReport } from '../../lib/prs-today';
 import { dayStartIn, sparkPoints } from '../../lib/phone';
 import { Dot, Notice, Title, colourOf, usePoll, type ApiFn } from './ui';
 import { heardText } from '../health';
+import { sinceLabel, waitAge } from '../waits';
 import type { Participant } from '../../lib/shared';
 import type { BreaksByCause } from '../../lib/streak-causes';
 import { BreakCausesView } from '../streak-causes';
@@ -53,6 +54,7 @@ export function ActivityTab({ api, repo, participants = [], onPaging, onOpenMess
               : <span className="rounded-full border px-2 text-[10.5px] font-semibold" style={{ color: WORD_COLOUR[a.word], borderColor: 'currentColor' }}>{a.word}</span>}
           </div>
           <span>{a.text || 'Nothing in flight.'}</span>
+          {a.since ? <span className="text-[11.5px] text-muted" data-flight-since="">since {sinceLabel(a.since, new Date(now))}, {waitAge(a.since, now)}</span> : null}
           {a.blocked ? <span className="text-[12px] text-bad">Waits on {a.blocked.on}: {a.blocked.text}</span> : null}
           {a.missed_wake ? (
             <button type="button" onClick={() => onOpenMessage?.(a.missed_wake!.message_id)} data-missed-wake=""

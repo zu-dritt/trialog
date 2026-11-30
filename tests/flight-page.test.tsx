@@ -127,6 +127,24 @@ test('a wait over half an hour old whose agent has written since: grey, «maybe 
   assert.match(renderToStaticMarkup(<FlightStrip now={T} participants={P} flights={[{ ...old, since: at(25), last_message_at: at(5) }]} />), /blink-red/);
 });
 
+test('a chip in the strip is a button whose hover or tap shows the whole flight: state, all its text, since when, whom it waits on', async () => {
+  const { FlightDetail } = await import('../app/flight');
+  const P = [{ name: 'david', kind: 'human', label: 'Orchestrator', color: 'blue' }, { name: 'claude', kind: 'agent', label: 'Claude', color: 'purple' }] as never;
+  const long = 'Coordinator: routing reviews for PR 257, PR 251 and PR 244 to Grok and Google, then the TestFlight build';
+  const f = flight({ participant: 'claude', state: 'working', text: long, since: ago(70) });
+  const html = renderToStaticMarkup(<FlightStrip now={T} participants={P} flights={[f]} />);
+  assert.match(html, /<span data-flight="working" title="Claude: working on «Coordinator: routing reviews[^"]*" role="button" tabindex="0" aria-label="Claude: working on «Coordinator: routing reviews[^"]*" aria-expanded="false"/, 'its full sentence is its title and its name for screen readers');
+  // The panel itself (opened by hover or a tap in the browser).
+  const detail = renderToStaticMarkup(<FlightDetail flight={f} tone="working" shown="Claude" now={T} participants={P} />);
+  assert.match(detail, /role="dialog" aria-label="Claude&#x27;s flight"/);
+  assert.match(detail, />working on</);
+  assert.ok(detail.includes('then the TestFlight build'), 'all of the text, not cut');
+  assert.ok(detail.includes(`since ${sinceLabel(f.since, new Date(T))}, 1 h 10 min`));
+  assert.doesNotMatch(detail, /waits on/);
+  const wait = flight({ participant: 'claude', state: 'waiting', text: 'David: team-scoped Vercel token', since: ago(5) });
+  assert.match(renderToStaticMarkup(<FlightDetail flight={wait} tone="waiting" shown="Claude" now={T} participants={P} />), />waits on Orchestrator</);
+});
+
 test('maybeStale and the age of a wait', () => {
   const at = (min: number) => new Date(T - min * 60_000).toISOString();
   assert.equal(maybeStale({ since: at(31), last_message_at: at(10) }, T), true);

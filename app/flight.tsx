@@ -161,7 +161,7 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
         const shown = labelOf(f.participant, participants);
         const sentence = over ? `${shown}: «${f.text}» is merged` : flightSentence(f, now, shown);
         return (
-          <span key={f.participant} data-flight={tone} title={sentence} className="inline-flex min-w-0 flex-none items-center gap-1.5 whitespace-nowrap">
+          <FlightChip key={f.participant} flight={f} tone={tone} sentence={sentence} shown={shown} now={now} participants={participants} merged={merged}>
             {/* The whole sentence for screen readers, also on a phone where the words are hidden. */}
             <span className="sr-only">{sentence}</span>
             <span aria-hidden="true" className="contents">
@@ -177,7 +177,7 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
               ? <span data-merged="" className="max-w-[32ch] truncate text-muted max-sm:hidden">«<FlightStepsText text={f.text} participants={participants} hidden />» merged</span>
               : <span className="text-muted max-sm:hidden">idle</span>)}
             </span>
-          </span>
+          </FlightChip>
         );
       })}
       {/* Every agent is in the strip, also one that hasn't set a flight yet (a new teammate,
@@ -205,6 +205,63 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
         >⇅</button>
       )}
     </div>
+  );
+}
+
+/**
+ * An agent's chip in the strip (card «Status strip: hover (and tap) shows the full text»): the strip
+ * shortens the flight's text, so hovering shows all of it, with the state, since when and whom it
+ * waits on; a click or a tap pins it open, Escape or a click elsewhere closes it. A span with the
+ * role of a button, not a <button>: the chip's text holds links, which a button must not.
+ */
+function FlightChip({ flight, tone, sentence, shown, now, participants, merged, children }: {
+  flight: Flight; tone: FlightTone; sentence: string; shown: string; now: number; participants: readonly Participant[]; merged?: ReadonlySet<number>; children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState<'hover' | 'pin' | null>(null);
+  const [at, setAt] = useState<{ top: number; left: number } | null>(null);
+  const chip = useRef<HTMLSpanElement>(null);
+  const place = () => {
+    const r = chip.current?.getBoundingClientRect();
+    if (r) setAt({ top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - 368)) });
+  };
+  useEffect(() => {
+    if (open !== 'pin') return undefined;
+    const away = (e: PointerEvent) => { if (!chip.current?.contains(e.target as Node)) setOpen(null); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(null); };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  const toggle = () => { place(); setOpen((o) => (o === 'pin' ? null : 'pin')); };
+  return (
+    <span ref={chip} data-flight={tone} title={open ? undefined : sentence} role="button" tabIndex={0} aria-label={sentence} aria-expanded={!!open}
+      onMouseEnter={() => { if (!open) { place(); setOpen('hover'); } }} onMouseLeave={() => setOpen((o) => (o === 'hover' ? null : o))}
+      onClick={toggle} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}
+      className="inline-flex min-w-0 flex-none cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-accent">
+      {children}
+      {open && at ? <FlightDetail flight={flight} tone={tone} shown={shown} now={now} participants={participants} merged={merged} at={at} /> : null}
+    </span>
+  );
+}
+
+/** The full flight: who, its state, all its text (links work here), since when, and whom it waits on. */
+export function FlightDetail({ flight, tone, shown, now, participants, merged, at }: {
+  flight: Flight; tone: FlightTone; shown: string; now: number; participants: readonly Participant[]; merged?: ReadonlySet<number>; at?: { top: number; left: number };
+}) {
+  const on = participants.filter((p) => p.kind === 'human' && waitingOn([flight], p, merged).length > 0).map((p) => labelOf(p.name, participants));
+  return (
+    <span role="dialog" aria-label={`${shown}'s flight`} data-flight-detail="" onClick={(e) => e.stopPropagation()}
+      style={at ? { position: 'fixed', top: at.top, left: at.left } : undefined}
+      className="z-50 grid w-max max-w-[min(360px,calc(100vw-16px))] cursor-auto gap-1 whitespace-normal rounded-md border border-line bg-[#1a1d25] px-3 py-2 text-left text-[13px] font-normal text-fg shadow-lg">
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden="true" className="inline-block h-2 w-2 flex-none rounded-full" style={{ background: DOT[tone] }} />
+        <b style={{ color: colorOf(flight.participant, participants) }}>{shown}</b>
+        <span className="text-muted">{flight.state === 'idle' ? 'idle' : WORD[tone]}</span>
+      </span>
+      {flight.text ? <span className="break-words"><FlightStepsText text={flight.text} participants={participants} /></span> : null}
+      <span className="text-[12px] text-muted">since {sinceLabel(flight.since, new Date(now))}, {waitAge(flight.since, now)}</span>
+      {on.length ? <span className="text-[12px] font-semibold text-[#ff7b72]">waits on {on.join(', ')}</span> : null}
+    </span>
   );
 }
 
