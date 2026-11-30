@@ -12,6 +12,8 @@ import {
   ledgerToday,
   parseSse,
   permit,
+  seatPermit,
+  type PermissionRequest,
   pongFor,
   promptFor,
   redact,
@@ -23,7 +25,7 @@ import {
   waitForGap,
   type HubMessage,
 } from '../connectors/grok/decide.ts';
-import { loadConfig, readHubToken, startupLines } from '../connectors/grok/main.ts';
+import { loadConfig, onOff, readHubToken, startupLines } from '../connectors/grok/main.ts';
 
 const TOKEN = 'grok-connector-test-token';
 /** The stand-in agent's own hub credential, as agy's hub tool has one. Same participant, another token. */
@@ -169,6 +171,29 @@ describe('decisions', () => {
     expect(permit({ toolCall: { title: 'notes.md', kind: 'read' }, options: alwaysOnly })).toBe('n');
     expect(permit({ toolCall: { title: 'roadmap', kind: 'other' }, options: alwaysOnly })).toBe('always');
     expect(permit({ toolCall: { title: 'notes.md', kind: 'think' }, options: both })).toBe('once');
+  });
+
+  it('with hub tools off (a desk), refuses every MCP call and still allows a look (hub #2447)', () => {
+    const options = [
+      { optionId: 'yes', kind: 'allow_once' },
+      { optionId: 'always', kind: 'allow_always' },
+      { optionId: 'no', kind: 'reject_once' },
+    ];
+    const ask = (toolCall: PermissionRequest['toolCall']) => ({ toolCall, options });
+    const mcp = ask({ title: 'read_messages', kind: 'execute', rawInput: { ServerName: 'trialog', ToolName: 'read_messages' } });
+    expect(seatPermit(mcp, true)).toBe(permit(mcp));
+    expect(seatPermit(mcp, false)).toBe('no');
+    expect(seatPermit(ask({ title: 'merge_pr', kind: 'execute', rawInput: { ServerName: '', ToolName: 'merge_pr' } }), false)).toBe('no');
+    expect(seatPermit(ask({ title: 'trialog: send_message', kind: 'other' }), false)).toBe('no');
+    expect(seatPermit(ask({ title: 'MCP Tool: some_other_server.tool', kind: 'other' }), false)).toBe('no');
+    expect(seatPermit(ask({ title: 'Read reviews/2399.diff', kind: 'read' }), false)).toBe('yes');
+    expect(seatPermit(ask({ title: 'rm -rf ~', kind: 'execute' }), false)).toBe('no');
+  });
+
+  it('reads GROK_HUB_TOOLS on or off, and refuses anything else', () => {
+    expect(onOff('GROK_HUB_TOOLS', {})).toBe(true);
+    expect(onOff('GROK_HUB_TOOLS', { GROK_HUB_TOOLS: 'off' })).toBe(false);
+    expect(() => onOff('GROK_HUB_TOOLS', { GROK_HUB_TOOLS: 'no' })).toThrow(/on or off/);
   });
 
   it('names the turn limit in the timeout note', () => {
