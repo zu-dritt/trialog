@@ -6,7 +6,7 @@ import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import { createWakeup } from '../lib/webhook';
-import { reminderNotice, reminderPrefix, remindMissedWakes, resetRemindersForTests, scheduleReminders } from '../lib/re-wake';
+import { reminderFailed, reminderNotice, reminderPrefix, remindMissedWakes, resetRemindersForTests, scheduleReminders } from '../lib/re-wake';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 import type { Participant } from '../lib/shared';
 
@@ -32,12 +32,12 @@ const stores: [string, () => Promise<Store>][] = [
 afterEach(() => resetRemindersForTests());
 
 /** A wake-up runner that records what it sends, with Grok's target. */
-function runner(store: Store, opts: { paused?: boolean } = {}) {
+function runner(store: Store, opts: { paused?: boolean; status?: number; noTarget?: boolean } = {}) {
   const sent: { url: string; body: Record<string, unknown> }[] = [];
   const wakeup = createWakeup({
-    store, roster: ROSTER, sleep: async () => {}, debounceMs: 0, enforcePublicTarget: false,
-    fallbackTargets: { grok: { url: 'https://grok.example/wake', secret: 'grok-secret-0123456789' } },
-    fetch: (async (url: string, init?: RequestInit) => { sent.push({ url, body: JSON.parse(String(init?.body)) }); return new Response(null, { status: 204 }); }) as unknown as typeof fetch,
+    store, roster: ROSTER, sleep: async () => {}, debounceMs: 0, enforcePublicTarget: false, retryDelaysMs: [],
+    fallbackTargets: opts.noTarget ? {} : { grok: { url: 'https://grok.example/wake', secret: 'grok-secret-0123456789' } },
+    fetch: (async (url: string, init?: RequestInit) => { sent.push({ url, body: JSON.parse(String(init?.body)) }); return new Response(null, { status: opts.status ?? 204 }); }) as unknown as typeof fetch,
     guard: async () => (opts.paused ? ({ kind: 'per-hour', limit: 1, count: 1 } as never) : null),
   });
   return { wakeup, sent };
@@ -122,12 +122,37 @@ for (const [name, make] of stores) {
       assert.deepEqual(await remindMissedWakes(store, wakeup, { roster: ROSTER, quietHours: '', now }), []);
       assert.equal(sent.length, 0, 'it read the message: not missed');
     }
+    {
+      // Its target was cleared: nothing to remind with, so no claim either (Google, #2508).
+      const store = await make();
+      await missedOne(store);
+      const { wakeup, sent } = runner(store, { noTarget: true });
+      assert.deepEqual(await remindMissedWakes(store, wakeup, { roster: ROSTER, quietHours: '', now }), []);
+      assert.equal(sent.length, 0);
+      assert.equal((await store.list({ room: 'workshop', limit: 50 })).length, 0, 'no notice: it would mark a reminder that can\'t go out');
+    }
+  });
+
+  test(`${name}: a reminder the target refuses is said in Workshop too, and still not repeated`, async () => {
+    const store = await make();
+    const ask = await missedOne(store);
+    const { wakeup, sent } = runner(store, { status: 500 });
+    const done = await remindMissedWakes(store, wakeup, { roster: ROSTER, quietHours: '', now: Date.now() + 11 * MIN });
+    assert.deepEqual(done, [{ agent: 'grok', message_id: ask.id, delivered: false }]);
+    assert.equal(sent.length, 1);
+    const lines = (await store.list({ room: 'workshop', limit: 50 })).map((m) => m.text).filter((t) => t.startsWith(reminderPrefix(ask.id, 'grok')));
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /the hub tries one reminder wake\.$/);
+    assert.equal(lines[1], reminderFailed(ask.id, 'grok', 'HTTP 500'));
+    assert.deepEqual(await remindMissedWakes(store, wakeup, { roster: ROSTER, quietHours: '', now: Date.now() + 40 * MIN }), []);
+    assert.equal(sent.length, 1, 'not again');
   });
 }
 
 test('the notice names the message, the agent and when it was woken', () => {
   const text = reminderNotice({ message_id: 42, room: 'main', woken_at: '2026-11-30T09:04:00.000Z' }, 'grok');
-  assert.equal(text, 'Reminder: #42 to grok: woken 10:04, nothing since; one reminder wake sent.');
+  assert.equal(text, 'Reminder: #42 to grok: woken 10:04, nothing since; the hub tries one reminder wake.', 'true whatever the target answers');
+  assert.equal(reminderFailed(42, 'grok', 'HTTP 500'), 'Reminder: #42 to grok: the reminder wake was not delivered (HTTP 500).');
   assert.ok(text.startsWith(reminderPrefix(42, 'grok')));
   assert.equal(reminderPrefix(4, 'grok').startsWith(reminderPrefix(42, 'grok')), false);
   assert.equal(reminderPrefix(42, 'grok').startsWith(reminderPrefix(4, 'grok')), false, '#4 is not a prefix of #42');

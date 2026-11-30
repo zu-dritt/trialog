@@ -33,15 +33,26 @@ export function reminderPrefix(messageId: number, agent: string): string {
   return `${REMINDER_PREFIX}${messageId} to ${agent}:`;
 }
 
-/** «Reminder: #42 to grok: woken 10:04, nothing since; one reminder wake sent.» */
+/**
+ * «Reminder: #42 to grok: woken 10:04, nothing since; the hub tries one reminder wake.» Posted before
+ * the wake (it is the claim), so it says what the hub tries, which stays true whatever the target
+ * answers (Google's review of PR 272, #2508). A failed reminder gets a line of its own (reminderFailed).
+ */
 export function reminderNotice(missed: MissedWake, agent: string, timeZone = 'Europe/Zurich'): string {
   const at = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(missed.woken_at));
-  return `${reminderPrefix(missed.message_id, agent)} woken ${at}, nothing since; one reminder wake sent.`;
+  return `${reminderPrefix(missed.message_id, agent)} woken ${at}, nothing since; the hub tries one reminder wake.`;
+}
+
+/** «Reminder: #42 to grok: the reminder wake was not delivered (HTTP 500).» The reason is the delivery's public error. */
+export function reminderFailed(messageId: number, agent: string, reason: string | null): string {
+  return `${reminderPrefix(messageId, agent)} the reminder wake was not delivered${reason ? ` (${reason})` : ''}.`;
 }
 
 /** What the round needs from the wake-up runner: whether it is held back, and the reminder itself. */
 export interface Reminder {
   heldBack(room: string): Promise<boolean>;
+  /** The agent's wake-up target, or null when it has none (any more): then there is nothing to remind with. */
+  credentialsFor(agent: string): Promise<unknown>;
   remind(row: { message_id: number; participant: string; sender: Message['sender']; recipient: Message['recipient']; text: string; room: string }): Promise<WakeDelivery | null>;
 }
 
@@ -70,12 +81,19 @@ export async function remindMissedWakes(store: Store, wakeup: Reminder, options:
     for (const missed of missedWakesOf({ agent: p.name, wakes, messages, reads, heardAt, now })) {
       const m = byId.get(missed.message_id);
       if (!m || await wakeup.heldBack(m.room)) continue;
+      // No target any more: claiming would mark a reminder that can't go out.
+      if (!(await wakeup.credentialsFor(p.name))) continue;
       // The claim: only the instance whose notice lands sends the reminder.
       const prefix = reminderPrefix(missed.message_id, p.name);
       const notice = await store.addHubNoticeOnce({ room, prefix, decide: (last) => (last === null ? reminderNotice(missed, p.name) : null) });
       if (!notice) continue;
       const delivery = await wakeup.remind({ message_id: m.id, participant: p.name, sender: m.sender, recipient: m.recipient, text: m.text, room: m.room });
-      done.push({ agent: p.name, message_id: m.id, delivered: delivery?.status === 'delivered' });
+      const delivered = delivery?.status === 'delivered';
+      if (!delivered) {
+        // Said in Workshop too, so the line above isn't the last word. Its prefix is the same mark.
+        await store.addHubNoticeOnce({ room, prefix: `${prefix} the reminder wake was not`, decide: (last) => (last === null ? reminderFailed(m.id, p.name, delivery?.error ?? 'no wake-up target') : null) });
+      }
+      done.push({ agent: p.name, message_id: m.id, delivered });
     }
   }
   return done;

@@ -143,9 +143,10 @@ export function prItem(pr: DayPr, ctx: BoardContext): BoardItem {
   if (answered?.outcome === 'changes_requested') return { ...base, dot: 'amber', waits_on: `${authorLabel}: changes`, note: `asked by ${label(answered.sender)}` };
   if (answered?.outcome === 'approved') {
     const merge = { ...base, dot: 'amber' as const, waits_on: `${label(answered.sender)}: merge` };
-    if (pr.ci === 'failure') return { ...merge, note: 'approved; CI failed' };
-    if (pr.ci === 'pending') return { ...merge, note: 'approved; CI running' };
     const min = minutesSince(answered.at, now);
+    // On the line's second row too, not only in its title (a touch screen has no hover; Google, #2508).
+    if (pr.ci === 'failure') return { ...merge, note: `approved ${min} min ago; CI failed`, waited_min: min };
+    if (pr.ci === 'pending') return { ...merge, note: `approved ${min} min ago; CI running`, waited_min: min };
     // Without GitHub's check state (no token) the time still shows, but «late» needs a known green.
     if (pr.ci !== 'success') return { ...merge, note: `approved ${min} min ago, not merged`, waited_min: min };
     return { ...merge, note: `approved and green for ${min} min, not merged`, waited_min: min, late: min > MERGE_LATE_MIN };
