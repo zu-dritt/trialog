@@ -642,3 +642,56 @@ test('the workflow stays off the pull request triggers and does not deploy produ
   assert.equal(source.replaceAll('GITHUB_TOKEN', '').includes('HUB_TOKEN'), false);
   assert.equal(source.includes('--prod') && source.includes("args.includes('--prod')"), true);
 });
+
+// acknowledge_schema (cards #2386, #2390; Grok, #2476): the one way past the schema brake.
+const gate = (input: Record<string, unknown>) => run(['schema-gate'], { input: JSON.stringify(input) });
+const DRIFT = { changed: true, reasons: ['migrations/024-x.sql', 'lib/store.ts schema statements'] };
+
+test('a schema change passes the brake only on a hand run that names the full SHA being deployed', () => {
+  const ok = gate({ drift: DRIFT, event: 'workflow_dispatch', acknowledge: SHA, sha: SHA });
+  assert.equal(ok.status, 0, ok.text);
+  assert.equal(ok.stdout.trim(), `schema: acknowledged by dispatch for ${SHA}: migrations/024-x.sql, lib/store.ts schema statements`);
+  // Upper case and spaces around it are the same SHA.
+  assert.equal(gate({ drift: DRIFT, event: 'workflow_dispatch', acknowledge: `  ${SHA.toUpperCase()} `, sha: SHA }).status, 0);
+});
+
+test('anything else keeps the brake on: a short SHA, another SHA, empty, a branch name, «true», a push', () => {
+  const refuse = (acknowledge: unknown, event = 'workflow_dispatch', why = String(acknowledge)) => {
+    const r = gate({ drift: DRIFT, event, acknowledge, sha: SHA });
+    assert.equal(r.status, 1, why);
+    assert.match(r.stderr, /schema brake: migrations\/024-x\.sql, lib\/store\.ts schema statements\. Not deploying and not moving the alias\./, why);
+    assert.equal(r.stdout.includes('acknowledged'), false, why);
+  };
+  refuse(SHA.slice(0, 7), 'workflow_dispatch', 'a short SHA');
+  refuse(OTHER, 'workflow_dispatch', 'another commit');
+  refuse('', 'workflow_dispatch', 'empty');
+  refuse(undefined, 'workflow_dispatch', 'not given');
+  refuse('playground', 'workflow_dispatch', 'a branch name');
+  refuse('true', 'workflow_dispatch', '«true»');
+  refuse(`${SHA}0`, 'workflow_dispatch', 'too long');
+  refuse(SHA, 'push', 'a push, even if the value were there');
+});
+
+test('without a schema change the input is ignored', () => {
+  for (const acknowledge of ['', OTHER, 'true', SHA]) {
+    const r = gate({ drift: { changed: false, reasons: [] }, event: 'workflow_dispatch', acknowledge, sha: SHA });
+    assert.equal(r.status, 0, acknowledge);
+    assert.equal(r.stdout.trim(), 'schema: unchanged');
+  }
+  assert.equal(gate({ drift: { changed: false, reasons: [] }, event: 'push', acknowledge: '', sha: SHA }).status, 0);
+});
+
+test('the run uses the gate, and the workflow declares the input and passes it only on a hand run', () => {
+  const source = readFileSync(script, 'utf8');
+  const runBody = source.slice(source.indexOf('async function run()'), source.indexOf('async function command('));
+  assert.match(runBody, /schemaGate\(\{ drift, event: process\.env\.EVENT_NAME, acknowledge: process\.env\.INPUT_ACKNOWLEDGE_SCHEMA, sha \}\)/);
+  assert.match(runBody, /if \(!schema\.ok\) brake\(schema\.message\);/);
+  assert.ok(runBody.indexOf('schemaGate(') < runBody.indexOf('waitForCi('), 'the brake comes before the CI wait and the deploy');
+  const yaml = readFileSync(path.join(root, '.github/workflows/playground-deploy.yml'), 'utf8');
+  const inputs = yaml.slice(yaml.indexOf('workflow_dispatch:'), yaml.indexOf('permissions:'));
+  assert.match(inputs, /acknowledge_schema:\n\s+description: [^\n]+\n\s+required: false\n\s+type: string\n\s+default: ''/);
+  const step = yaml.slice(yaml.indexOf('- name: Deploy or roll back'));
+  const envBlock = step.slice(step.indexOf('\n        env:'), step.indexOf('\n        run:'));
+  assert.match(envBlock, /INPUT_ACKNOWLEDGE_SCHEMA: \$\{\{ github\.event_name == 'workflow_dispatch' && github\.event\.inputs\.acknowledge_schema \|\| '' \}\}/, 'a push run gets an empty value');
+  assert.equal(yaml.match(/acknowledge_schema/g)?.length, 2, 'declared once, read once');
+});
