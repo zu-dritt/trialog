@@ -45,7 +45,7 @@ export function PagingView({ settings, items }: { settings: PagingSettings; item
           <b style={{ color: LEVEL_TEXT[i.level].colour }}>{LEVEL_TEXT[i.level].name}</b><span>{i.text}</span>
         </div>
       )) : <p className="m-0 text-[13px] text-muted">Nothing that would page you.</p>}
-      <p className="m-0 text-[11.5px] text-muted">Until «alarm.caf» and «knock.caf» are in the app, every push plays the default chime.</p>
+      <p className="m-0 text-[11.5px] text-muted">«alarm» and «knock» are in the app from the build after 7; an older app plays the default chime instead.</p>
     </>
   );
 }
