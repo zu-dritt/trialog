@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
-import { ciFailedText, eventRepo, parseEvent, postEvent, type CiFailedEvent } from '../lib/events';
+import { EVENTS_PER_HOUR, ciFailedText, eventAllowed, eventPosted, eventRepo, inRepo, parseEvent, postEvent, resetEventLimitForTests, type CiFailedEvent } from '../lib/events';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 import { WORKSHOP_ROOM } from '../lib/guard';
 
@@ -29,6 +29,7 @@ test('anything outside the shapes is refused with 400', () => {
     ['pr negative', { ...good, pr: -3 }],
     ['pr fraction', { ...good, pr: 2.5 }],
     ['pr as text', { ...good, pr: '231' }],
+    ['pr too big', { ...good, pr: 1_000_000 }],
     ['sha too short', { ...good, sha: 'abc12' }],
     ['sha too long', { ...good, sha: 'a'.repeat(41) }],
     ['sha not hex', { ...good, sha: 'xyz1234' }],
@@ -45,6 +46,11 @@ test('anything outside the shapes is refused with 400', () => {
     ['url repo root only', { ...good, url: `https://github.com/${REPO}/` }],
     ['url with a space', { ...good, url: `https://github.com/${REPO}/a b` }],
     ['url with a bracket', { ...good, url: `https://github.com/${REPO}/a)[x](y` }],
+    ['url with dot segments', { ...good, url: `https://github.com/${REPO}/../../other-org/x` }],
+    ['url with an encoded dot segment', { ...good, url: `https://github.com/${REPO}/%2e%2e/%2E%2E/other-org/x` }],
+    ['url with an encoded slash', { ...good, url: `https://github.com/${REPO}/actions%2F..%2Fx` }],
+    ['url with a dot segment ./', { ...good, url: `https://github.com/${REPO}/./actions/runs/1` }],
+    ['url on another host by userinfo', { ...good, url: `https://github.com/${REPO}/@evil.example` }],
     ['url too long', { ...good, url: `https://github.com/${REPO}/${'a'.repeat(300)}` }],
   ];
   for (const [why, body] of cases) {
@@ -53,6 +59,26 @@ test('anything outside the shapes is refused with 400', () => {
     if (!r.ok) assert.equal(r.status, 400, why);
   }
 });
+
+test('a link must be one a browser opens inside the repository', () => {
+  assert.equal(inRepo(RUN, REPO), true);
+  assert.equal(inRepo(`https://github.com/${REPO}/pull/231#issuecomment-1`, REPO), true);
+  assert.equal(inRepo(`https://github.com/${REPO}/actions/runs/1?check_suite_focus=true`, REPO), true);
+  for (const bad of [
+    `https://github.com/${REPO}/../../other-org/x`,
+    `https://github.com/${REPO}/actions/../../../other-org/x`,
+    `https://github.com/${REPO}/%2e%2e/other-org`,
+    `https://github.com/${REPO}/%2E%2e/other-org`,
+    `https://github.com/${REPO}/a%2fb`,
+    `https://github.com/${REPO}/./x`,
+    `https://github.com.evil.example/${REPO}/x`,
+    `https://gist.github.com/${REPO}/x`,
+    `https://github.com:8443/${REPO}/x`,
+  ]) assert.equal(inRepo(bad, REPO), false, bad);
+  assert.equal(pr(999_999), true);
+});
+
+const pr = (n: number) => parseEvent({ ...good, pr: n }, REPO).ok;
 
 test('the notice is built from the fields only, with the short commit', () => {
   const e = (parseEvent(good, REPO) as { event: CiFailedEvent }).event;
@@ -103,6 +129,16 @@ beforeAll(async () => {
   route = (await import('../app/api/events/route')) as unknown as typeof route;
 });
 
+test('at most 20 posted notices per caller an hour', () => {
+  resetEventLimitForTests();
+  const t0 = Date.UTC(2026, 10, 30, 12);
+  for (let i = 0; i < EVENTS_PER_HOUR; i++) { assert.equal(eventAllowed('grok', t0 + i), true); eventPosted('grok', t0 + i); }
+  assert.equal(eventAllowed('grok', t0 + 1000), false);
+  assert.equal(eventAllowed('claude', t0 + 1000), true, 'per caller');
+  assert.equal(eventAllowed('grok', t0 + 60 * 60_000 + 1), true, 'an hour later there is room again');
+  resetEventLimitForTests();
+});
+
 test('API: a token is needed, bad input is a 400, and a run is posted once', async () => {
   const post = (who: string | undefined, body: unknown) => route.POST(new Request('http://hub.test/api/events', {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(who ? { Authorization: `Bearer ${TOKENS[who]}` } : {}) }, body: JSON.stringify(body),
@@ -120,6 +156,12 @@ test('API: a token is needed, bad input is a 400, and a run is posted once', asy
   assert.equal(body.message.sender, 'hub');
   assert.equal(body.message.text, `❌ CI red on PR 231 · Tests, build and type check · abc1234: ${RUN}`);
   assert.deepEqual(await (await post('claude', good)).json(), { posted: false });
+  // The cap: a caller who has posted 20 notices this hour gets 429 and nothing is posted.
+  for (let i = 1; i < EVENTS_PER_HOUR; i++) assert.equal(((await (await post('grok', { ...good, pr: 1000 + i })).json()) as { posted: boolean }).posted, true);
+  const over = await post('grok', { ...good, pr: 5000 });
+  assert.equal(over.status, 429);
+  assert.equal(((await (await post('claude', { ...good, pr: 5000 })).json()) as { posted: boolean }).posted, true, 'another caller still may');
+  resetEventLimitForTests();
 });
 
 const HUB = fileURLToPath(new URL('../scripts/hub.js', import.meta.url));

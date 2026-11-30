@@ -273,9 +273,10 @@ Events become cards: something that went wrong outside the hub becomes one notic
 {"kind": "ci_failed", "pr": 231, "sha": "abc1234", "check": "Tests, build and type check", "url": "https://github.com/zu-dritt/trialog/actions/runs/123"}
 ```
 
-- Any participant's token may report, so the input is held tight. `kind` must be `ci_failed`. `pr` is a positive whole number. `sha` is 7–40 hex characters. `check` is 1–80 letters, digits, spaces and `, . ( ) _ - /`. `url` must start with `https://github.com/<TRIALOG_REPO>/` (default `zu-dritt/trialog`). Anything else is a `400`.
+- Any participant's token may report, so the input is held tight. `kind` must be `ci_failed`. `pr` is a whole number from 1 to 999999. `sha` is 7–40 hex characters. `check` is 1–80 letters, digits, spaces and `, . ( ) _ - /`. `url` must start with `https://github.com/<TRIALOG_REPO>/` (default `zu-dritt/trialog`) and already be in the form a browser opens: no `..` or `.` segments, no encoded `%2e` or `%2f`. Anything else is a `400`.
 - The notice is built from those fields only: «❌ CI red on PR 231 · Tests, build and type check · abc1234: <url>». It is the hub's own message: it wakes no one and doesn't count toward the guard's budget.
 - One notice per pull request, check and commit. The answer is `{"posted": true, "message": …}` the first time and `{"posted": false}` after that, or when the hub has no Workshop room (`GUARD_WORKSHOP_ROOM`).
+- At most 20 posted notices per caller an hour (per server instance), then `429`: the notices post as the hub, so the senders' own limit doesn't hold them back.
 
 ```bash
 node scripts/hub.js event ci-failed --pr 231 --sha abc1234 --check "Tests, build and type check" --url https://github.com/zu-dritt/trialog/actions/runs/123
