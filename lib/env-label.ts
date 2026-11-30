@@ -20,3 +20,8 @@ export function envLabelFor(host: string, override: string = ''): EnvLabel | nul
 
 /** The override, fixed at build time (next.config.ts passes it in). */
 export const ENV_LABEL_OVERRIDE: string = process.env.TRIALOG_ENV_LABEL || '';
+
+/** The hub's name in the browser tab. `HUB_NAME` tells deployments apart, e.g. «Trialog Playground». */
+export function hubName(env: Record<string, string | undefined> = process.env): string {
+  return env.HUB_NAME?.trim().slice(0, 60) || 'Trialog';
+}

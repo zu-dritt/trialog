@@ -4,6 +4,11 @@
 // each batch of hub messages becomes one prompt turn in the same session.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { permit, type PermissionOption, type PermissionRequest } from '../lib/hub-permit.ts';
+
+export type { PermissionOption, PermissionRequest };
+/** The same contract Grok's connector uses. */
+export const defaultPolicy = permit;
 
 export const ACP_PROTOCOL_VERSION = 1;
 
@@ -13,30 +18,21 @@ export type AgentEvent =
   | { kind: 'thought'; text: string }
   | { kind: 'tool'; id: string; title: string; status: string }
   | { kind: 'plan'; steps: { content: string; status: string }[] }
-  | { kind: 'permission'; title: string; outcome: string }
+  | { kind: 'permission'; title: string; outcome: string; allowed: boolean }
   | { kind: 'other'; type: string };
 
-export interface PermissionOption { optionId: string; name?: string; kind?: string }
-export interface PermissionRequest { toolCall?: { title?: string; kind?: string }; options?: PermissionOption[] }
 /** Picks an option for a permission request, or null to cancel it. */
 export type PermissionPolicy = (req: PermissionRequest) => string | null;
 
-/** The hub's own MCP tools (lib/mcp.ts). agy titles them «MCP Tool read_messages». */
-export const HUB_TOOLS = ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide'];
-const HUB_TOOL = new RegExp(`\\b(${HUB_TOOLS.join('|')})\\b`);
-
-/**
- * The default policy: allow tools that only look (read, search, fetch, think) and the hub's own
- * tools (they act as the agent, with its own token, within the hub's limits); refuse everything
- * else once. The agent's own settings decide first; this only answers what the agent asks.
- */
-export function defaultPolicy(req: PermissionRequest): string | null {
-  const options = req.options ?? [];
-  const kind = req.toolCall?.kind ?? '';
-  const title = req.toolCall?.title ?? '';
-  const safe = ['read', 'search', 'fetch', 'think'].includes(kind) || /trialog/i.test(title) || HUB_TOOL.test(title);
-  const pick = (kinds: string[]) => options.find((o) => o.kind && kinds.includes(o.kind))?.optionId ?? null;
-  return safe ? pick(['allow_once', 'allow_always']) : pick(['reject_once', 'reject_always']);
+/** The agent's environment: this process's, without the hub token (by name, and any value holding it). */
+export function agentEnv(source: Readonly<Record<string, string | undefined>>, token: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(source)) {
+    if (v === undefined || k === 'BRIDGE_HUB_TOKEN' || k === 'BRIDGE_HUB_TOKEN_FILE') continue;
+    if (token.length >= 8 && v.includes(token)) continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 /**
@@ -82,6 +78,8 @@ export interface AgentOptions {
   cwd: string;
   policy?: PermissionPolicy;
   onEvent?: (e: AgentEvent) => void;
+  /** The agent's environment; the bridge passes one without the hub token. */
+  env?: Record<string, string>;
   onExit?: (code: number | null) => void;
   /** Extra lines from the agent's stderr, for the log. */
   onStderr?: (line: string) => void;
@@ -103,7 +101,7 @@ export class AcpAgent {
   }
 
   async start(): Promise<void> {
-    const child = spawn(this.opts.command, this.opts.args, { cwd: this.opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(this.opts.command, this.opts.args, { cwd: this.opts.cwd, env: (this.opts.env ?? process.env) as NodeJS.ProcessEnv, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
     this.exited = false;
     createInterface({ input: child.stdout }).on('line', (line) => this.onLine(line));
@@ -190,7 +188,9 @@ export class AcpAgent {
     if (method === 'session/request_permission') {
       const req = params as PermissionRequest;
       const optionId = (this.opts.policy ?? defaultPolicy)(req);
-      this.opts.onEvent?.({ kind: 'permission', title: req.toolCall?.title ?? '', outcome: optionId ?? 'cancelled' });
+      const picked = req.options?.find((o) => o.optionId === optionId)?.kind ?? '';
+      const allowed = picked.startsWith('allow');
+      this.opts.onEvent?.({ kind: 'permission', title: req.toolCall?.title ?? '', outcome: optionId ?? 'cancelled', allowed });
       const outcome = optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
       return this.write({ jsonrpc: '2.0', id, result: { outcome } });
     }

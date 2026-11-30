@@ -6,7 +6,7 @@
 //   node bakeoff/referee.ts score [results.jsonl]
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { expectedAt, planSlot, rank, score, type Observation, type Score } from './score.ts';
+import { SAMPLE_MS, clockWatch, expectedAt, planSlot, rank, score, type Observation, type Score } from './score.ts';
 
 interface Msg { id: number; sender: string; recipient: string | null; text: string; created_at: string; reply_to: number | null }
 interface Read { participant: string; up_to: number; updated_at: string }
@@ -125,15 +125,22 @@ async function runSlot() {
   const windows: { from: number; to: number | null }[] = [];
   console.error(`Slot ${slot} (${connector}) for ${minutes} min: ${plan.probes.length} probes, answer ping at ${plan.answerAt} s, task at ${plan.taskAt} s${plan.drillAt ? `, drill at ${plan.drillAt} s` : ''}.`);
 
-  // Every 10 s: is the agent alive, and does its chip say what we know is true?
+  // Every 10 s: is the agent alive, and does its chip say what we know is true? First: did this
+  // computer miss time (asleep, or a stalled event loop)? The score leaves such a clock gap out.
+  const watch = clockWatch(SAMPLE_MS);
   const sampler = setInterval(async () => {
+    const gap = watch.tick();
+    if (gap) {
+      record({ kind: 'clock-gap', slot, connector, start: new Date(gap.start).toISOString(), end: new Date(gap.end).toISOString(), seconds: gap.seconds, monoSeconds: gap.monoSeconds, cause: gap.cause });
+      console.error(`Clock gap: ${gap.seconds} s (${gap.cause === 'sleep' ? 'the computer slept' : 'the event loop stalled'}). Run long slots under scripts/keep-awake.sh.`);
+    }
     const res = await hub.call('GET', '/api/health').catch(() => null);
     const me = ((res?.data.agents as { participant: string; heard_ago_ms: number | null; word: string }[] | undefined) ?? []).find((a) => a.participant === agent);
     const now = new Date().toISOString();
     record({ kind: 'beat', slot, connector, at: now, heardAgoMs: me?.heard_ago_ms ?? null, word: me?.word ?? 'missing' });
     const expect = expectedAt(Date.now(), windows);
     if (expect) record({ kind: 'status', slot, connector, at: now, expect, word: me?.word ?? 'missing' });
-  }, 10_000);
+  }, SAMPLE_MS);
 
   const probe = async () => {
     const m = await hub.post(`probe ${slot}-${nonce()}`, agent);
@@ -177,20 +184,26 @@ async function runSlot() {
   await at(minutes * 60);
   clearInterval(sampler);
   stop.abort();
+  record({ kind: 'slot', slot, connector, start: new Date(start).toISOString(), end: new Date().toISOString() });
   console.error(`Slot ${slot} done. Results in ${out}.`);
+}
+
+/** «A1 40 min, paused 0 s; A2 …»: each slot's time without its clock gaps, and the gaps. */
+function slotTimes(x: Score): string {
+  return x.slotTimes.map((t) => `${t.slot} ${t.elapsedS === null ? '–' : `${Math.round(t.elapsedS / 6) / 10} min`}, paused ${t.pausedS} s`).join('; ');
 }
 
 function table(scores: Score[]): string {
   const ranks = rank(scores);
   const s = (v: number | null, unit = '') => (v === null ? '–' : `${v}${unit}`);
   const lines = [
-    '| | delivery p50 / p95 | pong p95 | lost | answer | uptime | recovery | status right | task | gates | ranks L/R/S/T | sum |',
-    '|---|---|---|---|---|---|---|---|---|---|---|---|',
+    '| | delivery p50 / p95 | pong p95 | lost | answer | uptime | recovery | status right | task | gates | ranks L/R/S/T | sum | slot time |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|',
   ];
   for (const r of ranks) {
     const x = scores.find((c) => c.connector === r.connector)!;
     const gates = `${x.gates.deliveryP95Under2s ? '✓' : '✗'} p95<2s ${x.gates.uptime99 ? '✓' : '✗'} 99%`;
-    lines.push(`| **${x.connector}** (${x.slots} slots) | ${s(x.deliveryP50, ' s')} / ${s(x.deliveryP95, ' s')} | ${s(x.pongP95, ' s')} | ${x.probesLost} | ${s(x.answerS, ' s')} | ${s(x.uptime, ' %')} | ${s(x.recoveryS, ' s')} | ${s(x.statusRight, ' %')} | ${s(x.taskS, ' s')} | ${gates} | ${r.latency}/${r.robust}/${r.status}/${r.throughput} | **${r.sum}** |`);
+    lines.push(`| **${x.connector}** (${x.slots} slots) | ${s(x.deliveryP50, ' s')} / ${s(x.deliveryP95, ' s')} | ${s(x.pongP95, ' s')} | ${x.probesLost} | ${s(x.answerS, ' s')} | ${s(x.uptime, ' %')} | ${s(x.recoveryS, ' s')} | ${s(x.statusRight, ' %')} | ${s(x.taskS, ' s')} | ${gates} | ${r.latency}/${r.robust}/${r.status}/${r.throughput} | **${r.sum}** | ${slotTimes(x)} |`);
   }
   return lines.join('\n');
 }

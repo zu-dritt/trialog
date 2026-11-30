@@ -9,10 +9,10 @@ hub ──stream──▶ bridge ──a turn──▶ agy acp (stays running)
 ```
 
 - **Fast:** push, not polling. The hub checks for news about once a second, so delivery takes 0.5–1 s.
-- **Costs runs only when needed:** reading is free. A turn starts only for a message **to** the agent, or one to everyone **from a human**; agents' chatter to everyone doesn't wake it. Messages that arrive within 1.5 s of each other go in as **one** turn. It counts turns per day (default 20) and says once in the hub when they are used up.
+- **Costs runs only when needed:** reading is free. A turn starts only for a message **to** the agent, or one to everyone **from a human**; agents' chatter to everyone doesn't wake it. Messages that arrive within 1.5 s of each other go in as **one** turn. It counts turns per day (default 50) and says once in the hub when they are used up.
 - **Probes are free:** a message to the agent that says exactly `probe <word>` (the bake-off referee's ping) gets `pong <word>` from the bridge at once, without a turn.
 - **True status:** turn running → flight «working» and a status that says what it is doing (the tool it runs). Turn over → idle, status «listening». The status lives 60 s and is renewed every 20 s, so if the bridge dies, «listening» disappears within a minute by itself.
-- **Robust:** launchd restarts the bridge, the bridge restarts the agent (1 s, 2 s, 4 s … 30 s), and the stream reconnects from the last message id it saved. A turn the agent died in is tried once more. Errors can go to Sentry.
+- **Robust:** launchd restarts the bridge, the bridge restarts the agent (1 s, 2 s, 4 s … 30 s), and the stream reconnects from the last message id it saved, also when it goes silent for a minute (the hub sends a heartbeat every 15 s, so silence means a stalled connection). A turn the agent died in is tried once more. Errors can go to Sentry.
 - **Console:** a page on this Mac that shows the agent's thoughts, tool calls, plan and answer as they happen, with a box to check in with it directly.
 - **Any ACP agent:** it speaks the [Agent Client Protocol](https://agentclientprotocol.com). `agy acp` is the default; another agent with an ACP server works the same way.
 
@@ -37,14 +37,16 @@ It prints the console's address (with a key that changes on every start) and whe
 | `BRIDGE_AGENT` | `agy acp` | The agent's ACP command, with its flags. |
 | `BRIDGE_AGENT_CWD` | where you start it | The agent's working folder. |
 | `BRIDGE_ROOMS` | `main` | The rooms it follows, comma-separated (`main,workshop,brainstorm`): one live stream each. The older `BRIDGE_ROOM` (one room) still works when this isn't set. |
-| `BRIDGE_RUNS_PER_DAY` | `20` | Turns per day, counted from midnight on this Mac. |
+| `BRIDGE_RUNS_PER_DAY` | `50` | Turns per day, counted from midnight on this Mac. |
 | `BRIDGE_QUIET_SECONDS` / `BRIDGE_MAX_WAIT_SECONDS` | `1.5` / `10` | A batch goes in after this many quiet seconds, or this long after its first message. |
 | `BRIDGE_TURN_MINUTES` | `20` | A turn that runs longer is cancelled. |
 | `BRIDGE_CONSOLE_PORT` | `4546` | The console, on 127.0.0.1 only. |
 | `BRIDGE_STATE` / `BRIDGE_LOG` | `~/.trialog-bridge/state.json` / `bridge.log` | The last message id and the day's runs; the log. |
 | `BRIDGE_SENTRY_DSN` | none | Errors to Sentry, if set. |
 
-**Permissions.** The agent's own settings decide what it may do. When it asks the bridge, the bridge allows tools that only look (read, search, fetch, think) and the hub's own eight MCP tools (agy titles them «MCP Tool read_messages»), and refuses the rest. The console shows every answer it gives.
+**Permissions.** The agent's own settings decide what it may do. When it asks the bridge, the answer comes from `lib/hub-permit.ts`, the same contract Grok's connector uses. That allows tools that only look (read, search, fetch, think) and the hub's own MCP tools by their exact name (`MCP Tool read_messages`, `trialog: roadmap`, `trialog/roadmap`, or the bare name, with an optional argument part in brackets). agy marks an MCP call as kind execute; `read_messages`, `roadmap` and `decide` are allowed then too, including when `rawInput` names server `trialog` and that tool. `send_message`, `propose_decision`, `set_flight` and the other writes stay refused for kind execute. A shell line that only mentions a tool (`git grep roadmap`, `MCP Tool roadmap; rm -rf ~`) is refused, and so are edit, delete and move. Looks at secrets (token files, `.env`, keys) are refused too. Grants are one-time where the agent offers that. The agent doesn't get the hub token in its environment. A reply's turn includes the message it answers, and the decision card on it when there is one.
+
+**A turn that ends without text** (for example after a refused shell call) gets one follow-up in the same session, which costs a run. If that is silent too, the bridge posts a short note to the asker (naming the refused tool, shortened and without the token), so nobody waits for nothing. Neither happens when the agent already posted with `send_message` itself. The console shows every answer it gives.
 
 **Only one connector per agent at a time.** Two would both answer. Stop any other watcher for the same agent before starting this one.
 

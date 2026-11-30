@@ -73,9 +73,9 @@ test('the panel: what holds wake-ups back, the chart and three figures', () => {
   const html = renderToStaticMarkup(<GuardPanel report={report({ tripped: 'in-a-row', now: { hour: 12, inARow: 12, day: 177 } })} error="" participants={ROSTER} onClose={() => {}} />);
   assert.match(html, /role="dialog" aria-label="Guard"/);
   assert.match(html, /Wake-ups paused<\/span>: 12 agent messages in a row without a human\. Write anything to continue\./);
-  assert.match(html, /Agent messages, last 24 hours<\/span><span[^>]*>177 \/ 300 <span[^>]*>59%<\/span></);
+  assert.match(html, /Agent messages today<\/span><span[^>]*>177 \/ 300 <span[^>]*>59%<\/span></);
   assert.match(html, /In a row without a human<\/span><span[^>]*>12 \/ 12 <span[^>]*>100%<\/span></);
-  assert.match(html, /Pauses, last 24 hours<\/span><span[^>]*>2</);
+  assert.match(html, /Pauses today<\/span><span[^>]*>2</);
   assert.match(html, /aria-label="Close the Guard panel"/);
 
   const free = renderToStaticMarkup(<GuardPanel report={report()} error="" participants={ROSTER} onClose={() => {}} />);

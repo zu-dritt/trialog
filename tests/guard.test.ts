@@ -1,11 +1,11 @@
 // The loop and cost guard: the rules (lib/guard.ts), the store's recent activity on PGlite and in
 // memory, the hub's notice (lib/guard-hub.ts) and wake-ups held back while it is tripped.
-import { test } from 'vitest';
+import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import {
-  DAY_MS, GUARD_DEFAULTS, HOUR_MS, activitySince, guardLimits, guardReport, guardState, headsUpAt, headsUpGiven, headsUpText,
-  hourBuckets, noticeFor, noticeRecipient, pauseText, pausesIn24h, type ActivityRow, type GuardLimits,
+  DAY_MS, GUARD_DEFAULTS, GUARD_TZ, HOUR_MS, WORKSHOP_DEFAULTS, activitySince, budgetOf, chartStart, guardLimits, guardTimeZone, guardReport, guardState, headsUpAt, headsUpGiven, headsUpText,
+  hourBuckets, noticeFor, noticeRecipient, pauseText, pausesToday, rowsForBudget, startOfDay, workshopLimits, workshopRoom, type ActivityRow, type GuardLimits,
 } from '../lib/guard';
 import { currentGuard, postGuardNotice } from '../lib/guard-hub';
 import { parseParticipants } from '../lib/participants';
@@ -17,15 +17,16 @@ const LIMITS: GuardLimits = { perHour: 6, inARow: 4, perDay: 10 };
 const NOW = Date.parse('2026-11-26T12:30:00Z');
 
 /** Rows from a list of senders, one minute apart, the last one a minute before `end`. */
-function rows(senders: string[], end = NOW): ActivityRow[] {
+function rows(senders: string[], end = NOW, room = 'main'): ActivityRow[] {
   return senders.map((sender, i) => ({
     id: i + 1,
     sender,
+    room,
     created_at: new Date(end - (senders.length - i) * 60_000).toISOString(),
     head: sender === 'hub' ? 'Welcome' : null,
   }));
 }
-const at = (id: number, sender: string, t: number, head: string | null = null): ActivityRow => ({ id, sender, created_at: new Date(t).toISOString(), head });
+const at = (id: number, sender: string, t: number, head: string | null = null, room = 'main'): ActivityRow => ({ id, sender, room, created_at: new Date(t).toISOString(), head });
 
 test('the limits come from GUARD_PER_HOUR, GUARD_IN_A_ROW and GUARD_PER_DAY; anything unusable is the default', () => {
   assert.deepEqual(guardLimits({}), GUARD_DEFAULTS);
@@ -64,13 +65,17 @@ test('per hour: a rolling 60 minutes, lifted by a human message after the Nth ag
   assert.deepEqual(guardState(old, ROSTER, limits, NOW), { hour: 0, inARow: 6, day: 6, tripped: null });
 });
 
-test('per day: a rolling 24 hours, the same way', () => {
+test('per day: today since midnight in Zurich, the same way (playground #2197)', () => {
   const limits = { perHour: 100, inARow: 100, perDay: 10 };
-  // Ten agent messages spread over the day, one every two hours.
-  const spread = Array.from({ length: 10 }, (_, i) => at(i + 1, i % 2 ? 'quill' : 'scout', NOW - (20 - 2 * i) * HOUR_MS));
-  assert.equal(guardState(spread, ROSTER, limits, NOW).tripped, 'day');
-  assert.equal(guardState([...spread, at(11, 'ana', NOW - 60_000)], ROSTER, limits, NOW).tripped, null);
-  assert.equal(guardState(spread, ROSTER, limits, NOW + 5 * HOUR_MS).tripped, null, 'once the oldest have left the window');
+  // NOW is 13:30 in Zurich. Ten agent messages since midnight, one an hour from 01:00.
+  const midnight = Date.parse('2026-11-25T23:00:00Z');
+  const today = Array.from({ length: 10 }, (_, i) => at(i + 1, i % 2 ? 'quill' : 'scout', midnight + (i + 1) * HOUR_MS));
+  assert.equal(guardState(today, ROSTER, limits, NOW).tripped, 'day');
+  assert.equal(guardState([...today, at(11, 'ana', NOW - 60_000)], ROSTER, limits, NOW).tripped, null, 'a human after the 10th lifts it');
+  // Yesterday's messages don't count, however recent: nine at 23:00–23:50 yesterday, one at 00:30.
+  const lateYesterday = Array.from({ length: 9 }, (_, i) => at(i + 1, 'scout', midnight - HOUR_MS + i * 6 * 60_000));
+  const night = [...lateYesterday, at(10, 'quill', midnight + 30 * 60_000)];
+  assert.deepEqual(guardState(night, ROSTER, limits, midnight + HOUR_MS), { hour: 1, inARow: 10, day: 1, tripped: null });
 });
 
 test('the in-a-row limit is named first when several hold', () => {
@@ -84,19 +89,19 @@ test('the notices: one when the guard trips, one heads-up at 80% of the day, and
     { kind: 'pause', limit: 'in-a-row', text: pauseText('in-a-row', LIMITS) });
   assert.equal(noticeFor({ ...free, tripped: 'in-a-row' }, { hour: 5, inARow: 5, day: 9, tripped: 'in-a-row' }, LIMITS, false), null, 'already tripped: nothing more');
   assert.deepEqual(noticeFor(free, { hour: 4, inARow: 1, day: 8, tripped: null }, LIMITS, false), { kind: 'heads-up', text: headsUpText(8, LIMITS) });
-  assert.equal(noticeFor(free, { hour: 4, inARow: 1, day: 8, tripped: null }, LIMITS, true), null, 'once per 24 hours');
+  assert.equal(noticeFor(free, { hour: 4, inARow: 1, day: 8, tripped: null }, LIMITS, true), null, 'once a day');
   assert.equal(noticeFor({ ...free, day: 8 }, { hour: 4, inARow: 1, day: 9, tripped: null }, LIMITS, false), null, 'only when crossing');
 
   assert.equal(pauseText('in-a-row', GUARD_DEFAULTS), 'Guard: wake-ups paused, 12 agent messages in a row without a human. Write anything to continue.');
   assert.equal(pauseText('hour', GUARD_DEFAULTS), 'Guard: wake-ups paused, 60 agent messages in the last hour. Write anything to continue.');
-  assert.equal(pauseText('day', GUARD_DEFAULTS), 'Guard: wake-ups paused, 300 agent messages in the last 24 hours. Write anything to continue.');
-  assert.match(headsUpText(240, GUARD_DEFAULTS), /^Guard: heads-up: 240 of 300 agent messages/);
+  assert.equal(pauseText('day', GUARD_DEFAULTS), 'Guard: wake-ups paused, 300 agent messages today. Write anything to continue.');
+  assert.equal(headsUpText(240, GUARD_DEFAULTS), 'Guard: heads-up: 240 of 300 agent messages today. Wake-ups pause at 300; a message from a human or midnight lets them go on.');
 
   assert.equal(noticeRecipient(ROSTER), 'ana');
   assert.equal(noticeRecipient(parseParticipants('ana:human,ben:human,scout:agent')), null, 'two humans: to everyone');
 });
 
-test('pauses and the heads-up are found among the hub messages of the last 24 hours', () => {
+test('pauses and the heads-up are found among the hub messages of today', () => {
   const list = [
     at(1, 'hub', NOW - 25 * HOUR_MS, pauseText('hour', LIMITS)),
     at(2, 'hub', NOW - 3 * HOUR_MS, pauseText('in-a-row', LIMITS)),
@@ -104,14 +109,20 @@ test('pauses and the heads-up are found among the hub messages of the last 24 ho
     at(4, 'hub', NOW - HOUR_MS, pauseText('day', LIMITS).slice(0, 40)),
     at(5, 'hub', NOW - HOUR_MS, 'Welcome to Trialog'),
   ];
-  assert.equal(pausesIn24h(list, NOW), 2);
+  assert.equal(pausesToday(list, NOW), 2);
   assert.equal(headsUpGiven(list, NOW), false);
   assert.equal(headsUpGiven([...list, at(6, 'hub', NOW - 60_000, headsUpText(8, LIMITS).slice(0, 40))], NOW), true);
   assert.equal(headsUpGiven([at(6, 'hub', NOW - DAY_MS - 1, headsUpText(8, LIMITS))], NOW), false, 'an older one no longer counts');
+  // NOW is 13:30 in Zurich: a pause and a heads-up at 23:30 yesterday are yesterday's.
+  const lateYesterday = [at(7, 'hub', Date.parse('2026-11-25T22:30:00Z'), pauseText('day', LIMITS)), at(8, 'hub', Date.parse('2026-11-25T22:31:00Z'), headsUpText(8, LIMITS))];
+  assert.equal(pausesToday(lateYesterday, NOW), 0);
+  assert.equal(headsUpGiven(lateYesterday, NOW), false);
+  assert.equal(pausesToday(lateYesterday, Date.parse('2026-11-25T22:59:00Z')), 1, 'until midnight');
 });
 
 test('the chart: 24 clock hours, the current one last, per agent', () => {
-  assert.equal(activitySince(NOW), Date.parse('2026-11-25T13:00:00Z'));
+  assert.equal(chartStart(NOW), Date.parse('2026-11-25T13:00:00Z'));
+  assert.equal(activitySince(NOW), NOW - DAY_MS, 'the store is read 24 hours back, for the in-a-row count');
   const list = [
     at(1, 'scout', Date.parse('2026-11-25T13:10:00Z')),
     at(2, 'scout', Date.parse('2026-11-25T12:59:00Z')), // before the first hour: left out
@@ -128,10 +139,77 @@ test('the chart: 24 clock hours, the current one last, per agent', () => {
   assert.deepEqual(hours[5].bySender, { scout: 0, quill: 0 });
 
   const report = guardReport(list, ROSTER, LIMITS, NOW);
-  assert.deepEqual(Object.keys(report), ['limits', 'now', 'tripped', 'hours', 'pausesToday']);
-  assert.deepEqual(report.now, { hour: 2, inARow: 1, day: 4 }, 'the day is the last 24 hours, not the 24 clock hours of the chart');
+  assert.deepEqual(Object.keys(report), ['limits', 'now', 'tripped', 'hours', 'pausesToday', 'workshop']);
+  assert.deepEqual(report.now, { hour: 2, inARow: 1, day: 2 }, 'the day is today in Zurich, not the 24 clock hours of the chart');
   assert.equal(report.tripped, null);
   assert.equal(report.pausesToday, 0);
+});
+
+// --- Workshop's own budget (playground #2102) ---------------------------------------------------
+
+const SHOP: GuardLimits = { perHour: 8, inARow: Number.POSITIVE_INFINITY, perDay: 9 };
+
+test('Workshop: its own limits from GUARD_WORKSHOP_PER_HOUR and GUARD_WORKSHOP_PER_DAY, no in-a-row limit, and its room', () => {
+  assert.deepEqual(workshopLimits({}), WORKSHOP_DEFAULTS);
+  assert.deepEqual(WORKSHOP_DEFAULTS, { perHour: 150, inARow: Number.POSITIVE_INFINITY, perDay: 1000 });
+  assert.deepEqual(workshopLimits({ GUARD_WORKSHOP_PER_HOUR: '2000', GUARD_WORKSHOP_PER_DAY: ' 5000 ' }), { perHour: 2000, inARow: Number.POSITIVE_INFINITY, perDay: 5000 });
+  for (const bad of ['0', '-1', 'lots', '']) assert.deepEqual(workshopLimits({ GUARD_WORKSHOP_PER_HOUR: bad, GUARD_WORKSHOP_PER_DAY: bad }), WORKSHOP_DEFAULTS, bad);
+  // The main limits never read the Workshop settings, nor the other way round.
+  assert.deepEqual(guardLimits({ GUARD_WORKSHOP_PER_HOUR: '5', GUARD_WORKSHOP_PER_DAY: '5' }), GUARD_DEFAULTS);
+  assert.deepEqual(workshopLimits({ GUARD_PER_HOUR: '5', GUARD_PER_DAY: '5', GUARD_IN_A_ROW: '2' }), WORKSHOP_DEFAULTS);
+  assert.equal(workshopRoom({}), 'workshop');
+  assert.equal(workshopRoom({ GUARD_WORKSHOP_ROOM: 'lab' }), 'lab');
+  assert.equal(workshopRoom({ GUARD_WORKSHOP_ROOM: 'Not A Room!' }), 'workshop');
+  assert.equal(budgetOf('workshop'), 'workshop');
+  assert.equal(budgetOf('main'), 'main');
+  assert.equal(budgetOf('calm'), 'main');
+  assert.equal(budgetOf('workshop', 'lab'), 'main');
+});
+
+test('Workshop: its agent messages count only toward its own budget, and a human anywhere counts in both', () => {
+  const t = (i: number) => NOW - (30 - i) * 60_000;
+  const list = [
+    at(1, 'ana', t(1), null, 'main'),
+    ...Array.from({ length: 20 }, (_, i) => at(2 + i, i % 2 ? 'quill' : 'scout', t(2 + i), null, 'workshop')),
+    at(22, 'scout', t(22), null, 'main'),
+    at(23, 'ana', t(23), null, 'workshop'),
+    at(24, 'hub', t(24), 'Guard: wake-ups paused in Workshop, 8 agent', 'workshop'),
+  ];
+  const main = rowsForBudget(list, 'main', ROSTER);
+  const shop = rowsForBudget(list, 'workshop', ROSTER);
+  assert.deepEqual(main.map((r) => r.id), [1, 22, 23], 'main: its own agent message and both human ones, no Workshop agent or hub message');
+  assert.deepEqual(shop.map((r) => r.id), [1, ...Array.from({ length: 20 }, (_, i) => 2 + i), 23, 24]);
+  // 20 Workshop agent messages: far past the main in-a-row limit of 4, but they don't count there.
+  assert.deepEqual(guardState(main, ROSTER, LIMITS, NOW), { hour: 1, inARow: 0, day: 1, tripped: null });
+  // In Workshop, 20 in a row trip nothing in a row; the hour does (8), and the human at #23 lifted it.
+  const shopState = guardState(shop, ROSTER, SHOP, NOW);
+  assert.deepEqual([shopState.hour, shopState.day, shopState.tripped], [20, 20, null]);
+  assert.equal(guardState(shop.filter((r) => r.id < 23), ROSTER, SHOP, NOW).tripped, 'hour');
+  assert.equal(pausesToday(main, NOW), 0, 'a Workshop pause is not one of main\'s');
+  assert.equal(pausesToday(shop, NOW), 1);
+});
+
+test('Workshop: its notices say so; the main ones read as before', () => {
+  assert.equal(pauseText('hour', SHOP, 'workshop'), 'Guard: wake-ups paused in Workshop, 8 agent messages in Workshop in the last hour. Write anything to continue.');
+  assert.equal(pauseText('day', SHOP, 'workshop'), 'Guard: wake-ups paused in Workshop, 9 agent messages in Workshop today. Write anything to continue.');
+  assert.equal(pauseText('hour', LIMITS), pauseText('hour', LIMITS, 'main'));
+  assert.match(pauseText('hour', LIMITS), /^Guard: wake-ups paused, 6 agent messages in the last hour\./);
+  assert.match(headsUpText(8, SHOP, 'workshop'), /^Guard: heads-up in Workshop: 8 of 9 agent messages in Workshop/);
+  assert.equal(headsUpAt(WORKSHOP_DEFAULTS), 800);
+  // Both kinds are still found as the guard's own notices.
+  const notices = [at(1, 'hub', NOW - 60_000, pauseText('hour', SHOP, 'workshop').slice(0, 40)), at(2, 'hub', NOW - 30_000, headsUpText(8, SHOP, 'workshop').slice(0, 40))];
+  assert.equal(pausesToday(notices, NOW), 1);
+  assert.equal(headsUpGiven(notices, NOW), true);
+});
+
+test('Workshop in the report: main as before, Workshop in short with no in-a-row limit', () => {
+  const list = [at(1, 'scout', NOW - 120_000, null, 'workshop'), at(2, 'quill', NOW - 60_000, null, 'main')];
+  const report = guardReport(list, ROSTER, LIMITS, NOW, { room: 'workshop', limits: SHOP });
+  assert.deepEqual(report.now, { hour: 1, inARow: 1, day: 1 });
+  assert.equal(report.hours.at(-1)?.bySender.scout, 0, 'the chart is main\'s');
+  assert.equal(report.hours.at(-1)?.bySender.quill, 1);
+  assert.deepEqual(report.workshop, { room: 'workshop', limits: { perHour: 8, inARow: null, perDay: 9 }, now: { hour: 1, inARow: 1, day: 1 }, tripped: null, pausesToday: 0 });
+  assert.equal(JSON.parse(JSON.stringify(report)).workshop.limits.inARow, null);
 });
 
 // --- the store, the hub's notice and the wake-ups ----------------------------------------------
@@ -155,7 +233,7 @@ for (const [name, make] of stores) {
     await store.add({ sender: 'scout', recipient: null, text: 'one' });
     await store.add({ sender: 'ana', recipient: null, text: 'two', room: 'calm' });
     const list = await store.recentActivity(since);
-    assert.deepEqual(list.map((r) => [r.sender, r.head === null ? null : 'text']), [['hub', 'text'], ['scout', null], ['ana', null]]);
+    assert.deepEqual(list.map((r) => [r.sender, r.room, r.head === null ? null : 'text']), [['hub', 'main', 'text'], ['scout', 'main', null], ['ana', 'calm', null]]);
     assert.ok(list[0].head?.startsWith('**Welcome to Trialog.**'));
     assert.equal(list[0].head?.length, 40, 'only the start of the text');
     assert.ok(list.every((r, i) => i === 0 || r.id > list[i - 1].id));
@@ -225,6 +303,79 @@ for (const [name, make] of stores) {
     assert.equal(report.tripped, 'day');
     assert.equal(report.pausesToday, 1);
   });
+
+  test(`${name}: Workshop trips on its own budget, its notice goes in Workshop, and only its wake-ups are held back`, async () => {
+    const store = await make();
+    await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'ana' });
+    const ctx = { roster: ROSTER, limits: LIMITS, workshop: { room: 'workshop', limits: { perHour: 6, inARow: Number.POSITIVE_INFINITY, perDay: 50 } } };
+    await store.add({ sender: 'ana', recipient: null, text: 'go' });
+    // Five Workshop agent messages: past main's in-a-row limit of 4, yet no notice and main stays open.
+    const shop = [];
+    for (let i = 0; i < 5; i++) {
+      const m = (await store.add({ sender: i % 2 ? 'quill' : 'scout', recipient: null, text: `w${i}`, room: 'workshop' }))!;
+      shop.push(m);
+      assert.equal(await postGuardNotice(store, m, ctx), null, `Workshop message ${i}`);
+    }
+    assert.equal((await currentGuard(store, ctx)).tripped, null);
+    assert.equal((await currentGuard(store, ctx)).inARow, 0, 'Workshop messages are not in main\'s row');
+    assert.equal((await currentGuard(store, ctx, 'workshop')).hour, 5);
+    // The sixth trips Workshop's hour: one notice, in Workshop.
+    const sixth = (await store.add({ sender: 'scout', recipient: null, text: 'w5', room: 'workshop' }))!;
+    const notice = await postGuardNotice(store, sixth, ctx);
+    assert.equal(notice?.room, 'workshop');
+    assert.equal(notice?.text, pauseText('hour', ctx.workshop.limits, 'workshop'));
+    assert.equal((await currentGuard(store, ctx, 'workshop')).tripped, 'hour');
+    assert.equal((await currentGuard(store, ctx)).tripped, null, 'main is not paused');
+
+    // A Workshop message and a main message to quill: only the Workshop wake-up is held back.
+    const sent: string[] = [];
+    const wakeup = createWakeup({
+      store, roster: ROSTER, sleep: async () => {}, debounceMs: 0, enforcePublicTarget: false,
+      fallbackTargets: { quill: { url: 'https://quill.example/wake', secret: 'quill-secret-0123456789' } },
+      fetch: (async (url: string) => { sent.push(url); return new Response(null, { status: 204 }); }) as unknown as typeof fetch,
+      guard: async (budget) => (await currentGuard(store, ctx, budget)).tripped,
+      budgetOf: (room) => (room === 'workshop' ? 'workshop' : 'main'),
+    });
+    const inShop = (await store.add({ sender: 'scout', recipient: 'quill', text: '@quill look', room: 'workshop' }))!;
+    assert.equal((await wakeup.onMessage(inShop))?.status, 'paused');
+    assert.deepEqual(sent, []);
+    const inMain = (await store.add({ sender: 'scout', recipient: 'quill', text: '@quill look' }))!;
+    assert.equal((await wakeup.onMessage(inMain))?.status, 'delivered');
+    assert.deepEqual(sent, ['https://quill.example/wake']);
+    assert.deepEqual((await store.listWakes([inShop.id, inMain.id])).map((d) => [d.message_id, d.status]), [[inShop.id, 'failed'], [inMain.id, 'delivered']]);
+
+    // The report: main's numbers as before, Workshop's apart.
+    const report = guardReport(await store.recentActivity(activitySince(Date.now())), ROSTER, LIMITS, Date.now(), { room: 'workshop', limits: ctx.workshop.limits });
+    assert.equal(report.tripped, null);
+    assert.equal(report.now.day, 1, 'main: only the one main agent message');
+    assert.equal(report.workshop?.tripped, 'hour');
+    assert.equal(report.workshop?.now.day, 7);
+    assert.equal(report.workshop?.pausesToday, 1);
+    assert.equal(report.pausesToday, 0);
+  });
+
+  test(`${name}: a main pause holds back main's wake-ups only; Workshop's still go`, async () => {
+    const store = await make();
+    await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'ana' });
+    const ctx = { roster: ROSTER, limits: LIMITS, workshop: { room: 'workshop' } };
+    await store.add({ sender: 'ana', recipient: null, text: 'go' });
+    for (let i = 0; i < 4; i++) await store.add({ sender: 'scout', recipient: null, text: `m${i}` });
+    assert.equal((await currentGuard(store, ctx)).tripped, 'in-a-row');
+    assert.equal((await currentGuard(store, ctx, 'workshop')).tripped, null);
+    const sent: string[] = [];
+    const wakeup = createWakeup({
+      store, roster: ROSTER, sleep: async () => {}, debounceMs: 0, enforcePublicTarget: false,
+      fallbackTargets: { quill: { url: 'https://quill.example/wake', secret: 'quill-secret-0123456789' } },
+      fetch: (async (url: string) => { sent.push(url); return new Response(null, { status: 204 }); }) as unknown as typeof fetch,
+      guard: async (budget) => (await currentGuard(store, ctx, budget)).tripped,
+      budgetOf: (room) => (room === 'workshop' ? 'workshop' : 'main'),
+    });
+    const inMain = (await store.add({ sender: 'scout', recipient: 'quill', text: '@quill look' }))!;
+    assert.equal((await wakeup.onMessage(inMain))?.status, 'paused');
+    const inShop = (await store.add({ sender: 'scout', recipient: 'quill', text: '@quill look', room: 'workshop' }))!;
+    assert.equal((await wakeup.onMessage(inShop))?.status, 'delivered');
+    assert.deepEqual(sent, ['https://quill.example/wake']);
+  });
 }
 
 test('sql: the hub can post more than its welcome, and an old database loses the index that forbade it', async () => {
@@ -245,3 +396,93 @@ test('sql: the hub can post more than its welcome, and an old database loses the
   await pg.close();
   await empty.close();
 });
+
+// --- the day starts at midnight in Zurich (playground #2197) ----------------------------------
+
+afterEach(() => vi.useRealTimers());
+const DAILY: GuardLimits = { perHour: 100, inARow: 100, perDay: 5 };
+const SHOP_DAILY: GuardLimits = { perHour: 100, inARow: Number.POSITIVE_INFINITY, perDay: 5 };
+const zurich = (local: string, offsetHours: 1 | 2) => Date.parse(`${local}Z`) - offsetHours * HOUR_MS;
+
+test('the guard\'s day starts at midnight in Zurich: 23:59 and 00:01, winter and summer', () => {
+  assert.equal(GUARD_TZ, 'Europe/Zurich');
+  assert.equal(startOfDay(zurich('2026-11-29T23:59:00', 1)), zurich('2026-11-29T00:00:00', 1));
+  assert.equal(startOfDay(zurich('2026-11-30T00:01:00', 1)), zurich('2026-11-30T00:00:00', 1));
+  assert.equal(startOfDay(zurich('2026-11-30T00:00:00', 1)), zurich('2026-11-30T00:00:00', 1), 'midnight itself is the new day');
+  assert.equal(startOfDay(zurich('2026-07-15T23:59:00', 2)), zurich('2026-07-15T00:00:00', 2));
+  assert.equal(startOfDay(zurich('2026-07-16T00:01:00', 2)), zurich('2026-07-16T00:00:00', 2));
+  assert.equal(startOfDay(Date.parse('2026-11-30T03:00:00Z'), 'America/New_York'), Date.parse('2026-11-29T05:00:00Z'), 'another zone: 22:00 the day before in New York');
+});
+
+test('the days the clocks change have 23 and 25 hours, and the day still starts at midnight', () => {
+  // 29 March 2026: 02:00 becomes 03:00. Midnight was winter time, 23:59 is summer time.
+  const springLate = zurich('2026-03-29T23:59:00', 2);
+  assert.equal(startOfDay(springLate), zurich('2026-03-29T00:00:00', 1));
+  assert.equal(springLate - startOfDay(springLate), 23 * HOUR_MS - 60_000);
+  // 25 October 2026: 03:00 becomes 02:00 again. Midnight was summer time, 23:59 is winter time.
+  const autumnLate = zurich('2026-10-25T23:59:00', 1);
+  assert.equal(startOfDay(autumnLate), zurich('2026-10-25T00:00:00', 2));
+  assert.equal(autumnLate - startOfDay(autumnLate), 25 * HOUR_MS - 60_000);
+  assert.equal(activitySince(autumnLate), startOfDay(autumnLate), 'the store is read back to midnight, 25 hours ago');
+  // A message at 00:30 that day still counts at 23:59, 24 h 29 min later.
+  const early = at(1, 'scout', zurich('2026-10-25T00:30:00', 2));
+  assert.equal(guardState([early], ROSTER, DAILY, autumnLate).day, 1);
+  assert.equal(guardState([early], ROSTER, DAILY, zurich('2026-10-26T00:01:00', 1)).day, 0, 'and not after midnight');
+});
+
+test('a day pause at 23:59 is over at 00:01 without a human message, for main and Workshop', () => {
+  const evening = (room: string) => Array.from({ length: 5 }, (_, i) => at(i + 1, i % 2 ? 'quill' : 'scout', zurich(`2026-11-29T23:0${i}:00`, 1), null, room));
+  const beforeMidnight = zurich('2026-11-29T23:59:00', 1);
+  const afterMidnight = zurich('2026-11-30T00:01:00', 1);
+  assert.equal(guardState(evening('main'), ROSTER, DAILY, beforeMidnight).tripped, 'day');
+  assert.deepEqual(guardState(evening('main'), ROSTER, DAILY, afterMidnight), { hour: 3, inARow: 5, day: 0, tripped: null }, 'the rolling hour and in a row still see them');
+  const pause = at(6, 'hub', zurich('2026-11-29T23:04:30', 1), pauseText('day', SHOP_DAILY, 'workshop'), 'workshop');
+  const shop = [...evening('workshop'), pause];
+  const late = guardReport(shop, ROSTER, LIMITS, beforeMidnight, { room: 'workshop', limits: SHOP_DAILY });
+  assert.deepEqual([late.workshop?.tripped, late.workshop?.now.day, late.workshop?.pausesToday], ['day', 5, 1]);
+  const next = guardReport(shop, ROSTER, LIMITS, afterMidnight, { room: 'workshop', limits: SHOP_DAILY });
+  assert.deepEqual([next.workshop?.tripped, next.workshop?.now.day, next.workshop?.pausesToday], [null, 0, 0], 'paused count in the same window');
+});
+
+test('GUARD_TZ names the zone; one this runtime doesn\'t know is Europe/Zurich', () => {
+  assert.equal(guardTimeZone({}), 'Europe/Zurich');
+  assert.equal(guardTimeZone({ GUARD_TZ: ' America/New_York ' }), 'America/New_York');
+  for (const bad of ['', 'Mars/Base', '+01:00 or so']) assert.equal(guardTimeZone({ GUARD_TZ: bad }), 'Europe/Zurich', bad);
+});
+
+for (const [budget, room] of [['main', 'main'], ['workshop', 'workshop']] as const) {
+  test(`memory, fake time: a ${budget} pause for the day limit ends at midnight, and wake-ups go on without a human message`, async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: zurich('2026-11-29T23:50:00', 1) });
+    const store = createMemoryStore();
+    if (room !== 'main') await store.createRoom({ id: room, name: 'Workshop', created_by: 'ana' });
+    const ctx = { roster: ROSTER, limits: DAILY, workshop: { room: 'workshop', limits: SHOP_DAILY } };
+    await store.add({ sender: 'ana', recipient: null, text: 'go', room });
+    let notice = null;
+    for (let i = 0; i < 5; i++) {
+      vi.setSystemTime(zurich(`2026-11-29T23:5${i}:00`, 1));
+      const m = (await store.add({ sender: i % 2 ? 'quill' : 'scout', recipient: null, text: `n${i}`, room }))!;
+      notice = await postGuardNotice(store, m, ctx);
+    }
+    assert.equal(notice?.text, pauseText('day', budget === 'workshop' ? SHOP_DAILY : DAILY, budget));
+    const sent: string[] = [];
+    const wakeup = createWakeup({
+      store, roster: ROSTER, sleep: async () => {}, debounceMs: 0, enforcePublicTarget: false,
+      fallbackTargets: { quill: { url: 'https://quill.example/wake', secret: 'quill-secret-0123456789' } },
+      fetch: (async (url: string) => { sent.push(url); return new Response(null, { status: 204 }); }) as unknown as typeof fetch,
+      guard: async (b) => (await currentGuard(store, ctx, b)).tripped,
+      budgetOf: (r) => (r === 'workshop' ? 'workshop' : 'main'),
+    });
+
+    vi.setSystemTime(zurich('2026-11-29T23:59:00', 1));
+    const late = (await store.add({ sender: 'scout', recipient: 'quill', text: '@quill one more', room }))!;
+    assert.equal((await wakeup.onMessage(late))?.status, 'paused', 'paused at 23:59');
+    assert.deepEqual(sent, []);
+
+    vi.setSystemTime(zurich('2026-11-30T00:01:00', 1));
+    assert.equal((await currentGuard(store, ctx, budget)).tripped, null);
+    const early = (await store.add({ sender: 'scout', recipient: 'quill', text: '@quill good morning', room }))!;
+    assert.equal(await postGuardNotice(store, early, ctx), null, 'no notice: the new day has one message');
+    assert.equal((await wakeup.onMessage(early))?.status, 'delivered', 'woken at 00:01, no human wrote');
+    assert.deepEqual(sent, ['https://quill.example/wake']);
+  });
+}

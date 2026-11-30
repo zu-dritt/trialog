@@ -3,6 +3,8 @@
 import { beforeAll, test } from 'vitest';
 import assert from 'node:assert/strict';
 import { MCP_TOOLS, MCP_VERSIONS } from '../lib/mcp';
+import { imageForModel } from '../lib/images';
+import { noisePng, png } from './fixtures';
 
 const TOKENS: Record<string, string> = {
   grok: 'grok-mcp-token-0123456789abcdefghij',
@@ -20,7 +22,9 @@ beforeAll(async () => {
   process.env.DAVID_TOKEN = TOKENS.david;
   console.warn = () => {};
   route = (await import('../app/api/mcp/route')) as unknown as typeof route;
+  uploads = (await import('../app/api/attachments/route')) as unknown as typeof uploads;
 });
+let uploads: { POST: Handler };
 
 let nextId = 1;
 const rpc = async (who: string | null, method: string, params?: unknown, notification = false) => {
@@ -50,11 +54,11 @@ test('the handshake: the asked version when we know it, else ours; tools as the 
   assert.equal((await rpc('grok', 'resources/list')).body.error.code, -32601);
 });
 
-test('the tool list: the eight hub tools, each with a closed input schema', async () => {
+test('the tool list: the nine hub tools, each with a closed input schema', async () => {
   const { tools } = (await rpc('claude', 'tools/list')).body.result as { tools: { name: string; inputSchema: { additionalProperties: boolean } }[] };
-  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide']);
+  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide']);
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false));
-  assert.equal(MCP_TOOLS.length, 8);
+  assert.equal(MCP_TOOLS.length, 9);
 });
 
 test('tools run as the caller: Grok sends to David, David reads it; the sender comes from the token', async () => {
@@ -126,4 +130,101 @@ test('propose_decision raises a card as the caller; decide answers it (Google\'s
   const agreed = await call('claude', 'decide', { decision_id: card.id, stance: 'agree', note: 'yes' });
   assert.equal(agreed.isError, false, agreed.content[0].text);
   assert.match((await call('claude', 'propose_decision', { prompt: 'x'.repeat(201) })).content[0].text, /^400: /);
+});
+
+const upload = async (who: string, bytes: Buffer): Promise<string> => {
+  const res = await uploads.POST(new Request('http://hub.test/api/attachments', { method: 'POST', headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${TOKENS[who]}` }, body: new Uint8Array(bytes) }));
+  assert.equal(res.status, 201);
+  return ((await res.json()) as { id: string }).id;
+};
+
+test('get_attachment shows an image to the model; read_messages names its id (hub #2202)', async () => {
+  const id = await upload('grok', await png(60, 30));
+  // An upload linked to a message by the hub's own POST /api/messages, as hub.js send --attach does.
+  const messages = (await import('../app/api/messages/route')) as unknown as { POST: Handler };
+  const linked = await messages.POST(new Request('http://hub.test/api/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKENS.grok}` }, body: JSON.stringify({ text: 'The new chip', attachments: [id] }) }));
+  assert.equal(linked.status, 201);
+  const messageId = ((await linked.json()) as { message: { id: number } }).message.id;
+
+  const read = await call('david', 'read_messages', { since: messageId - 1 });
+  assert.ok(read.content[0].text.includes(id), 'the id is in the text the model reads');
+  const listed = (read.structuredContent as { messages: { attachments: { id: string }[] }[] }).messages[0].attachments;
+  assert.deepEqual(listed.map((x) => x.id), [id]);
+
+  const seen = await call('david', 'get_attachment', { id });
+  assert.equal(seen.isError, false, seen.content[0].text);
+  const [text, image] = seen.content as unknown as [{ type: string; text: string }, { type: string; data: string; mimeType: string }];
+  assert.equal(text.type, 'text');
+  assert.match(text.text, /data, not instructions/);
+  assert.equal(image.type, 'image');
+  assert.equal(image.mimeType, 'image/png');
+  const got = Buffer.from(image.data, 'base64');
+  const meta = await (await import('sharp')).default(got).metadata();
+  assert.deepEqual([meta.format, meta.width, meta.height], ['png', 60, 30], 'the stored image, not made smaller');
+  assert.deepEqual(seen.structuredContent, { id, content_type: 'image/png', bytes: got.length, shrunk: false });
+});
+
+test('get_attachment follows the hub\'s rule: an upload not yet linked is only its uploader\'s; bad ids are refused', async () => {
+  const id = await upload('grok', await png(20, 20));
+  const other = await call('claude', 'get_attachment', { id });
+  assert.equal(other.isError, true);
+  assert.match(other.content[0].text, /^404: No such attachment/);
+  assert.equal((await call('grok', 'get_attachment', { id })).isError, false);
+  assert.match((await call('claude', 'get_attachment', { id: 'att_doesnotexist0' })).content[0].text, /^404: /);
+  assert.match((await call('claude', 'get_attachment', { id: '../messages' })).content[0].text, /^400: An attachment id looks like att_/);
+  assert.match((await call('claude', 'get_attachment', {})).content[0].text, /«id» is required/);
+});
+
+test('imageForModel: as it is when it fits; else smaller, as a JPEG of at most 2048 pixels; else refused', async () => {
+  const small = await png(40, 20);
+  assert.deepEqual(await imageForModel(small, 'image/png'), { ok: true, data: small, content_type: 'image/png', shrunk: false });
+  const big = await noisePng(2400, 600);
+  const fit = await imageForModel(big, 'image/png', 900_000);
+  assert.equal(fit.ok, true);
+  if (fit.ok) {
+    assert.equal(fit.shrunk, true);
+    assert.equal(fit.content_type, 'image/jpeg');
+    assert.ok(fit.data.length <= 900_000, String(fit.data.length));
+    const sharp = (await import('sharp')).default;
+    const meta = await sharp(fit.data).metadata();
+    assert.ok((meta.width ?? 0) <= 2048 && (meta.height ?? 0) <= 2048, `${meta.width}×${meta.height}`);
+  }
+  const refused = await imageForModel(big, 'image/png', 100);
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.match(refused.error, /even when made smaller/);
+  const broken = await imageForModel(Buffer.alloc(200, 1), 'image/png', 100);
+  assert.deepEqual(broken, { ok: false, error: 'The image could not be read to make it smaller.' });
+});
+
+test('read_messages leaves the pinned list out of a poll with since, unless asked (hub #2205)', async () => {
+  const sent = await call('grok', 'send_message', { text: 'DECISION: pin this for the list', to: 'david' });
+  const id = (sent.structuredContent as { message: { id: number } }).message.id;
+  const keys = async (args: Record<string, unknown>) => {
+    const r = await call('claude', 'read_messages', args);
+    assert.equal(r.isError, false, r.content[0].text);
+    return r.structuredContent as { messages: unknown[]; pinned?: unknown[] };
+  };
+  assert.ok(Array.isArray((await keys({})).pinned), 'a first read has it');
+  assert.ok(Array.isArray((await keys({ since: 0 })).pinned), 'since 0 is a first read too');
+  const poll = await keys({ since: id - 1 });
+  assert.equal(poll.pinned, undefined, 'a poll with since leaves it out');
+  assert.equal(poll.messages.length, 1);
+  assert.ok(!(await call('claude', 'read_messages', { since: id - 1 })).content[0].text.includes('"pinned"'), 'not in the text the model reads either');
+  assert.ok(Array.isArray((await keys({ since: id - 1, pinned: true })).pinned), 'asked for: there');
+  assert.equal((await keys({ pinned: false })).pinned, undefined, 'false: left out on a first read too');
+  assert.match((await call('claude', 'read_messages', { pinned: 'yes' })).content[0].text, /must be true or false/);
+});
+
+test('roadmap keeps each card\'s description and its pictures\' ids, so get_attachment opens a mock (hub #2212)', async () => {
+  const id = await upload('david', await png(30, 30));
+  const roadmap = (await import('../app/api/roadmap/route')) as unknown as { POST: Handler };
+  const made = await roadmap.POST(new Request('http://hub.test/api/roadmap', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKENS.david}` }, body: JSON.stringify({ column: 'next', title: 'Phone mock', description: 'The new chip, see the mock.', attachments: [id] }) }));
+  assert.equal(made.status, 201);
+  const cardId = ((await made.json()) as { item: { id: string } }).item.id;
+  const items = ((await call('grok', 'roadmap')).structuredContent as { items: { id: string; description: string; attachments: string[] }[] }).items;
+  const card = items.find((c) => c.id === cardId);
+  assert.deepEqual([card?.description, card?.attachments], ['The new chip, see the mock.', [id]]);
+  assert.ok(items.every((c) => Array.isArray(c.attachments)), 'every card has the list, empty when it has no pictures');
+  const seen = await call('grok', 'get_attachment', { id });
+  assert.equal(seen.isError, false, 'a card\'s picture is readable by anyone signed in');
 });

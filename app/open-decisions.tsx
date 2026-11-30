@@ -110,12 +110,15 @@ export function OpenDecisionChips({
   participants: _participants,
   onJump,
   onAgree,
+  refresh = 0,
 }: {
   api: ApiFn | null;
   me: Sender | null;
   participants?: readonly Participant[];
   onJump: (messageId: number, room: string) => void;
   onAgree: (cardId: string) => Promise<void>;
+  /** Changes when this page closed a card: the chip asks again at once, not at the next poll. */
+  refresh?: number;
 }) {
   const [listings, setListings] = useState<DecisionListing[]>([]);
   const [agreeing, setAgreeing] = useState<string | null>(null);
@@ -135,6 +138,8 @@ export function OpenDecisionChips({
     const poll = setInterval(() => { if (!document.hidden) void load(); }, OPEN_DECISIONS_POLL_MS);
     return () => clearInterval(poll);
   }, [load]);
+
+  useEffect(() => { if (refresh) void load(); }, [refresh, load]);
 
   if (!api || !me) return null;
   return (

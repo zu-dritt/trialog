@@ -4,13 +4,21 @@ import WebKit
 /// The hub itself, in a web view: everything the browser page does comes along. The app adds what a
 /// page can't: the token from the Keychain (handed to the page before it loads), Face ID in front of
 /// it, and push. Links to other sites open in Safari.
+///
+/// It opens the phone page (/m). A hub older than v0.4 has none (404): the app then opens the hub's
+/// own page at / instead, as it did before.
 struct HubView: UIViewRepresentable {
     let account: HubAccount
+    /// Whether the phone page is showing (true) or the hub's own page (false), after each page load.
+    var onPhonePage: (Bool) -> Void = { _ in }
+
+    /// The phone-first page (app/m). The desktop page stays at the hub's root.
+    static let phonePath = "m"
 
     /// The key the hub page keeps its token under (app/page.tsx, TOKEN_KEY).
     static let tokenKey = "collabHubToken"
 
-    func makeCoordinator() -> Coordinator { Coordinator(account: account) }
+    func makeCoordinator() -> Coordinator { Coordinator(account: account, onPhonePage: onPhonePage) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -28,15 +36,33 @@ struct HubView: UIViewRepresentable {
         view.allowsBackForwardNavigationGestures = true
         view.isOpaque = false
         view.backgroundColor = UIColor(red: 0.06, green: 0.07, blue: 0.08, alpha: 1)
-        view.scrollView.contentInsetAdjustmentBehavior = .automatic
+        // The pages pad themselves by the safe-area insets (viewport-fit=cover), so the web view adds none;
+        // with .automatic it added its own bottom inset, a dark band under the phone page's tab bar.
+        view.scrollView.contentInsetAdjustmentBehavior = .never
         #if DEBUG
         view.isInspectable = true
         #endif
-        view.load(URLRequest(url: account.hubURL))
+        view.load(URLRequest(url: Self.phoneURL(account.hubURL)))
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {}
+
+    /// The phone page of a hub: https://hub.example.com/m.
+    static func phoneURL(_ hub: URL) -> URL { hub.appending(path: phonePath) }
+
+    /// Whether `url` is the phone page (its path is /m, with or without a trailing slash or a query).
+    static func isPhonePage(_ url: URL?) -> Bool {
+        guard let path = url?.path else { return false }
+        return path == "/\(phonePath)" || path == "/\(phonePath)/"
+    }
+
+    /// Where to go instead when the hub answers the phone page with `status`: its own page at / when
+    /// it has no phone page (404, a hub older than v0.4); nil to keep what came.
+    static func fallback(for url: URL?, status: Int, hub: URL) -> URL? {
+        guard status == 404, isPhonePage(url), url?.host == hub.host else { return nil }
+        return hub
+    }
 
     /// Before the hub's own scripts run: put the token where the page looks for it, on the hub's own
     /// origin only. When you give the page another token (its own form, after «Switch token» or a
@@ -70,8 +96,14 @@ struct HubView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         let account: HubAccount
+        let onPhonePage: (Bool) -> Void
         private lazy var dictation = Dictation()
-        init(account: HubAccount) { self.account = account }
+        /// Set once the phone page was missing, so the hub's own page is never answered with another fallback.
+        private var fellBack = false
+        init(account: HubAccount, onPhonePage: @escaping (Bool) -> Void) {
+            self.account = account
+            self.onPhonePage = onPhonePage
+        }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             // Only the hub's own page may talk to the app.
@@ -80,6 +112,18 @@ struct HubView: UIViewRepresentable {
             if type == "token", let token = body["token"] as? String {
                 let cleaned = HubAccount.cleanToken(token)
                 if !cleaned.isEmpty { AccountStore.save(HubAccount(hubURL: account.hubURL, token: cleaned)) }
+            }
+            // The phone page's «Switch hub…» (app/m): the app confirms, forgets the hub and shows Setup.
+            if type == "switchHub" {
+                NotificationCenter.default.post(name: .trialogSwitchHub, object: nil)
+            }
+            // A light tap of the phone for an answer, a vote or a move (app/m/ui.tsx, haptic).
+            if type == "haptic" {
+                switch body["style"] as? String {
+                case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
+                case "warning": UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                default: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
             }
             if type == "dictate", let action = body["action"] as? String {
                 if action == "stop" { return dictation.stop() }
@@ -105,6 +149,24 @@ struct HubView: UIViewRepresentable {
             decisionHandler(url.scheme == "about" ? .allow : .cancel)
         }
 
+        /// A hub without the phone page answers /m with 404: open its own page instead, once.
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            let status = (response.response as? HTTPURLResponse)?.statusCode ?? 200
+            if response.isForMainFrame, !fellBack, let instead = HubView.fallback(for: response.response.url, status: status, hub: account.hubURL) {
+                fellBack = true
+                decisionHandler(.cancel)
+                webView.load(URLRequest(url: instead))
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        /// After each page load: tell the screen which page shows, so it offers its own «Switch hub»
+        /// only on the hub's own page (the phone page has one).
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            onPhonePage(HubView.isPhonePage(webView.url))
+        }
+
         /// The page's callback (app/dictation.ts, window.trialogDictation) with the words so far.
         nonisolated static func dictationCall(text: String, final: Bool, error: String?) -> String {
             let args: [Any] = [text, final, error ?? NSNull()]
@@ -117,4 +179,9 @@ struct HubView: UIViewRepresentable {
             origin.protocol == account.hubURL.scheme && origin.host == account.hubURL.host
         }
     }
+}
+
+extension Notification.Name {
+    /// The phone page's «Switch hub…» (app/m), which asks the app to confirm and forget this hub.
+    static let trialogSwitchHub = Notification.Name("trialogSwitchHub")
 }

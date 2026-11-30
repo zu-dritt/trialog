@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Example only. This file is not installed by the repo, and nothing here starts it.
+  It is a LaunchDaemon so the connector comes up at boot as macOS user trialoggoogle
+  and keeps running after that user logs out. Fill in every REPLACE, then install it
+  later, as root, only after Claude's bridge for the same agent is stopped.
+  See connectors/grok/README.md.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.trialog.grok</string>
+  <key>UserName</key><string>trialoggoogle</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>REPLACE: full path of node (which node)</string>
+    <string>REPLACE: full path of connectors/grok/main.ts</string>
+  </array>
+  <key>WorkingDirectory</key><string>REPLACE: the agent's working folder</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>REPLACE: trialoggoogle's home, for example /Users/trialoggoogle</string>
+    <key>GROK_HUB_URL</key><string>REPLACE: https://the-hub</string>
+    <key>GROK_HUB_TOKEN_FILE</key><string>REPLACE: a file that holds only the agent's hub token</string>
+    <key>GROK_ROOMS</key><string>main,workshop,brainstorm</string>
+    <key>GROK_AGENT</key><string>agy acp</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>REPLACE: /Users/trialoggoogle/.trialog-grok/daemon.out</string>
+  <key>StandardErrorPath</key><string>REPLACE: /Users/trialoggoogle/.trialog-grok/daemon.err</string>
+</dict>
+</plist>

@@ -46,7 +46,7 @@ test('the page shows the label wherever it showed the name', () => {
   noName(pollHtml, 'poll votes');
 
   const card: DecisionCard = {
-    id: 'decision_aaaabbbbccccdddd', message_id: 12, creator: 'claude', prompt: 'Ship it?', created_at: AT, agreed_at: null,
+    id: 'decision_aaaabbbbccccdddd', message_id: 12, creator: 'claude', prompt: 'Ship it?', created_at: AT, agreed_at: null, closed_at: null, closed_by: null, close_outcome: null, close_note: null,
     positions: [{ participant: 'david', stance: 'agree', note: null, updated_at: AT }],
   };
   const cardHtml = renderToStaticMarkup(<DecisionCardView card={card} me="grok" participants={ROSTER} />);

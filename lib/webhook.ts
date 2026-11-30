@@ -5,10 +5,13 @@
 //
 // Wake rule: a message from a human wakes every agent, whoever it is addressed to. A message
 // from an agent wakes only the agents it addresses (a message to everyone addresses every
-// agent), never the sender. Messages from the hub wake no one.
+// agent), never the sender. An agent whose «@name» is in the text of an agent's message is woken
+// too, whoever the message is addressed to (hub #2205). Messages from the hub wake no one, a
+// mention in them included.
 //
-// The loop and cost guard (lib/guard.ts) can hold wake-ups back. While it is tripped, the
-// wake-ups that come due are not sent: they are recorded as failed, with the reason, and so are
+// The loop and cost guard (lib/guard.ts) can hold wake-ups back. Each wake-up asks the budget of
+// its message's room (Workshop has its own, every other room shares the main one). While that
+// budget is tripped, the wake-ups that come due are not sent: they are recorded as failed, with the reason, and so are
 // never sent later, when the pause is over. A human message lifts the pause, and that message
 // wakes the agents as always.
 //
@@ -18,8 +21,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { promises as dns } from 'node:dns';
 import { BlockList, isIP } from 'node:net';
 import type { Message, Sender } from './core';
-import type { GuardLimit } from './guard';
-import { currentGuard } from './guard-hub';
+import type { GuardBudget, GuardLimit } from './guard';
+import { budgetForRoom, currentGuard } from './guard-hub';
 import { loadRoster } from './participants';
 import { MAIN_ROOM, whoToWake, type Participant } from './shared';
 import type { PendingWake, Store, WakeDelivery } from './store';
@@ -324,8 +327,10 @@ export interface WakeupOptions {
   lookup?: DnsLookup;
   /** When false, skip the public-host check. Only the real-HTTP loopback test uses this. */
   enforcePublicTarget?: boolean;
-  /** The limit of the loop and cost guard that holds wake-ups back now, or null. Left out: worked out from the store (lib/guard-hub.ts). */
-  guard?: () => Promise<GuardLimit | null>;
+  /** The limit of the loop and cost guard that holds back the wake-ups of one budget now, or null. Left out: worked out from the store (lib/guard-hub.ts). */
+  guard?: (budget: GuardBudget) => Promise<GuardLimit | null>;
+  /** The budget a room's wake-ups count toward. Left out: GUARD_WORKSHOP_ROOM (lib/guard-hub.ts). */
+  budgetOf?: (room: string) => GuardBudget;
 }
 
 /** The error a wake-up is recorded with when the guard held it back. */
@@ -369,7 +374,8 @@ export function createWakeup(options: WakeupOptions) {
   const enforcePublicTarget = options.enforcePublicTarget !== false;
 
   const rosterOf = () => options.roster ?? loadRoster().participants;
-  const guard = options.guard ?? (async () => (await currentGuard(store, { roster: rosterOf() })).tripped);
+  const guard = options.guard ?? (async (budget: GuardBudget) => (await currentGuard(store, { roster: rosterOf() }, budget)).tripped);
+  const budgetOf = options.budgetOf ?? ((room: string) => budgetForRoom(room));
 
   async function credentials(participant: string): Promise<WebhookConfig | null> {
     const stored = await store.getWakeCredentials(participant);
@@ -439,14 +445,21 @@ export function createWakeup(options: WakeupOptions) {
     if (!pending.length) return { status: 'idle' };
 
     const deliveries: WakeDelivery[] = [];
-    // Asked after the claim, so it decides about exactly these rows. Each is closed as failed
-    // with the reason, not left pending: a pause must not end in a flood of old wake-ups.
-    const paused = await guard();
-    if (paused) {
-      for (const row of pending) deliveries.push(await store.saveWakeDelivery(row.message_id, row.participant, 'failed', 0, PAUSED_ERROR));
-      return { status: 'paused', limit: paused, deliveries };
-    }
+    // Asked after the claim, so it decides about exactly these rows, once per budget among them.
+    // A held-back row is closed as failed with the reason, not left pending: a pause must not end
+    // in a flood of old wake-ups. A Workshop pause holds back only Workshop's wake-ups, and the other way round.
+    const held = new Map<GuardBudget, GuardLimit | null>();
+    for (const budget of new Set(pending.map((row) => budgetOf(row.room)))) held.set(budget, await guard(budget));
+    const open: PendingWake[] = [];
+    let limit: GuardLimit | null = null;
     for (const row of pending) {
+      const paused = held.get(budgetOf(row.room)) ?? null;
+      if (!paused) { open.push(row); continue; }
+      limit ??= paused;
+      deliveries.push(await store.saveWakeDelivery(row.message_id, row.participant, 'failed', 0, PAUSED_ERROR));
+    }
+    if (limit && !open.length) return { status: 'paused', limit, deliveries };
+    for (const row of open) {
       const target = await credentials(row.participant);
       if (!target) {
         // The target was cleared after the row was queued; leave it pending so a later set can send it,

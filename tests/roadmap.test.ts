@@ -583,14 +583,25 @@ async function brainAndCostRules(store: Store) {
   assert.equal(await store.deleteRoadmapItem(card.id), true, 'costs go with their card');
 }
 
-test('brain and costs (migration 022): set, replaced, removed, listed, gone with the card (memory and PGlite)', async () => {
+test('brain and costs (migration 024): set, replaced, removed, listed, gone with the card (memory and PGlite)', async () => {
   await brainAndCostRules(createMemoryStore());
   const pg = new PGlite();
   const store = createSqlStore(pgliteDb(pg));
   await store.ensure();
   await brainAndCostRules(store);
-  // The table refuses what is not a cost.
   const card = (await store.addRoadmapItem({ column: 'now', title: 'X', note: '', owner: null, by: 'david' }))!;
+  // Real-shaped rows, straight into the table, are taken: a brain as the page shows it, and an
+  // estimate and an actual in two units (with a fraction, and the largest amount allowed).
+  await pg.query(`UPDATE roadmap_items SET brain = $1 WHERE id = $2`, ['Opus 5.5 · High', card.id]);
+  await pg.query(`INSERT INTO roadmap_costs (item_id, participant, kind, unit, amount) VALUES ($1, 'claude', 'estimate', 'pct_week', 2.5), ($1, 'grok', 'actual', 'usd', 999999.999), ($1, 'claude', 'actual', 'min', 0)`, [card.id]);
+  const rows = (await pg.query(`SELECT participant, kind, unit, amount::text AS amount FROM roadmap_costs WHERE item_id = $1 ORDER BY participant, kind`, [card.id])).rows;
+  assert.deepEqual(rows, [
+    { participant: 'claude', kind: 'actual', unit: 'min', amount: '0.000' },
+    { participant: 'claude', kind: 'estimate', unit: 'pct_week', amount: '2.500' },
+    { participant: 'grok', kind: 'actual', unit: 'usd', amount: '999999.999' },
+  ]);
+  assert.equal((await pg.query<{ brain: string }>(`SELECT brain FROM roadmap_items WHERE id = $1`, [card.id])).rows[0]?.brain, 'Opus 5.5 · High');
+  // The table refuses what is not a cost.
   for (const [kind, unit, amount] of [['guess', 'usd', 1], ['actual', 'euro', 1], ['actual', 'usd', -1], ['actual', 'usd', 1e7]] as const) {
     await assert.rejects(pg.query(`INSERT INTO roadmap_costs (item_id, participant, kind, unit, amount) VALUES ($1, 'claude', $2, $3, $4)`, [card.id, kind, unit, amount]), `${kind} ${unit} ${amount}`);
   }
