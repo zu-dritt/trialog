@@ -455,6 +455,23 @@ function commitSubject(sha) {
   return result.stdout.replace(/\r?\n$/, '');
 }
 
+/**
+ * The schema brake, with its one way past (cards #2386, #2390; Grok, #2476). Without drift between
+ * the aliased commit and the target it passes, and `acknowledge` is ignored. With drift it passes
+ * only on a hand run (workflow_dispatch) whose acknowledge_schema is the full 40-character SHA being
+ * deployed: the orchestrator names that exact commit in Main, and the dispatch carries it. A short
+ * SHA, another SHA, a branch name, «true» or an empty value keep the brake on, and so does a push.
+ */
+export function schemaGate({ drift, event, acknowledge, sha }) {
+  if (!drift || !drift.changed) return { ok: true, acknowledged: false };
+  const reasons = (drift.reasons || []).join(', ');
+  const named = normalizeSha(acknowledge);
+  if (event === 'workflow_dispatch' && !shaError(sha) && !shaError(named) && named === sha) {
+    return { ok: true, acknowledged: true, line: `schema: acknowledged by dispatch for ${sha}: ${reasons}` };
+  }
+  return { ok: false, acknowledged: false, message: `${reasons}.` };
+}
+
 function brake(message) {
   console.error(`schema brake: ${message} ${BRAKE}`);
   process.exit(1);
@@ -637,8 +654,9 @@ async function run() {
     brake(`the aliased Playground commit ${live} is not in this checkout, so the schema cannot be compared.`);
   }
   const drift = driftBetween(live, sha);
-  if (drift.changed) brake(`${drift.reasons.join(', ')}.`);
-  console.log(`schema: no schema change versus ${live}`);
+  const schema = schemaGate({ drift, event: process.env.EVENT_NAME, acknowledge: process.env.INPUT_ACKNOWLEDGE_SCHEMA, sha });
+  if (!schema.ok) brake(schema.message);
+  console.log(schema.acknowledged ? schema.line : `schema: no schema change versus ${live}`);
 
   await waitForCi(sha);
 
@@ -745,6 +763,16 @@ async function command(name) {
     const drift = schemaDrift(parseJson(await readStdin()));
     console.log(JSON.stringify(drift));
     return drift.changed ? 1 : 0;
+  }
+  if (name === 'schema-gate') {
+    const input = parseJson(await readStdin());
+    const gate = schemaGate({ drift: input.drift, event: input.event, acknowledge: input.acknowledge, sha: normalizeSha(input.sha) });
+    if (!gate.ok) {
+      console.error(`schema brake: ${gate.message} ${BRAKE}`);
+      return 1;
+    }
+    console.log(gate.acknowledged ? gate.line : 'schema: unchanged');
+    return 0;
   }
   if (name === 'schema-drift') {
     const live = normalizeSha(process.argv[3] || '');

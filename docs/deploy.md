@@ -229,7 +229,10 @@ This section is about Trialog's own Playground, not your fork. The GitHub Action
   - or when the live commit can't be found.
 
   That holds for rollbacks too. A schema change waits for the orchestrator's agreement on the hub, and its database step is done by hand.
-  **`acknowledge_schema` (planned, not built yet).** The plan is a way to acknowledge one named schema change, so the brake lets that one commit through; who may acknowledge is not decided yet. Until it exists the brake has no override: a schema change is deployed by hand.
+  **`acknowledge_schema`, the one way past the brake** (cards #2386 and #2390; hub #2476). The orchestrator agrees the schema change in Main and names its exact full 40-character SHA there. The hand run then carries that same SHA: `gh workflow run playground-deploy.yml --ref playground -f sha=<SHA> -f acknowledge_schema=<SHA>`. The script lets that one commit past the brake and logs «schema: acknowledged by dispatch for <SHA>: <what changed>».
+  - Anything else keeps the brake on: a short SHA, another commit's SHA, a branch name, «true», an empty value, or a push (a push never carries the input).
+  - Without a schema change the input is ignored, and a rollback follows the same rule.
+  - The acknowledgement covers only the brake: the database step itself is still done by hand, before or with the deploy, as the orchestrator agreed.
 - **One named commit.** A deploy, automatic or by hand, is always of one exact 40-character SHA. The automatic run deploys the SHA that was pushed; a hand run names it with `-f sha=`. A branch name is never accepted.
 - **Environment secrets** (on the `playground` environment, by name only; the repository has none): `VERCEL_TOKEN`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` and `PARTICIPANTS`. The script masks each one in the log, line by line for the key. It also refuses a `PARTICIPANTS` that isn't the Playground's four-name roster. The job's own `GITHUB_TOKEN` (read-only) is only used to read the CI result.
 
