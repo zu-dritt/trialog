@@ -908,7 +908,8 @@ test('GET /api/wake takes the room like the messages do', async () => {
     return ((await res.json()) as { messages: Message[] }).messages;
   };
   const since = `since=${inMain.id - 1}`;
-  assert.deepEqual((await wake(`?${since}`)).map((m) => [m.id, m.room]), [[inMain.id, 'main']], 'without a room: main, as for every other list');
+  assert.deepEqual((await wake(`?${since}`)).map((m) => [m.id, m.room]), [[inMain.id, 'main'], [inCalm.id, 'calm']], 'without a room: every room, so a poller misses nothing');
+  assert.deepEqual((await wake(`?${since}&room=main`)).map((m) => [m.id, m.room]), [[inMain.id, 'main']], 'room=main still asks for main alone');
   assert.deepEqual((await wake(`?${since}&room=calm`)).map((m) => [m.id, m.room]), [[inCalm.id, 'calm']]);
   assert.deepEqual((await wake(`?${since}&room=all`)).map((m) => [m.id, m.room]), [[inMain.id, 'main'], [inCalm.id, 'calm']]);
   assert.deepEqual(await wake(`?${since}&room=all`, 'david'), [], 'a human is not woken, in any room');
