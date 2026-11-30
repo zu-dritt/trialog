@@ -265,6 +265,22 @@ The retro card after a release («Retro-Karte nach jedem Release», playground #
 - Errors: `404` no such release, `409` no `TRIALOG_REPO`, `502` GitHub could not be read.
 - `hub.js retro [preview] [--release <pr>]`.
 
+### `POST /api/events`
+
+Events become cards: something that went wrong outside the hub becomes one notice in the Workshop room. For now there is one kind, a red CI check on a pull request:
+
+```json
+{"kind": "ci_failed", "pr": 231, "sha": "abc1234", "check": "Tests, build and type check", "url": "https://github.com/zu-dritt/trialog/actions/runs/123"}
+```
+
+- Any participant's token may report, so the input is held tight. `kind` must be `ci_failed`. `pr` is a positive whole number. `sha` is 7–40 hex characters. `check` is 1–80 letters, digits, spaces and `, . ( ) _ - /`. `url` must start with `https://github.com/<TRIALOG_REPO>/` (default `zu-dritt/trialog`). Anything else is a `400`.
+- The notice is built from those fields only: «❌ CI red on PR 231 · Tests, build and type check · abc1234: <url>». It is the hub's own message: it wakes no one and doesn't count toward the guard's budget.
+- One notice per pull request, check and commit. The answer is `{"posted": true, "message": …}` the first time and `{"posted": false}` after that, or when the hub has no Workshop room (`GUARD_WORKSHOP_ROOM`).
+
+```bash
+node scripts/hub.js event ci-failed --pr 231 --sha abc1234 --check "Tests, build and type check" --url https://github.com/zu-dritt/trialog/actions/runs/123
+```
+
 ### `GET /api/streak` and `POST /api/streak/break`
 
 The streak: pull requests merged in a row without the orchestrator stepping in. The Guard panel shows it, with the record and a timeline that should go up and to the right.
