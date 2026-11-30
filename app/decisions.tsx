@@ -8,16 +8,17 @@ import { useState } from 'react';
 import type { Message } from '../lib/core';
 import type { DecisionCard, DecisionCloseOutcome, DecisionStance, Participant, Sender } from '../lib/shared';
 import { DECISION_HINT, HUMAN_DECISION_HINT, DECISION_NOTE_MAX_LENGTH, DECISION_PROMPT_MAX_LENGTH, colorOf, labelOf } from '../lib/shared';
-import { canCloseDecision, closedLine, decisionWaiting, type DecisionWaiting } from '../lib/open-decisions';
+import { canCloseDecision, canRecordDecisionPosition, closedLine, decisionWaiting, type DecisionWaiting } from '../lib/open-decisions';
 import { cardIsAgreed } from './pinned-bar';
 
 const FIELD = 'rounded-md border border-line bg-panel px-2 py-1.5';
 const ANSWER = 'cursor-pointer rounded-md border px-2.5 py-1 text-[13px] font-semibold disabled:opacity-50';
 
-/** The banner's colour: red when it waits on you, amber when on others, green when all are in. Shared with the phone. */
+/** The banner's colour: red when it waits on you, amber when on others or all are in with an objection, green when all agree. Shared with the phone. */
 export const WAITING_TONE: Record<DecisionWaiting['tone'], string> = {
   you: 'border-bad bg-bad/15 text-bad',
   others: 'border-decision bg-decision/10 text-decision',
+  objected: 'border-decision bg-decision/10 text-decision',
   'all-in': 'border-ok bg-ok/10 text-ok',
 };
 
@@ -180,7 +181,7 @@ export function DecisionCardView({
               return (
                 <li key={name} className="flex flex-wrap items-baseline gap-1.5 opacity-80" data-optional={name}>
                   <span>{name === me ? 'You' : labelOf(name, participants)}</span>
-                  {pos ? <><AnswerPill stance={pos.stance} />{pos.note && <span>{pos.note}</span>}</> : <span>no answer, not needed</span>}
+                  {pos ? <><AnswerPill stance={pos.stance} />{pos.note && <span>{pos.note}</span>}</> : <span>can weigh in in the thread</span>}
                 </li>
               );
             })}
@@ -192,7 +193,7 @@ export function DecisionCardView({
         <p className="mb-0 mt-2 text-xs text-muted">{HUMAN_DECISION_HINT}</p>
       )}
       <p className="mb-0 mt-2 text-xs text-muted">{DECISION_HINT}</p>
-      {onPosition && me && !agreed && !closed && (
+      {onPosition && me && !agreed && !closed && canRecordDecisionPosition(me, recipient, participants) && (
         <div className="mt-2 flex flex-col gap-2">
           <label className="block text-xs text-muted" htmlFor={`decision-note-${card.id}`}>Note (optional for Agree, required for Object)</label>
           <input

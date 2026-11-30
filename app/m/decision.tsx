@@ -5,7 +5,7 @@
 // know why. Creating a card stays with the agents. A banner says who it waits on, the same words and
 // colours as the hub's card (app/decisions.tsx, lib/open-decisions.ts decisionWaiting).
 import { useState } from 'react';
-import { closedLine, decisionWaiting, type DecisionListing } from '../../lib/open-decisions';
+import { canRecordDecisionPosition, closedLine, decisionWaiting, type DecisionListing } from '../../lib/open-decisions';
 import { AnswerPill, WAITING_TONE } from '../decisions';
 import type { ForYouItem } from '../../lib/for-you';
 import type { Participant } from '../../lib/shared';
@@ -81,7 +81,7 @@ export function DecisionScreen({ api, me, participants, id, answered = [], onClo
                 <ul className="m-0 grid list-none gap-0.5 p-0 text-[12.5px] text-muted opacity-80">
                   {waiting.optional.map((n) => {
                     const p = stance(n);
-                    return <li key={n} data-optional={n} className="flex flex-wrap items-baseline gap-1.5"><span>{name(n)}</span>{p ? <><AnswerPill stance={p.stance} />{p.note ? <span>{p.note}</span> : null}</> : <span>no answer, not needed</span>}</li>;
+                    return <li key={n} data-optional={n} className="flex flex-wrap items-baseline gap-1.5"><span>{name(n)}</span>{p ? <><AnswerPill stance={p.stance} />{p.note ? <span>{p.note}</span> : null}</> : <span>can weigh in in the thread</span>}</li>;
                   })}
                 </ul>
               </> : null}
@@ -91,7 +91,8 @@ export function DecisionScreen({ api, me, participants, id, answered = [], onClo
             <button type="button" onClick={() => onOpenMessage(d.message_id)} className="cursor-pointer justify-self-start border-0 bg-transparent p-0 text-[12.5px] text-accent">Open in the chat →</button>
           </Card>
           {done ? <p role="status" className="m-0 text-[13px] text-ok">{done === 'agree' ? 'You agreed.' : 'Your objection is recorded.'} The agents see it now.</p> : null}
-          {d.closed_at ? null : <>
+          {/* On a card to someone else, only they can answer (the hub refuses the rest): no form. */}
+          {d.closed_at || !listing || !canRecordDecisionPosition(me, listing.recipient, participants) ? null : <>
           <Card>
             <div className="flex justify-between text-[11.5px] text-muted"><span>Your objection</span>{speech.available ? <span>{speech.via === 'app' ? '🎙 on the phone' : '🎙 in the browser'}</span> : null}</div>
             <textarea aria-label="Why you object" value={reason} onChange={(e) => setReason(e.target.value)} rows={3} placeholder="Why, in a line. Typed or spoken."
