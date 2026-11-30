@@ -13,14 +13,17 @@ import { sinceLabel, waitAge } from '../waits';
 import type { Participant } from '../../lib/shared';
 import type { BreaksByCause } from '../../lib/streak-causes';
 import { BreakCausesView } from '../streak-causes';
+import { BoardView } from '../board';
+import type { BoardReport } from '../../lib/board';
 
 const BEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
 const WORD_COLOUR: Record<string, string> = { building: 'var(--color-accent)', reviewing: 'var(--color-accent)', waiting: 'var(--color-bad)', resting: 'var(--color-decision)' };
 
-export function ActivityTab({ api, repo, participants = [], onPaging, onOpenMessage }: { api: ApiFn; repo: string | null; participants?: readonly Participant[]; onPaging: () => void; onOpenMessage?: (id: number) => void }) {
+export function ActivityTab({ api, repo, participants = [], onPaging, onOpenMessage, onOpenTab }: { api: ApiFn; repo: string | null; participants?: readonly Participant[]; onPaging: () => void; onOpenMessage?: (id: number) => void; onOpenTab?: (tab: 'roadmap') => void }) {
   const health = usePoll<HealthReport>(api, '/api/health', 15_000);
   const prs = usePoll<PrsTodayReport>(api, '/api/prs-today', 60_000);
   const causes = usePoll<BreaksByCause>(api, '/api/streak/breaks?days=7', 5 * 60_000);
+  const board = usePoll<BoardReport>(api, '/api/board', 60_000);
   const now = health.data ? Date.parse(health.data.now) : Date.now();
   // «Today» is the hub's day: from midnight in Europe/Zurich, as /api/prs-today counts it, not the phone's.
   const dayStart = dayStartIn(now, undefined, prs.data?.day || undefined);
@@ -31,6 +34,13 @@ export function ActivityTab({ api, repo, participants = [], onPaging, onOpenMess
   return (
     <div className="grid gap-2">
       <Title aside="today">Activity</Title>
+      {/* «Where are we»: the tiles and what's in flight, with who it waits on. */}
+      {board.data ? (
+        <div className="rounded-2xl border border-line bg-panel px-3 py-2.5">
+          {/* A decision opens in the chat, a card in the Roadmap tab, a PR on GitHub. */}
+          <BoardView report={board.data} participants={participants} onOpenMessage={onOpenMessage} onOpenRoadmap={onOpenTab ? () => onOpenTab('roadmap') : undefined} />
+        </div>
+      ) : null}
       <div className="grid gap-1.5 rounded-2xl border border-line bg-panel px-3 py-2.5">
         <div className="flex justify-between text-[11.5px] text-muted"><span>PRs merged today</span><span>target {goal || '–'}</span></div>
         <svg viewBox="0 0 200 34" preserveAspectRatio="none" className="block h-[34px] w-full" aria-label={`${count ?? 'unknown'} of ${goal} merged today`}>
