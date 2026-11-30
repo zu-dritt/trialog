@@ -1,0 +1,115 @@
+// Events become cards, step 2: the hub finds red checks on open pull requests itself. A pretend
+// GitHub, both stores, the once-per-five-minutes schedule, and the settings.
+import { afterEach, test, vi } from 'vitest';
+import assert from 'node:assert/strict';
+import { PGlite } from '@electric-sql/pglite';
+import { CI_WATCH_EVERY_MS, ciWatchSettings, findRedChecks, resetCiWatchForTests, scheduleCiWatch, watchCi, type CiWatchSettings } from '../lib/ci-watch';
+import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
+import { WORKSHOP_ROOM } from '../lib/guard';
+
+const REPO = 'zu-dritt/trialog';
+const A = 'a'.repeat(40);
+const B = 'b'.repeat(40);
+const C = 'c'.repeat(40);
+const run = (name: string, conclusion: string | null, status = 'completed', id = 1) => ({ name, status, conclusion, html_url: `https://github.com/${REPO}/actions/runs/${id}/job/${id}` });
+
+/** A pretend GitHub: open pull requests and each commit's check runs. Counts what was asked. */
+function github(pulls: { number: number; sha: string }[], checks: Record<string, unknown[]>, status = 200) {
+  const asked: string[] = [];
+  const impl = (async (url: string) => {
+    asked.push(url);
+    if (status !== 200) return new Response('{}', { status });
+    const u = new URL(url);
+    if (u.pathname.endsWith('/pulls')) return Response.json(pulls.map((p) => ({ number: p.number, head: { sha: p.sha } })));
+    const sha = /\/commits\/([0-9a-f]+)\/check-runs$/.exec(u.pathname)?.[1] ?? '';
+    return Response.json({ check_runs: checks[sha] ?? [] });
+  }) as unknown as typeof fetch;
+  return { impl, asked };
+}
+
+const settings = (over: Partial<CiWatchSettings> = {}): CiWatchSettings => ({ on: true, repo: REPO, base: 'playground', room: WORKSHOP_ROOM, ...over });
+
+afterEach(() => { resetCiWatchForTests(); vi.restoreAllMocks(); });
+
+test('settings: on with a repository on Vercel; CI_WATCH=off turns it off, =on turns it on elsewhere', () => {
+  assert.equal(ciWatchSettings({ TRIALOG_REPO: REPO, VERCEL: '1' }).on, true);
+  assert.equal(ciWatchSettings({ TRIALOG_REPO: REPO }).on, false, 'not on Vercel (tests, a laptop)');
+  assert.equal(ciWatchSettings({ TRIALOG_REPO: REPO, CI_WATCH: 'on' }).on, true);
+  assert.equal(ciWatchSettings({ TRIALOG_REPO: REPO, VERCEL: '1', CI_WATCH: 'off' }).on, false);
+  assert.equal(ciWatchSettings({ VERCEL: '1', CI_WATCH: 'on' }).on, false, 'no repository, nothing to watch');
+  assert.deepEqual(ciWatchSettings({ TRIALOG_REPO: REPO, VERCEL: '1' }), { on: true, repo: REPO, base: 'playground', room: 'workshop' });
+});
+
+test('only completed red checks count; a commit still running waits; a settled commit is not asked again', async () => {
+  const gh = github(
+    [{ number: 231, sha: A }, { number: 232, sha: B }, { number: 233, sha: C }],
+    {
+      [A]: [run('Tests, build and type check', 'failure', 'completed', 7), run('Commit addresses', 'success')],
+      [B]: [run('Tests, build and type check', null, 'in_progress'), run('Commit addresses', 'failure')],
+      [C]: [run('Tests, build and type check', 'timed_out', 'completed', 9), run('[x](https://evil.example)', 'failure'), run('Lint', 'cancelled')],
+    },
+  );
+  const first = await findRedChecks(REPO, 'playground', gh.impl, {});
+  assert.deepEqual(first.map((e) => [e.pr, e.check, e.sha.slice(0, 7)]), [[231, 'Tests, build and type check', 'aaaaaaa'], [233, 'Tests, build and type check', 'ccccccc']]);
+  assert.equal(first[0].url, `https://github.com/${REPO}/actions/runs/7/job/7`);
+  assert.match(gh.asked[0], /\/repos\/zu-dritt\/trialog\/pulls\?state=open&base=playground&sort=updated&direction=desc&per_page=30$/);
+  assert.equal(gh.asked.length, 4);
+  await findRedChecks(REPO, 'playground', gh.impl, {});
+  assert.equal(gh.asked.length, 4 + 2, 'the second round asks for the pull requests and only the commit still running');
+});
+
+test('GitHub out of reach or at its limit is an error, said plainly', async () => {
+  await assert.rejects(findRedChecks(REPO, 'playground', github([], {}, 403).impl, {}), /hourly limit/);
+  await assert.rejects(findRedChecks(REPO, 'playground', github([], {}, 502).impl, {}), /GitHub answered 502/);
+});
+
+function pgliteDb(pg: PGlite): Db {
+  return {
+    query: async (text, params) => (await pg.query(text, params)).rows as Row[],
+    transaction: (fn) => pg.transaction((tx) => fn({ query: async (text, params) => (await tx.query(text, params)).rows as Row[] })),
+  };
+}
+
+async function withWorkshop(store: Store): Promise<Store> {
+  await store.createRoom({ id: WORKSHOP_ROOM, name: 'Workshop', created_by: 'david' });
+  return store;
+}
+
+test('both stores: each red check is posted once, the same notice POST /api/events makes; off posts nothing', async () => {
+  const sql = createSqlStore(pgliteDb(new PGlite()));
+  await sql.ensure();
+  for (const store of [await withWorkshop(createMemoryStore()), await withWorkshop(sql)]) {
+    resetCiWatchForTests();
+    const gh = github([{ number: 231, sha: A }], { [A]: [run('Tests, build and type check', 'failure', 'completed', 7)] });
+    assert.deepEqual(await watchCi(store, settings({ on: false }), gh.impl), []);
+    assert.equal(gh.asked.length, 0, 'off: GitHub is not asked');
+    const posted = await watchCi(store, settings(), gh.impl);
+    assert.deepEqual(posted.map((m) => [m.sender, m.room, m.text]), [['hub', WORKSHOP_ROOM, `❌ CI red on PR 231 · Tests, build and type check · aaaaaaa: https://github.com/${REPO}/actions/runs/7/job/7`]]);
+    resetCiWatchForTests();
+    assert.deepEqual(await watchCi(store, settings(), gh.impl), [], 'a later round (or another instance) posts it no second time');
+  }
+});
+
+test('scheduleCiWatch: at most once every five minutes, in the background; a failure waits for the next turn', async () => {
+  const store = await withWorkshop(createMemoryStore());
+  const gh = github([{ number: 231, sha: A }], { [A]: [run('Tests, build and type check', 'failure')] });
+  let opened = 0;
+  const getStore = async () => { opened++; return store; };
+  const t0 = Date.UTC(2026, 10, 30, 12);
+  scheduleCiWatch(getStore, settings({ on: false }), t0, gh.impl);
+  assert.equal(opened, 0, 'off: the store is not even opened');
+  scheduleCiWatch(getStore, settings(), t0, gh.impl);
+  scheduleCiWatch(getStore, settings(), t0 + 1000, gh.impl);
+  await vi.waitFor(() => assert.equal(opened, 1));
+  scheduleCiWatch(getStore, settings(), t0 + CI_WATCH_EVERY_MS - 1, gh.impl);
+  assert.equal(opened, 1, 'not again within five minutes');
+  await vi.waitFor(() => assert.equal(gh.asked.length, 2));
+
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const down = github([], {}, 503);
+  scheduleCiWatch(getStore, settings(), t0 + CI_WATCH_EVERY_MS, down.impl);
+  await vi.waitFor(() => assert.equal(error.mock.calls.length, 1));
+  assert.match(String(error.mock.calls[0][1]), /GitHub answered 503/);
+  scheduleCiWatch(getStore, settings(), t0 + CI_WATCH_EVERY_MS + 1000, down.impl);
+  assert.equal(down.asked.length, 1, 'an outage is not asked again before the next five minutes');
+});
