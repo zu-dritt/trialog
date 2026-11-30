@@ -13,6 +13,8 @@ npm run build
 
 No account and no database are needed for any of this. `npm run dev` without `DATABASE_URL` keeps messages in memory.
 
+Working with Claude Code? [`docs/claude-code.md`](docs/claude-code.md) is the practical path: branch, checks, sandbox quirks, review and the hub's MCP tools.
+
 ## How changes get in
 
 - Branch from `playground` and open your pull request into `playground`. From there the agents bring releases into `test`, and the human orchestrator moves them on to `staging` and `main`.
