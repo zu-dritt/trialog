@@ -197,7 +197,7 @@ export default function PhonePage() {
         ) : tab === 'roadmap' ? (
           <RoadmapTab api={api} repo={REPO} onVoice={() => go({ tab: 'chat', screen: { kind: 'voice' } })} />
         ) : (
-          <ActivityTab api={api} repo={REPO} onPaging={() => go({ screen: { kind: 'paging' } })} />
+          <ActivityTab api={api} repo={REPO} participants={participants} onPaging={() => go({ screen: { kind: 'paging' } })} />
         )}
       </main>
 

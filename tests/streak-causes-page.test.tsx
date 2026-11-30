@@ -26,6 +26,11 @@ test('one bar per cause that happened, busiest first and full width, with the la
   assert.match(html, /«the guard paused claude» \(Claude\)/);
 });
 
+test('names come from the roster: the orchestrator shows as its label, not its name', () => {
+  const html = renderToStaticMarkup(<BreakCausesView report={groupBreaks([brk(1, 'the guard paused', 1, 'david')], 7, NOW)} participants={[{ name: 'david', kind: 'human', color: 0, label: 'Orchestrator' }]} />);
+  assert.match(html, /«the guard paused» \(Orchestrator\)/);
+});
+
 test('a quiet week says so', () => {
   const html = renderToStaticMarkup(<BreakCausesView report={groupBreaks([], 7, NOW)} />);
   assert.match(html, /No streak ended in the last 7 days/);
@@ -42,5 +47,6 @@ test('the Guard panel and the phone\'s Activity tab both read the week\'s breaks
   assert.match(readFileSync(new URL('../app/streak.tsx', import.meta.url), 'utf8'), /api\('\/api\/streak\/breaks\?days=7'\)/);
   const activity = readFileSync(new URL('../app/m/activity.tsx', import.meta.url), 'utf8');
   assert.match(activity, /usePoll<BreaksByCause>\(api, '\/api\/streak\/breaks\?days=7'/);
-  assert.match(activity, /<BreakCausesView report=\{causes\.data\} \/>/);
+  assert.match(activity, /<BreakCausesView report=\{causes\.data\} participants=\{participants\} \/>/);
+  assert.match(readFileSync(new URL('../app/m/page.tsx', import.meta.url), 'utf8'), /<ActivityTab api=\{api\} repo=\{REPO\} participants=\{participants\}/);
 });
