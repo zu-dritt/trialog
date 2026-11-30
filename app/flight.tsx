@@ -9,8 +9,9 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { HUB_WINDOW, REPO, messageHref, shortLabel, splitMessageRefs } from './links';
 import { allMerged, useMergedPrs } from './merged';
-import { flightSteps, waitingOn, type WaitOnHuman } from './waits';
+import { flightSteps, maybeStale, sinceLabel, waitAge, waitingOn, type WaitOnHuman } from './waits';
 import { FLIGHT_QUIET_MINUTES, colorOf, labelOf, type Flight, type Participant } from '../lib/shared';
+import type { ForYouItem } from '../lib/for-you';
 
 export const FLIGHT_POLL_MS = 15_000;
 
@@ -95,14 +96,24 @@ export function FlightText({ text, hidden = false }: { text: string; hidden?: bo
       : <a key={j} href={messageHref(q.id)} target={HUB_WINDOW} data-message-ref={q.id} tabIndex={hidden ? -1 : undefined} title={`Go to message ${q.typed}`} className="underline decoration-dotted underline-offset-2">{q.typed}</a>))}</Fragment>))}</>;
 }
 
-/** The words for a human's entry: what waits on them, or that nothing does. */
-export function humanSentence(shown: string, waits: readonly WaitOnHuman[], participants: readonly Participant[] = []): string {
+/** «Claude waits on you since 10:31, 1 h 10 min», and «(maybe stale)»: who waits and since when (card rm_2831adc7e68287dd). */
+export function waitHead(w: Pick<WaitOnHuman, 'by' | 'since' | 'last_message_at'>, participants: readonly Participant[] = [], now: Date = new Date()): string {
+  const stale = maybeStale(w, now.getTime()) ? ' (maybe stale)' : '';
+  return `${labelOf(w.by, participants)} waits on you since ${sinceLabel(w.since, now)}, ${waitAge(w.since, now.getTime())}${stale}`;
+}
+
+/** The words for a human's entry: who waits on them since when, and for what, or that nothing does. */
+export function humanSentence(shown: string, waits: readonly WaitOnHuman[], participants: readonly Participant[] = [], now: Date = new Date()): string {
   if (!waits.length) return `${shown}: nothing waiting on you`;
-  return `${shown}: waiting on you (${waits.length}): ${waits.map((w) => `${w.text} (${labelOf(w.by, participants)})`).join('; ')}`;
+  return `${shown}: ${waits.map((w) => `${waitHead(w, participants, now)}: ${w.text}`).join('; ')}`;
 }
 
 /** The strip. Nothing at all when nobody has set a flight. */
-export function FlightStrip({ flights, now, participants = [], position = 'top', onFlip, merged }: { flights: readonly Flight[]; now: number; participants?: readonly Participant[]; position?: FlightPosition; onFlip?: () => void; merged?: ReadonlySet<number> }) {
+export function FlightStrip({ flights, now, participants = [], position = 'top', onFlip, merged, onOpenWait }: {
+  flights: readonly Flight[]; now: number; participants?: readonly Participant[]; position?: FlightPosition; onFlip?: () => void; merged?: ReadonlySet<number>;
+  /** A tap on who waits: open that agent's message about it. */
+  onOpenWait?: (by: string) => void;
+}) {
   if (!flights.length) return null;
   return (
     <div data-position={position} className={`flex min-w-0 items-center gap-3 bg-[#1a1d25] px-4 py-1 text-[13px] ${position === 'top' ? 'border-b border-line' : 'border-t border-line'}`}>
@@ -114,18 +125,30 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
       {/* The humans first: red and blinking while an agent waits on them (playground #578). */}
       {participants.filter((p) => p.kind === 'human').map((h) => {
         const waits = waitingOn(flights, h, merged);
+        // A wait that may be over doesn't blink red: only live ones do (maybeStale).
+        const live = waits.filter((w) => !maybeStale(w, now));
         const shown = labelOf(h.name, participants);
-        const sentence = humanSentence(shown, waits, participants);
+        const sentence = humanSentence(shown, waits, participants, new Date(now));
         return (
           <span key={`human-${h.name}`} data-human={h.name} data-waiting={waits.length ? '' : undefined} title={sentence}
             // On a phone a wait takes the strip's width and wraps, so its link is never cut off.
             className={`inline-flex min-w-0 flex-none items-center gap-1.5 whitespace-nowrap ${waits.length ? 'max-sm:w-[calc(100vw-4.5rem)] max-sm:whitespace-normal' : ''}`}>
             {/* Waiting: the words are read as shown, so their links can be reached by keyboard too. */}
             {!waits.length && <span className="sr-only">{sentence}</span>}
-            <span aria-hidden="true" className={`inline-block flex-none rounded-full ${waits.length ? 'h-2.5 w-2.5 blink-red' : 'h-2 w-2'}`} style={{ background: waits.length ? '#f85149' : DOT.idle }} />
+            <span aria-hidden="true" className={`inline-block flex-none rounded-full ${live.length ? 'h-2.5 w-2.5 blink-red' : waits.length ? 'h-2.5 w-2.5' : 'h-2 w-2'}`} style={{ background: live.length ? '#f85149' : DOT.idle }} />
             <span aria-hidden={waits.length ? undefined : true} className="font-semibold" style={{ color: colorOf(h.name, participants) }}>{shown}</span>
             {waits.length
-              ? <span className="min-w-0 font-semibold text-[#ff7b72] sm:max-w-[60ch] sm:truncate">waiting on you ({waits.length}): {waits.map((w, i) => <Fragment key={i}>{i > 0 && ' · '}<FlightText text={w.text} /></Fragment>)}</span>
+              ? <span className={`min-w-0 font-semibold sm:max-w-[72ch] sm:truncate ${live.length ? 'text-[#ff7b72]' : 'text-muted'}`}>{waits.map((w, i) => (
+                // Who waits, in their colour, and since when; a tap opens their message about it.
+                <Fragment key={i}>{i > 0 && ' · '}<button type="button" data-wait-by={w.by} title={`Open ${labelOf(w.by, participants)}'s message about it`}
+                  onClick={() => onOpenWait?.(w.by)} disabled={!onOpenWait}
+                  className="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-semibold disabled:cursor-default" style={{ color: colorOf(w.by, participants) }}>
+                  <span aria-hidden="true" className="inline-block h-2 w-2 flex-none rounded-full" style={{ background: colorOf(w.by, participants) }} />{labelOf(w.by, participants)}
+                </button>{' '}{maybeStale(w, now)
+                  // Over half an hour, and the agent has written since: grey, «maybe stale», not red.
+                  ? <span data-stale="" className="font-normal text-muted">waited on you since {sinceLabel(w.since, new Date(now))}, {waitAge(w.since, now)} · maybe stale: <FlightText text={w.text} /></span>
+                  : <span className="text-[#ff7b72]">waits on you since {sinceLabel(w.since, new Date(now))}, {waitAge(w.since, now)}: <FlightText text={w.text} /></span>}</Fragment>
+              ))}</span>
               : <span aria-hidden="true" className="text-muted max-sm:hidden">nothing waiting on you</span>}
           </span>
         );
@@ -219,5 +242,23 @@ export function FlightBar({ token, onUnauthorized, participants = [], position =
   }, [token]);
 
   const merged = useMergedPrs(token, flights.filter((f) => f.state === 'waiting').map((f) => f.text));
-  return <FlightStrip flights={flights} now={now} participants={participants} position={position} onFlip={onFlip} merged={merged} />;
+  // A tap on who waits: the hub's own pick of their message about it (GET /api/for-you, lib/for-you.ts
+  // waitMessage), opened like a «#966» link; without one, nothing to open.
+  const openWait = async (by: string) => {
+    try {
+      const res = await fetch('/api/for-you', { cache: 'no-store', headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) return;
+      const items = ((await res.json()) as { items?: ForYouItem[] }).items ?? [];
+      const id = waitMessageId(items, by);
+      if (id !== null) window.location.hash = `m-${id}`;
+    } catch {
+      // Offline for a moment: the tap does nothing; the next one tries again.
+    }
+  };
+  return <FlightStrip flights={flights} now={now} participants={participants} position={position} onFlip={onFlip} merged={merged} onOpenWait={(by) => { void openWait(by); }} />;
+}
+
+/** The message the hub picked for `by`'s wait on «What waits on you», or null. */
+export function waitMessageId(items: readonly Pick<ForYouItem, 'kind' | 'by' | 'message'>[], by: string): number | null {
+  return items.find((i) => i.kind === 'flight' && i.by === by)?.message?.id ?? null;
 }
