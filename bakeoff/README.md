@@ -31,13 +31,21 @@ During a slot, nobody else writes to Google, or the status checks get muddled.
 
 `node bakeoff/referee.ts score` prints one table: the raw numbers, two pass gates (delivery p95 under 2 s, 99 % up), and a rank 1–3 on each of the four (latency = delivery p95; robust = uptime, recovery breaks a tie; status = % right; throughput = task time). Lowest sum wins; a tie goes to the simpler connector. David may set weights before slot 1. The console (#1702) is a yes or no that David judges himself.
 
+## Clock gaps
+
+A computer that sleeps stretches a slot: one 40 min slot took 77 min of wall clock, with gaps of up to 993 s between the 10 s samples, and the gaps were counted as time (card «stop computer pauses that stretch long jobs», playground #2166, #2167).
+
+- **Keep the computer awake for long slots:** run the referee (and, on the same Mac, the connector) under `scripts/keep-awake.sh <command…>`. On macOS it holds the computer awake with `caffeinate -dims` until the command exits; elsewhere it runs the command and says it can't.
+- **The referee notices a gap:** a sample more than 20 s (2× the interval) after the one before is a `clock-gap` record: `start` (when the sample was due), `end`, `seconds`, and `monoSeconds`, the same stretch on the monotonic clock, which stands still while the computer sleeps. So `cause` is `sleep` when the wall clock ran on alone, `stall` when both saw it (the event loop was blocked). At the end of the slot a `slot` record gives its start and end.
+- **The score leaves gaps out:** samples in a gap, and in the minute after it while the agent is heard from again, count neither for nor against uptime or the true status. The table's «slot time» column shows each slot's time without its gaps, and «paused N s».
+
 ## Run it
 
 The referee posts as its own participant, so the probes come from nobody in the contest: add `referee:agent` to the hub's participants and give it a token (David's step, a hub setting).
 
 ```bash
 REFEREE_HUB_URL=https://<hub> REFEREE_TOKEN_FILE=<file with only the referee's token> \
-  node bakeoff/referee.ts slot --slot A1 --connector claude --drill
+  scripts/keep-awake.sh node bakeoff/referee.ts slot --slot A1 --connector claude --drill
 node bakeoff/referee.ts score            # after any slot; reads bakeoff/results.jsonl
 ```
 

@@ -17,6 +17,11 @@
 //
 // Vercel CLI 68: `--env NAME` with no equals sign reads the value from the process environment,
 // so the PEM and the token are not command-line arguments. `--environment preview` only.
+//
+// `vercel link` is skipped when VERCEL_ORG_ID and VERCEL_PROJECT_ID are already the
+// amberleaf collab-hub ids. The link command asks the CLI to load the user before it
+// does anything else. If either id is missing, or either id is not that project, the
+// script refuses and does not deploy. Skipping link does not show that `vercel deploy` works.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -246,6 +251,30 @@ export function assertPreviewDeployArgs(args, secrets = []) {
 
 export function linkArgs() {
   return ['link', '--yes', '--scope', SCOPE, '--project', PROJECT_NAME];
+}
+
+const LINK_SKIPPED = 'vercel: link skipped because org and project were already set';
+
+function idPresent(value) {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+// Skip `vercel link` only when the job already named the amberleaf collab-hub project.
+// Anything else refuses. The values are not printed: a wrong id might be a secret.
+export function linkPlan(orgId, projectId) {
+  if (!idPresent(orgId) || !idPresent(projectId)) {
+    return { action: 'refuse', message: 'refusing: VERCEL_ORG_ID or VERCEL_PROJECT_ID is missing; not deploying' };
+  }
+  if (orgId !== ORG_ID || projectId !== PROJECT_ID) {
+    return { action: 'refuse', message: 'refusing: VERCEL_ORG_ID or VERCEL_PROJECT_ID is not the amberleaf collab-hub project; not deploying' };
+  }
+  return { action: 'skip', line: LINK_SKIPPED };
+}
+
+function applyLinkPlan() {
+  const plan = linkPlan(process.env.VERCEL_ORG_ID, process.env.VERCEL_PROJECT_ID);
+  if (plan.action === 'refuse') refuse(plan.message);
+  else console.log(plan.line);
 }
 
 export function aliasArgs(deploymentUrl) {
@@ -623,13 +652,12 @@ async function run() {
 
   await waitForCi(sha);
 
+  // Check the ids the job passed in. Setting them first would hide a missing id
+  // and then `vercel link` would run. The known ids are written only after they match,
+  // so the preview deploy still sees the amberleaf collab-hub project.
+  applyLinkPlan();
   process.env.VERCEL_ORG_ID = ORG_ID;
   process.env.VERCEL_PROJECT_ID = PROJECT_ID;
-  const linked = await runVercel(linkArgs());
-  if (linked.code !== 0) {
-    printCommandOutput(linked, subject);
-    refuse('vercel: link failed; not deploying');
-  }
 
   const args = deployArgs({ sha, message: subject });
   assertPreviewDeployArgs(args, secretValues());
@@ -706,6 +734,10 @@ async function command(name) {
   }
   if (name === 'print-link-args') {
     console.log(JSON.stringify(linkArgs()));
+    return 0;
+  }
+  if (name === 'link-plan') {
+    applyLinkPlan();
     return 0;
   }
   if (name === 'print-alias-args') {

@@ -265,3 +265,18 @@ export function tidyMarks(raw: string, tidied: string): { text: string; changed:
 export function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
+
+/** What the browser's speech recognition said went wrong, in words for the screen; null when it is nothing to show. */
+export function speechProblem(code: string): string | null {
+  if (code === 'aborted') return null; // we stopped it ourselves
+  if (code === 'no-speech') return "Didn't hear anything. Tap Start speaking and try again.";
+  if (code === 'not-allowed' || code === 'service-not-allowed') return 'The microphone is off for this page.';
+  return `Speech stopped: ${code}`;
+}
+
+/** What a tidy answer is worth: nothing (empty), no change (same words, ignoring spacing and case) or a real change. */
+export function tidyOutcome(raw: string, tidied: string): 'empty' | 'same' | 'changed' {
+  const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!tidied.trim()) return 'empty';
+  return norm(raw) === norm(tidied) ? 'same' : 'changed';
+}
