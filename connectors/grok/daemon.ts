@@ -27,9 +27,11 @@ import {
   waitForGap,
   type HubMessage,
   type Ledger,
+  type WakeMode,
 } from './decide.ts';
 import { HubClient } from './hubclient.ts';
 import { Journal } from './journal.ts';
+import { BUDGET_RETRY_MS, askBudget, sharedCapNote, type BudgetAnswer } from './budget.ts';
 import { reviewDiffNote } from './review-diff.ts';
 import { AcpWorker, type WorkerEvent } from './worker.ts';
 
@@ -54,6 +56,10 @@ export interface GrokConfig {
   statePath: string;
   logPath: string | null;
   consolePort: number;
+  /** Which messages start a run (GROK_WAKE). Absent means `all`. */
+  wake?: WakeMode;
+  /** The supervisor's shared daily cap (GROK_BUDGET_URL), with its key. Absent: only runsPerDay applies. */
+  budget?: { url: string; key: string };
 }
 
 interface Saved {
@@ -83,6 +89,9 @@ export class GrokConnector {
   private failedOnce = new Set<number>();
   private burst: Burst;
   private later: HubMessage[] = [];
+  /** After an unreachable supervisor, no run starts before this time. */
+  private budgetRetryAt = 0;
+  private sharedCapDay = '';
   private checkIns: string[] = [];
   private mode: 'building' | 'resting' = 'resting';
   private activity = '';
@@ -247,7 +256,7 @@ export class GrokConnector {
         pongs.push(this.sendPong(m, pong));
         continue;
       }
-      if (shouldWake(m, this.me, this.humans)) {
+      if (shouldWake(m, this.me, this.humans, this.cfg.wake ?? 'all')) {
         this.burst.push(m, Date.now());
         this.journal.write({ kind: 'queued', id: m.id });
         // Building as soon as it is queued, including a configured gap and the quiet spell.
@@ -298,6 +307,7 @@ export class GrokConnector {
       const due = this.burst.remaining(now) === 0;
       const checkIn = this.checkIns.length > 0;
       if (!due && !checkIn) return;
+      if (now < this.budgetRetryAt) return;
       if (gap > 0 || !this.agentUp) {
         if (this.ledger.used < this.cfg.runsPerDay) this.holdBuilding();
         if (gap > 0 && this.gapLoggedFor !== this.ledger.lastRunAt) {
@@ -330,6 +340,12 @@ export class GrokConnector {
       this.ledger = ledgerToday(this.ledger, new Date());
       if (this.ledger.used >= this.cfg.runsPerDay) {
         if (batch) await this.outOfRuns(batch);
+        return;
+      }
+      const budget = await this.askBudget();
+      if (!budget.ok) {
+        if (batch) await this.budgetRefused(batch, budget);
+        else this.checkIns.unshift(...checkIns);
         return;
       }
       this.mode = 'building';
@@ -430,7 +446,7 @@ export class GrokConnector {
     this.ledger = ledgerToday(this.ledger, new Date());
     let secondText = '';
     let secondStop = '';
-    if (this.ledger.used < this.cfg.runsPerDay && this.agentUp && !this.dropInflight) {
+    if (this.ledger.used < this.cfg.runsPerDay && this.agentUp && !this.dropInflight && (await this.askBudget()).ok) {
       this.ledger.used += 1;
       this.ledger.lastRunAt = Date.now();
       this.save(batch);
@@ -506,6 +522,32 @@ export class GrokConnector {
     this.mode = 'building';
     this.activity = 'queued';
     void this.publish();
+  }
+
+  /** One run from the supervisor's shared cap. Without GROK_BUDGET_URL, always yes. */
+  private async askBudget(): Promise<BudgetAnswer> {
+    if (!this.cfg.budget) return { ok: true };
+    const answer = await askBudget(this.cfg.budget.url, this.cfg.budget.key, this.me);
+    if (!answer.ok) this.journal.write({ kind: 'budget', reason: answer.reason });
+    return answer;
+  }
+
+  /** The run did not start. The messages stay queued; the asker hears once a day when the shared cap is reached. */
+  private async budgetRefused(batch: HubMessage[], answer: Exclude<BudgetAnswer, { ok: true }>): Promise<void> {
+    this.later.push(...batch);
+    this.save([]);
+    if (answer.reason === 'unreachable') {
+      this.budgetRetryAt = Date.now() + BUDGET_RETRY_MS;
+      this.note('error', 'the seat supervisor did not answer; the run waits');
+      return;
+    }
+    this.budgetRetryAt = Date.now() + BUDGET_RETRY_MS;
+    if (this.sharedCapDay === this.ledger.day) return;
+    this.sharedCapDay = this.ledger.day;
+    this.note('error', `shared cap reached: ${answer.used}/${answer.cap} runs today`);
+    const last = newest(batch);
+    await this.hub.postMessage(sharedCapNote(answer.cap), { to: last.sender, replyTo: last.id, room: last.room })
+      .catch((e: Error) => this.note('error', `could not say the shared cap is reached: ${e.message}`));
   }
 
   private async outOfRuns(batch: HubMessage[]): Promise<void> {
