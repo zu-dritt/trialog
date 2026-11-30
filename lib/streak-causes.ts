@@ -20,7 +20,7 @@ const RULES: readonly [Exclude<BreakCause, 'other'>, RegExp][] = [
   ['guard', /\bguard|\bpaus(e|ed|ing)\b|\bbudget\b|hourly limit|rate.?limit|\bthrottl/i],
   ['ci', /\bci\b|\bchecks?\b.{0,20}\b(red|fail)|\b(red|failing|failed|broken)\b.{0,20}\b(ci|checks?|build|tests?)\b|\btests? (fail|red|broke)|\bbuild (fail|broke|red)|\btypecheck|\blint\b/i],
   ['deploy', /\bdeploy|\bvercel\b|\btestflight\b|\brelease\b|\bgo.?live\b|\bship(ping)?\b/i],
-  ['review', /\breview|\bapprov|\bmerge\b|\bwaiting on (grok|claude|gemini)\b/i],
+  ['review', /\breview|\bapprov|\bmerge\b|\bwaiting on (grok|claude|gemini|google)\b/i],
 ];
 
 /** The cause a reason belongs to. */
@@ -42,6 +42,8 @@ export interface BreaksByCause {
 export const BREAK_DAYS_DEFAULT = 7;
 export const BREAK_DAYS_MAX = 90;
 export const BREAK_EXAMPLES = 3;
+/** A break up to a minute ahead of `now` still counts: the hub's and the database's clocks may differ a little. */
+export const BREAK_CLOCK_SKEW_MS = 60_000;
 
 /** `?days=` as a whole number of 1–90, else the default of 7. */
 export function parseBreakDays(raw: string | null | undefined): number {
@@ -51,11 +53,11 @@ export function parseBreakDays(raw: string | null | undefined): number {
   return n >= 1 && n <= BREAK_DAYS_MAX ? n : BREAK_DAYS_DEFAULT;
 }
 
-/** The breaks of the last `days` days (up to `now`), grouped by cause, each group with its latest `examples`, newest first. */
+/** The breaks of the last `days` days (up to `now`, plus a minute of clock skew), grouped by cause, each group with its latest `examples`, newest first. */
 export function groupBreaks(breaks: readonly StreakBreak[], days = BREAK_DAYS_DEFAULT, now = Date.now(), examples = BREAK_EXAMPLES): BreaksByCause {
   const from = now - days * 24 * 60 * 60_000;
   const recent = breaks
-    .filter((b) => { const t = Date.parse(b.created_at); return Number.isFinite(t) && t >= from && t <= now; })
+    .filter((b) => { const t = Date.parse(b.created_at); return Number.isFinite(t) && t >= from && t <= now + BREAK_CLOCK_SKEW_MS; })
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id);
   const byCause = new Map<BreakCause, StreakBreak[]>(BREAK_CAUSES.map((c) => [c, []]));
   for (const b of recent) byCause.get(classifyBreak(b.reason))!.push(b);
