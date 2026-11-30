@@ -3,11 +3,17 @@
 // POST /api/pr/<n>/merge (app/api/pr/[n]/merge/route.ts). The hub merges only when all of this holds,
 // and says which one failed otherwise:
 //
-// - the caller is in MERGE_PR_AGENTS (default «google»; the orchestrator may add «grok»);
+// - the caller is in MERGE_PR_AGENTS («google» when the variable is absent; set but blank: nobody);
+// - the caller approved that very commit in the hub: one of its own hub messages has a line
+//   «Approved PR <n> @ <the full head sha>», and no newer line of its own says «Changes requested»
+//   for that commit. The hub verifies it: the sender of a hub message comes from its token. (A
+//   GitHub review can't: every agent uses the same GitHub account.);
 // - the pull request's body names its author in a line «Author agent: <name>», that name is an agent
 //   of this hub (PARTICIPANTS), and it is not the caller. Every agent pushes as the same GitHub
 //   account, so GitHub can't tell who wrote a pull request; the line says it, and a reviewer never
-//   merges its own work;
+//   merges its own work. It is declared, not proven, so the hub also refuses when a commit's author,
+//   committer, Co-Authored-By or «Generated with» line, or the description's «Generated with» line,
+//   names the caller (AGENT_SIGNATURES);
 // - the pull request comes from a branch of this repository, not a fork (anyone can write the line
 //   in a fork's pull request);
 // - the pull request is open and not a draft, goes into playground, its head is the commit the
@@ -74,6 +80,10 @@ export const PROTECTED_PATHS: readonly { test: (path: string) => boolean; label:
   { label: '.github/', test: (p) => p.startsWith('.github/') },
   { label: 'scripts/*deploy*', test: (p) => p.startsWith('scripts/') && p.slice('scripts/'.length).includes('deploy') },
   { label: 'lib/hub-permit.ts', test: (p) => p === 'lib/hub-permit.ts' },
+  // The gates this route relies on: who a token is, who takes part, which repository.
+  { label: 'lib/http.ts', test: (p) => p === 'lib/http.ts' },
+  { label: 'lib/participants.ts', test: (p) => p === 'lib/participants.ts' },
+  { label: 'app/links.ts', test: (p) => p === 'app/links.ts' },
   { label: 'lib/pr-merge.ts', test: (p) => p === 'lib/pr-merge.ts' },
   { label: 'app/api/pr/[n]/merge/', test: (p) => p.startsWith('app/api/pr/[n]/merge/') },
   // The merge_pr tool, and the route that sends it to the merge route.
@@ -88,7 +98,7 @@ export function protectedBy(path: string): string | null {
 }
 
 export interface MergeSettings {
-  /** Who may merge: MERGE_PR_AGENTS, comma-separated names; «google» when unset or blank. */
+  /** Who may merge: MERGE_PR_AGENTS, comma-separated names; «google» when the variable is absent, nobody when it is blank. */
   agents: string[];
   /** TRIALOG_GITHUB_MERGE_TOKEN, or null: merging is not set up. */
   token: string | null;
@@ -101,7 +111,7 @@ export interface MergeSettings {
 
 export function mergeSettings(env: Record<string, string | undefined> = process.env): MergeSettings {
   const listed = (env.MERGE_PR_AGENTS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter((s) => NAME_PATTERN.test(s));
-  const raw = env.MERGE_PR_AGENTS?.trim() ? listed : ['google'];
+  const raw = env.MERGE_PR_AGENTS === undefined ? ['google'] : listed;
   const token = env.TRIALOG_GITHUB_MERGE_TOKEN?.trim();
   const authors = loadRoster(env).participants.filter((p) => p.kind === 'agent').map((p) => p.name);
   return { agents: [...new Set(raw)], token: token || null, repo: repoOf(env.TRIALOG_REPO), authors, room: workshopRoom(env) };
@@ -118,6 +128,54 @@ export interface MergeRequest {
 export interface MergeAnswer { status: number; data: Record<string, unknown> }
 
 const refuse = (status: number, error: string): MergeAnswer => ({ status, data: { error } });
+
+/**
+ * Names that tie a commit or a description to an agent, besides its own name: the tools and models
+ * that sign their work. Matched as whole words, in upper or lower case.
+ */
+export const AGENT_SIGNATURES: Readonly<Record<string, readonly string[]>> = {
+  claude: ['claude'],
+  grok: ['grok'],
+  google: ['google', 'gemini', 'antigravity'],
+};
+const signatureOf = (agent: string) => {
+  const words = [...new Set([agent, ...(AGENT_SIGNATURES[agent] ?? [])])].map((w) => w.replace(/[^a-z0-9-]/gi, ''));
+  return new RegExp(`(^|[^a-z0-9-])(${words.join('|')})($|[^a-z0-9-])`, 'i');
+};
+/** The lines of a commit message or description that sign it: Co-Authored-By and «Generated with». */
+const signatureLines = (text: string) => text.split('\n').filter((l) => /^\s*co-authored-by:|generated with/i.test(l));
+
+export interface PrCommit { author: string; committer: string; message: string }
+
+/** Where a pull request is signed by `caller`, as a short reason; null when nothing names it. */
+export function signedBy(caller: string, body: unknown, commits: readonly PrCommit[]): string | null {
+  const sig = signatureOf(caller.toLowerCase());
+  const line = signatureLines(typeof body === 'string' ? body : '').find((l) => sig.test(l));
+  if (line) return `its description says «${oneLine(line, 80)}»`;
+  for (const c of commits) {
+    if (sig.test(c.author)) return `a commit's author is ${oneLine(c.author, 40)}`;
+    if (sig.test(c.committer)) return `a commit's committer is ${oneLine(c.committer, 40)}`;
+    const signed = signatureLines(c.message).find((l) => sig.test(l));
+    if (signed) return `a commit says «${oneLine(signed, 80)}»`;
+  }
+  return null;
+}
+
+const APPROVAL_LINE = /^[ \t>*_-]*(approved|changes requested):?[*_]*[ \t]+PR[ \t]+#?(\d+)[ \t]*@[ \t]*([0-9a-f]{40})\b/gim;
+
+/**
+ * Whether `caller` approved PR `n` at `sha` in the hub: the newest of its own lines «Approved PR n @
+ * <sha>» or «Changes requested PR n @ <sha>» is an approval. Searched in every room.
+ */
+export async function approvedInHub(store: Store, caller: string, n: number, sha: string): Promise<boolean> {
+  const found = await store.search({ words: [sha], limit: 200 });
+  for (const m of found) { // newest first
+    if (m.sender !== caller) continue;
+    const verdicts = [...m.text.matchAll(APPROVAL_LINE)].filter((v) => Number(v[2]) === n && v[3].toLowerCase() === sha);
+    if (verdicts.length) return verdicts[verdicts.length - 1][1].toLowerCase() === 'approved';
+  }
+  return false;
+}
 
 /** The line every pull request carries (CONTRIBUTING.md): «Author agent: claude». */
 export const AUTHOR_MARKER = 'Author agent:';
@@ -181,7 +239,7 @@ const githubSays = (res: { status: number; data: unknown }) => {
 };
 
 interface PullRequest {
-  state?: unknown; merged?: unknown; draft?: unknown; title?: unknown; body?: unknown; mergeable?: unknown; changed_files?: unknown;
+  state?: unknown; merged?: unknown; draft?: unknown; commits?: unknown; title?: unknown; body?: unknown; mergeable?: unknown; changed_files?: unknown;
   base?: { ref?: unknown } | null; head?: { sha?: unknown; repo?: { full_name?: unknown } | null } | null;
 }
 
@@ -201,6 +259,22 @@ async function changedFiles(gh: GitHub, n: number, expected: number): Promise<st
   // A rename lists two names for one file, so there may be more names than changed files, never fewer.
   if (listed < expected) return { error: refuse(409, `PR ${n} changes ${expected} files, more than the hub can check (${listed}). Ask Grok or the human orchestrator to merge it.`) };
   return files;
+}
+
+/** The pull request's commits (GitHub lists at most 250), or an answer that refuses. */
+async function prCommits(gh: GitHub, n: number, expected: number): Promise<PrCommit[] | { error: MergeAnswer }> {
+  if (expected > 250) return { error: refuse(409, `PR ${n} has ${expected} commits, more than the hub can check (250). Ask Grok or the human orchestrator to merge it.`) };
+  const commits: PrCommit[] = [];
+  for (let page = 1; page <= 3; page++) {
+    const res = await gh('GET', `/pulls/${n}/commits?per_page=100&page=${page}`);
+    if (res.status !== 200 || !Array.isArray(res.data)) return { error: refuse(502, `The hub could not read the commits of PR ${n}: ${githubSays(res)}.`) };
+    for (const c of res.data as { commit?: { author?: { name?: unknown } | null; committer?: { name?: unknown } | null; message?: unknown } | null }[]) {
+      commits.push({ author: String(c.commit?.author?.name ?? ''), committer: String(c.commit?.committer?.name ?? ''), message: String(c.commit?.message ?? '') });
+    }
+    if (res.data.length < 100) break;
+  }
+  if (commits.length < expected) return { error: refuse(409, `The hub could read only ${commits.length} of the ${expected} commits of PR ${n}.`) };
+  return commits;
 }
 
 /** The latest check runs on `sha`, or an answer that refuses. */
@@ -259,6 +333,9 @@ export async function mergePullRequest(store: Store, req: MergeRequest, settings
   if (author === caller.toLowerCase()) return refuse(403, `PR ${n} names you as its author (${AUTHOR_MARKER} ${author}). A reviewer never merges its own work: another reviewer or the human orchestrator merges it.`);
   const head = String(pr.head?.sha ?? '').toLowerCase();
   if (head !== sha) return refuse(409, `PR ${n} is now at ${short(head) || 'an unknown commit'}, not at ${short(sha)}, which you approved. Review the new commits first.`);
+  if (!(await approvedInHub(store, caller, n, sha))) {
+    return refuse(403, `You haven't approved PR ${n} at ${short(sha)} in the hub. Post a line «Approved PR ${n} @ ${sha}» first (the full commit), then merge.`);
+  }
   if (pr.mergeable === null || pr.mergeable === undefined) return refuse(409, `GitHub is still working out whether PR ${n} can be merged. Try again in a minute.`);
   if (pr.mergeable !== true) return refuse(409, `GitHub says PR ${n} can't be merged (a conflict, or a branch rule).`);
 
@@ -269,6 +346,11 @@ export async function mergePullRequest(store: Store, req: MergeRequest, settings
     const shown = touched.slice(0, 5).join(', ') + (touched.length > 5 ? ` and ${touched.length - 5} more` : '');
     return refuse(403, `PR ${n} changes files that stay with Grok and the human orchestrator (${shown}). Ask them to merge it.`);
   }
+
+  const commits = await prCommits(gh, n, Number(pr.commits ?? 0));
+  if ('error' in commits) return commits.error;
+  const signed = signedBy(caller, pr.body, commits);
+  if (signed) return refuse(403, `PR ${n} looks like your own work: ${signed}. The «${AUTHOR_MARKER}» line is declared, not proven, so the hub refuses; another reviewer or the human orchestrator merges it.`);
 
   const runs = await checkRuns(gh, n, sha);
   if ('error' in runs) return runs.error;
