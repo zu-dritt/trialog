@@ -27,6 +27,7 @@ import {
   waitForGap,
   type HubMessage,
   type Ledger,
+  type WakeMode,
 } from './decide.ts';
 import { HubClient } from './hubclient.ts';
 import { Journal } from './journal.ts';
@@ -54,6 +55,8 @@ export interface GrokConfig {
   statePath: string;
   logPath: string | null;
   consolePort: number;
+  /** Which messages start a run (GROK_WAKE). Absent means `all`. */
+  wake?: WakeMode;
 }
 
 interface Saved {
@@ -247,7 +250,7 @@ export class GrokConnector {
         pongs.push(this.sendPong(m, pong));
         continue;
       }
-      if (shouldWake(m, this.me, this.humans)) {
+      if (shouldWake(m, this.me, this.humans, this.cfg.wake ?? 'all')) {
         this.burst.push(m, Date.now());
         this.journal.write({ kind: 'queued', id: m.id });
         // Building as soon as it is queued, including a configured gap and the quiet spell.

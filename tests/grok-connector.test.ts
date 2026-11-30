@@ -53,6 +53,17 @@ describe('decisions', () => {
     expect(shouldWake(msg(9, 'hub', 'david', 'Paused. @google'), 'google', humans)).toBe(false);
   });
 
+  it('with GROK_WAKE=addressed, wakes a desk only for a message to it or naming it (hub #2431)', () => {
+    const desk = 'google-desk-1';
+    expect(shouldWake(msg(1, 'google', desk), desk, humans, 'addressed')).toBe(true);
+    expect(shouldWake(msg(2, 'claude', 'grok', '@google-desk-1 PR 251 too'), desk, humans, 'addressed')).toBe(true);
+    // A human line to everyone wakes the coordinator, not every desk.
+    expect(shouldWake(msg(3, 'david', null), desk, humans, 'addressed')).toBe(false);
+    expect(shouldWake(msg(3, 'david', null), desk, humans, 'all')).toBe(true);
+    expect(shouldWake(msg(4, 'david', 'google'), desk, humans, 'addressed')).toBe(false);
+    expect(shouldWake(msg(5, desk, null, '@google-desk-1'), desk, humans, 'addressed')).toBe(false);
+  });
+
   it('answers a probe and nothing that merely looks like one', () => {
     expect(pongFor(msg(9, 'referee', 'google', 'probe a1-b2'), 'google')).toBe('pong a1-b2');
     expect(pongFor(msg(9, 'david', 'google', '@google probe x_9'), 'google')).toBe('pong x_9');
@@ -172,6 +183,19 @@ describe('decisions', () => {
     expect(env.GROK_HUB_TOKEN).toBeUndefined();
     expect(env.KEEP).toBe('fine');
     expect(env.PATH).toBe('/usr/bin');
+  });
+
+  it('reads GROK_WAKE (default all) and a model in GROK_AGENT, and refuses an unknown wake mode', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'grok-cfg-'));
+    const file = join(dir, 'token');
+    writeFileSync(file, `${TOKEN}\n`);
+    const base = { GROK_HUB_URL: 'http://127.0.0.1:9', GROK_HUB_TOKEN_FILE: file };
+    expect(loadConfig(base, { cwd: dir, home: dir }).wake).toBe('all');
+    const desk = loadConfig({ ...base, GROK_WAKE: 'addressed', GROK_AGENT: 'agy --model gemini-4-neon-medium acp' }, { cwd: dir, home: dir });
+    expect(desk.wake).toBe('addressed');
+    expect(desk.agentCommand).toBe('agy');
+    expect(desk.agentArgs).toEqual(['--model', 'gemini-4-neon-medium', 'acp']);
+    expect(() => loadConfig({ ...base, GROK_WAKE: 'never' }, { cwd: dir, home: dir })).toThrow(/GROK_WAKE must be one of: all, addressed/);
   });
 
   it('loads defaults from the environment and never puts the token in the startup lines', () => {
