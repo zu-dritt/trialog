@@ -233,3 +233,16 @@ describe('job now, from a seat log', () => {
   });
 });
 
+
+describe('the launchd example', () => {
+  it('runs the supervisor as trialoggoogle from a durable path, kept alive, with a private umask', () => {
+    const plist = readFileSync('connectors/supervisor/dev.trialog.seats.plist', 'utf8');
+    expect(plist).toContain('<key>Label</key><string>dev.trialog.seats</string>');
+    expect(plist).toContain('<key>UserName</key><string>trialoggoogle</string>');
+    expect(plist).toContain('<key>KeepAlive</key><true/>');
+    expect(plist).toContain('<key>Umask</key><integer>63</integer>');
+    expect(plist).toContain('/Users/trialoggoogle/.trialog-seats/seats.json');
+    expect(plist).not.toMatch(/\/tmp\//);
+    expect(plist).not.toMatch(/TOKEN/);
+  });
+});

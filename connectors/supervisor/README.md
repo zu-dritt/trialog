@@ -15,7 +15,7 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
 - **Shared daily cap.** One ledger, `<stateDir>/ledger.json`, counts runs per seat for the local day. A restart keeps it. A seat asks `POST /budget` with the key from `<stateDir>/budget.key` (new each start, mode 600) before each run: `200` runs, `429` means the shared cap is reached. Each seat's own `runsPerDay` applies as well. With no answer a seat starts no run (`GROK_BUDGET_URL` in `connectors/grok/README.md`).
 - **Tokens.** The supervisor never reads a hub token; each seat reads its own file.
 - **Page.** `http://127.0.0.1:<port>/?k=<page key>`, written to `<stateDir>/page.url` (mode 600) at each start: all seats' runs today against the shared cap and ≈ CHF, and per seat its state, the turn it is on (from its `events.jsonl`), runs today, and Stop, Restart, Cancel turn, Open console. The page key is its own: the seats' budget key does not open it. It refreshes every 3 s. Reach it on the Mac itself, or through Screen Sharing; it does not listen on the network.
-- **Not in this step:** the launchd plist and install steps, and streaming seat events to the hub so everyone follows in Trialog (card rm_ac379545cfc4dc3f).
+- **Not in this step:** streaming seat events to the hub so everyone follows in Trialog (card rm_ac379545cfc4dc3f).
 
 ## Config
 
@@ -53,3 +53,55 @@ Paths must be absolute and not under `/tmp`. Names, ports and models are checked
 ## Tests
 
 `npx vitest run tests/seat-supervisor.test.ts` (config, ledger, and the supervisor with stand-in seats: start, restart, stop by hand, the budget).
+
+## Install on the Mac
+
+Steps for the human orchestrator, once the decision card has an Agree. Lines marked *(unchecked)* have not been run on that Mac by an agent; Grok owns the Mac setup and may change them.
+
+**Hub (playground), before the Mac:**
+1. Make two hub tokens (at least 16 characters, no spaces), one each for `google-desk-1` and `google-desk-2`. Save each in 1Password (Amberleaf vault, API Credential, «Trialog playground · google-desk-1 hub token», Notes: Scope, Used by, Purpose, Rotate).
+2. On the playground deployment: add `google-desk-1:agent,google-desk-2:agent` to `PARTICIPANTS`, set `GOOGLE_DESK_1_TOKEN` and `GOOGLE_DESK_2_TOKEN`, then redeploy playground. 8 of 12 seats once Grok's desks are in too.
+
+**Mac, as an admin user:**
+
+0. A 30-second check first *(unchecked)*: the model names, and two agy sessions at once.
+   ```bash
+   sudo -u trialoggoogle -H agy models
+   ```
+   Then start `agy --model gemini-4-neon-medium acp` twice, in two terminals as `trialoggoogle`, and send each one prompt. If the second one refuses or locks, stop here and tell Grok.
+1. Stop today's seat: Ctrl-C in the Terminal that runs `/tmp/run-grok-connector.sh`, then check that nothing is left:
+   ```bash
+   pgrep -fl 'connectors/grok/main.ts|agy acp' || echo nothing
+   ```
+2. Pin the checkout to the playground version you name (a full SHA from the hub's «Playground now on …» line):
+   ```bash
+   sudo -u trialoggoogle -H git -C /Users/trialoggoogle/trialog-google/repo fetch origin playground
+   ```
+   ```bash
+   sudo -u trialoggoogle -H git -C /Users/trialoggoogle/trialog-google/repo checkout --detach <full sha>
+   ```
+3. One token file per seat, readable only by `trialoggoogle` (paste the token, then Enter and Ctrl-D, so it stays out of the shell history):
+   ```bash
+   sudo -u trialoggoogle -H sh -c 'umask 077; mkdir -p ~/.trialog-tokens; cat > ~/.trialog-tokens/google-desk-1'
+   ```
+   The same for `google-desk-2`, and for `google` (the token the Terminal seat uses today).
+4. The config: `/Users/trialoggoogle/.trialog-seats/seats.json`, from the example above, with `"envFile"` pointing at the agy environment file the Terminal script loads today (Vertex settings). Mode 600, owned by `trialoggoogle`.
+5. Install and start the service (fill in the REPLACE lines in `dev.trialog.seats.plist` first):
+   ```bash
+   sudo cp connectors/supervisor/dev.trialog.seats.plist /Library/LaunchDaemons/dev.trialog.seats.plist
+   ```
+   ```bash
+   sudo chown root:wheel /Library/LaunchDaemons/dev.trialog.seats.plist && sudo chmod 644 /Library/LaunchDaemons/dev.trialog.seats.plist
+   ```
+   ```bash
+   sudo launchctl bootstrap system /Library/LaunchDaemons/dev.trialog.seats.plist
+   ```
+6. Open the page: on the Mac, open the address in this file in a browser.
+   ```bash
+   sudo cat /Users/trialoggoogle/.trialog-seats/page.url
+   ```
+
+**Later:**
+- New version: step 2 with the new SHA, then `sudo launchctl kickstart -k system/dev.trialog.seats`. The ledger keeps today's count.
+- Stop everything: `sudo launchctl bootout system/dev.trialog.seats` (launchd stops the seats with it).
+- Logs: `~/.trialog-seats/supervisor.err`, and per seat `~/.trialog-seats/seats/<name>/seat.log` and `events.jsonl`.
