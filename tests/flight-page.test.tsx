@@ -1,6 +1,7 @@
 // The work-in-flight strip: which state shows, how long, and what fits on a phone.
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
+import { maybeStale, sinceLabel, waitAge } from '../app/waits';
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FlightStrip, flightAge, flightLinkLabel, flightSentence, flightTone } from '../app/flight';
@@ -95,15 +96,60 @@ test('a human entry: red and blinking while an agent waits on them, grey otherwi
   assert.deepEqual(waitingOn(flights, human).map((w) => [w.by, w.text]), [['claude', 'merge PR 36'], ['grok', 'go for the demo']], 'by name or label, any case, only «waiting»');
   assert.deepEqual(waitingOn([flight({ participant: 'claude', state: 'waiting', text: 'review of PR 82' })], human), []);
   assert.equal(humanSentence('Orchestrator', [], P), 'Orchestrator: nothing waiting on you');
-  assert.equal(humanSentence('Orchestrator', waitingOn(flights.slice(0, 1), human), P), 'Orchestrator: waiting on you (1): merge PR 36 (Claude)');
+  const since = sinceLabel(flights[0].since, new Date(T));
+  assert.match(since, /^\d{2}:\d{2}$/, 'a 24-hour time today');
+  const age = waitAge(flights[0].since, T);
+  assert.equal(humanSentence('Orchestrator', waitingOn(flights.slice(0, 2), human), P, new Date(T)), `Orchestrator: Claude waits on you since ${since}, ${age}: merge PR 36; Grok waits on you since ${since}, ${age}: go for the demo`);
   const html = renderToStaticMarkup(<FlightStrip now={T} participants={P} flights={flights.slice(0, 1)} />);
   assert.match(html, /data-human="david" data-waiting=""/);
   assert.match(html, /blink-red/);
-  assert.match(html, /waiting on you \(1\): merge PR 36/);
+  // Who waits, in their colour, and since when (card rm_2831adc7e68287dd).
+  assert.match(html, new RegExp(`<button type="button" data-wait-by="claude"[^>]*style="color:([^"]+)"><span aria-hidden="true"[^>]*style="background:\\1"></span>Claude</button> <span class="text-\\[#ff7b72\\]">waits on you since ${since}, ${age}: merge PR 36`), 'the name and its dot in the agent\'s colour, the time and the age');
   const calm = renderToStaticMarkup(<FlightStrip now={T} participants={P} flights={[flight({})]} />);
   assert.match(calm, /data-human="david"/);
   assert.doesNotMatch(calm, /blink-red/);
   assert.match(calm, /nothing waiting on you/);
+});
+
+test('a wait over half an hour old whose agent has written since: grey, «maybe stale», no red blink', async () => {
+  const { waitingOn, humanSentence } = await import('../app/flight');
+  const P = [{ name: 'david', kind: 'human', label: 'Orchestrator', color: 'blue' }, { name: 'grok', kind: 'agent', label: 'Grok', color: 'orange' }] as never;
+  const at = (min: number) => new Date(T - min * 60_000).toISOString();
+  // Set 70 min ago; Grok wrote 20 min ago: the token was done an hour since (30 Nov).
+  const old = flight({ participant: 'grok', state: 'waiting', text: 'David: token', since: at(70), last_message_at: at(20) });
+  const html = renderToStaticMarkup(<FlightStrip now={T} participants={P} flights={[old]} />);
+  assert.match(html, /data-stale=""[^>]*>waited on you since \d{2}:\d{2}, 1 h 10 min · maybe stale: token/);
+  assert.doesNotMatch(html, /blink-red/, 'a wait that may be over does not blink red');
+  assert.match(html, /data-human="david" data-waiting=""/, 'it still shows');
+  assert.match(humanSentence('Orchestrator', waitingOn([old], { name: 'david', label: 'Orchestrator' }), P, new Date(T)), /Grok waits on you since \d{2}:\d{2}, 1 h 10 min \(maybe stale\): token/);
+  // Only its own ask, posted as it set the wait: not stale. Under half an hour: not stale either.
+  assert.match(renderToStaticMarkup(<FlightStrip now={T} participants={P} flights={[{ ...old, last_message_at: at(68) }]} />), /blink-red/);
+  assert.match(renderToStaticMarkup(<FlightStrip now={T} participants={P} flights={[{ ...old, since: at(25), last_message_at: at(5) }]} />), /blink-red/);
+});
+
+test('maybeStale and the age of a wait', () => {
+  const at = (min: number) => new Date(T - min * 60_000).toISOString();
+  assert.equal(maybeStale({ since: at(31), last_message_at: at(10) }, T), true);
+  assert.equal(maybeStale({ since: at(29), last_message_at: at(1) }, T), false, 'under half an hour');
+  assert.equal(maybeStale({ since: at(60), last_message_at: at(56) }, T), false, 'the ask itself, within five minutes');
+  assert.equal(maybeStale({ since: at(60), last_message_at: null }, T), false, 'not written since');
+  assert.equal(maybeStale({ since: at(60), last_message_at: at(90) }, T), false, 'last wrote before the wait');
+  assert.equal(waitAge(at(0), T), 'just now');
+  assert.equal(waitAge(at(35), T), '35 min');
+  assert.equal(waitAge(at(70), T), '1 h 10 min');
+});
+
+test('a tap on who waits opens their message about it: the hub\'s pick on «What waits on you»', async () => {
+  const { waitMessageId } = await import('../app/flight');
+  const P = [{ name: 'david', kind: 'human', label: 'Orchestrator', color: 'blue' }, { name: 'claude', kind: 'agent', label: 'Claude', color: 'purple' }] as never;
+  const opened: string[] = [];
+  const html = renderToStaticMarkup(<FlightStrip now={T} participants={P} flights={[flight({ participant: 'claude', state: 'waiting', text: 'David: merge PR 36' })]} onOpenWait={(by) => opened.push(by)} />);
+  assert.doesNotMatch(html, /data-wait-by="claude"[^>]*disabled=""/, 'with a handler the name is a button you can press');
+  assert.match(renderToStaticMarkup(<FlightStrip now={T} participants={P} flights={[flight({ participant: 'claude', state: 'waiting', text: 'David: merge PR 36' })]} />), /data-wait-by="claude"[^>]*disabled=""/, 'without one, nothing to press');
+  assert.deepEqual(opened, []);
+  assert.equal(waitMessageId([{ kind: 'decision', message: { id: 3, room: 'main' } }, { kind: 'flight', by: 'claude', message: { id: 41, room: 'workshop' } }], 'claude'), 41);
+  assert.equal(waitMessageId([{ kind: 'flight', by: 'claude' }], 'claude'), null, 'no message about it: nothing to open');
+  assert.equal(waitMessageId([{ kind: 'flight', by: 'grok', message: { id: 9, room: 'main' } }], 'claude'), null);
 });
 
 test('an address in a flight is a link: the waiting pill opens the right pull request, in any repo', () => {
@@ -127,7 +173,7 @@ test('«waiting for David: …» and «waiting on the orchestrator: …» count 
   assert.deepEqual(waitingOn([f('Waiting on Orchestrator: go for the demo')], human).map((w) => w.text), ['go for the demo']);
   assert.deepEqual(waitingOn([f('waiting for review: PR 87')], human), [], 'someone else');
   const src = readFileSync(new URL('../app/flight.tsx', import.meta.url), 'utf8');
-  assert.match(src, /font-semibold text-\[#ff7b72\] sm:max-w-\[60ch\] sm:truncate/, 'truncated only from sm up');
+  assert.match(src, /min-w-0 font-semibold sm:max-w-\[72ch\] sm:truncate/, 'truncated only from sm up');
   assert.match(src, /max-sm:w-\[calc\(100vw-4\.5rem\)\] max-sm:whitespace-normal/, 'on a phone a wait takes the width and wraps');
 });
 
