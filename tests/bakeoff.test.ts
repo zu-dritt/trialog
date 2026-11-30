@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { table } from '../bakeoff/referee.ts';
-import { expectedAt, percentile, planSlot, rank, score, type Observation } from '../bakeoff/score.ts';
+import { SAMPLE_MS, clockWatch, expectedAt, percentile, planSlot, rank, score, type ClockGap, type Observation } from '../bakeoff/score.ts';
 
 const seeded = (seed: number) => () => {
   seed = (seed * 16807) % 2147483647;
@@ -101,5 +102,101 @@ describe('scores', () => {
   it('a drill that never came back counts as 10 minutes', () => {
     const [s] = score([{ kind: 'drill', slot: 'x', connector: 'c', killed: t(0), back: null }]);
     expect(s.recoveryS).toBe(600);
+  });
+});
+
+describe('clock gaps (card «stop computer pauses that stretch long jobs»)', () => {
+  afterEach(() => vi.useRealTimers());
+  const t0 = Date.UTC(2026, 10, 29, 8, 0, 0);
+
+  /** The referee's sampler, as it runs: a tick every SAMPLE_MS that asks the watch first. */
+  const sampler = () => {
+    const watch = clockWatch(SAMPLE_MS);
+    const gaps: ClockGap[] = [];
+    let ticks = 0;
+    const id = setInterval(() => { ticks++; const g = watch.tick(); if (g) gaps.push(g); }, SAMPLE_MS);
+    return { gaps, ticks: () => ticks, stop: () => clearInterval(id) };
+  };
+
+  it('on time, and a tick up to 2× late, is no gap', () => {
+    vi.useFakeTimers({ now: t0 });
+    const s = sampler();
+    vi.advanceTimersByTime(10 * SAMPLE_MS);
+    expect(s.ticks()).toBe(10);
+    expect(s.gaps).toEqual([]);
+    const watch = clockWatch(SAMPLE_MS, { wall: () => Date.now(), mono: () => performance.now() });
+    vi.advanceTimersByTime(2 * SAMPLE_MS);
+    expect(watch.tick()).toBeNull();
+    s.stop();
+  });
+
+  it('a computer that slept: the wall clock jumps, the monotonic clock does not', () => {
+    vi.useFakeTimers({ now: t0 });
+    const s = sampler();
+    vi.advanceTimersByTime(3 * SAMPLE_MS); // ticks at 10, 20, 30 s
+    vi.setSystemTime(Date.now() + 686_000); // asleep for 686 s: timers and performance.now stand still
+    vi.advanceTimersByTime(SAMPLE_MS); // the next tick comes 696 s after the last on the wall clock
+    expect(s.gaps).toEqual([{ start: t0 + 40_000, end: t0 + 726_000, seconds: 686, monoSeconds: 10, cause: 'sleep' }]);
+    vi.advanceTimersByTime(3 * SAMPLE_MS);
+    expect(s.gaps).toHaveLength(1);
+    s.stop();
+  });
+
+  it('a stalled event loop: both clocks saw the time', () => {
+    let wall = t0;
+    let mono = 0;
+    const watch = clockWatch(SAMPLE_MS, { wall: () => wall, mono: () => mono });
+    wall += 57_000;
+    mono += 57_000;
+    expect(watch.tick()).toEqual({ start: t0 + 10_000, end: t0 + 57_000, seconds: 47, monoSeconds: 57, cause: 'stall' });
+    wall += SAMPLE_MS;
+    mono += SAMPLE_MS;
+    expect(watch.tick()).toBeNull();
+  });
+
+  const t = (s: number) => new Date(t0 + s * 1000).toISOString();
+  const gap = (start: number, end: number): Observation => ({ kind: 'clock-gap', slot: 'A1', connector: 'c', start: t(start), end: t(end), seconds: end - start, monoSeconds: 0, cause: 'sleep' });
+
+  it('the score leaves gaps out of uptime and the status share, and out of the slot time', () => {
+    const obs: Observation[] = [{ kind: 'slot', slot: 'A1', connector: 'c', start: t(0), end: t(2400 + 993) }, gap(600, 600 + 993)];
+    for (let s = 0; s <= 2400 + 993; s += 10) {
+      // Before the gap and once the agent is heard again, all is well; the tick that wakes up and the
+      // next ones within a minute see an agent the hub hasn't heard from since before the sleep.
+      const stale = s >= 600 + 993 && s < 600 + 993 + 30;
+      if (s > 600 && s < 600 + 993) continue; // asleep: no samples
+      obs.push({ kind: 'beat', slot: 'A1', connector: 'c', at: t(s), heardAgoMs: stale ? 1_000_000 : 5000, word: stale ? 'missing' : 'resting' });
+      obs.push({ kind: 'status', slot: 'A1', connector: 'c', at: t(s), expect: 'resting', word: stale ? 'missing' : 'resting' });
+    }
+    const [x] = score(obs);
+    expect(x.uptime).toBe(100);
+    expect(x.statusRight).toBe(100);
+    expect(x.slotTimes).toEqual([{ slot: 'A1', elapsedS: 2400, pausedS: 993 }]);
+    expect(table([x])).toContain('| A1 40 min, paused 993 s |');
+
+    // Without the gap record the same samples cost uptime: the gap would count as time.
+    const [y] = score(obs.filter((o) => o.kind !== 'clock-gap'));
+    expect(y.uptime).toBeLessThan(100);
+    expect(y.slotTimes).toEqual([{ slot: 'A1', elapsedS: 3393, pausedS: 0 }]);
+  });
+
+  it('a slot from before the slot record shows its pauses, and no time', () => {
+    const [x] = score([gap(100, 127), gap(500, 557), { kind: 'beat', slot: 'A1', connector: 'c', at: t(0), heardAgoMs: 1000, word: 'resting' }]);
+    expect(x.slotTimes).toEqual([{ slot: 'A1', elapsedS: null, pausedS: 84 }]);
+    expect(table([x])).toContain('| A1 –, paused 84 s |');
+  });
+});
+
+describe('scripts/keep-awake.sh', () => {
+  it('runs the command with its arguments and keeps its exit status', () => {
+    const r = spawnSync('scripts/keep-awake.sh', ['sh', '-c', 'echo "$1"; exit 3', 'sh', 'slot A1'], { encoding: 'utf8' });
+    expect(r.stdout).toBe('slot A1\n');
+    expect(r.status).toBe(3);
+    if (process.platform !== 'darwin') expect(r.stderr).toContain('not on macOS');
+  });
+
+  it('asks for a command', () => {
+    const r = spawnSync('scripts/keep-awake.sh', [], { encoding: 'utf8' });
+    expect(r.status).toBe(64);
+    expect(r.stderr).toContain('Usage');
   });
 });

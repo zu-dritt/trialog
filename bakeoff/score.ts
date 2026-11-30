@@ -45,7 +45,37 @@ export type Observation =
   | { kind: 'task'; slot: string; connector: string; id: number; sent: string; reply: string | null; replyText: string | null }
   | { kind: 'beat'; slot: string; connector: string; at: string; heardAgoMs: number | null; word: string }
   | { kind: 'status'; slot: string; connector: string; at: string; expect: 'busy' | 'resting'; word: string }
-  | { kind: 'drill'; slot: string; connector: string; killed: string; back: string | null };
+  | { kind: 'drill'; slot: string; connector: string; killed: string; back: string | null }
+  // The referee's computer slept or its event loop stalled (card «stop computer pauses»): times local.
+  | { kind: 'clock-gap'; slot: string; connector: string; start: string; end: string; seconds: number; monoSeconds: number; cause: 'sleep' | 'stall' }
+  // The slot's start and end on the referee's clock, so its elapsed time can leave the gaps out.
+  | { kind: 'slot'; slot: string; connector: string; start: string; end: string };
+
+/** The referee samples every 10 s. */
+export const SAMPLE_MS = 10_000;
+
+export interface ClockGap { start: number; end: number; seconds: number; monoSeconds: number; cause: 'sleep' | 'stall' }
+
+/**
+ * Notices when the referee missed time: a tick more than 2× the interval after the one before. The gap
+ * runs from when the tick was due to when it came. `mono` (performance.now) doesn't count a computer's
+ * sleep, the wall clock does: so wall time missing from the monotonic clock is sleep, and a gap both
+ * clocks saw is the event loop stalling. Clocks are injectable for tests.
+ */
+export function clockWatch(intervalMs = SAMPLE_MS, clock: { wall: () => number; mono: () => number } = { wall: () => Date.now(), mono: () => performance.now() }) {
+  let last = { wall: clock.wall(), mono: clock.mono() };
+  return {
+    tick(): ClockGap | null {
+      const now = { wall: clock.wall(), mono: clock.mono() };
+      const wall = now.wall - last.wall;
+      const mono = now.mono - last.mono;
+      last = now;
+      if (wall <= 2 * intervalMs) return null;
+      const start = now.wall - wall + intervalMs;
+      return { start, end: now.wall, seconds: Math.round((now.wall - start) / 100) / 10, monoSeconds: Math.round(mono / 100) / 10, cause: wall - mono > intervalMs ? 'sleep' : 'stall' };
+    },
+  };
+}
 
 const ms = (a: string, b: string | null) => (b ? Date.parse(b) - Date.parse(a) : null);
 const BUSY = new Set(['building', 'reviewing']);
@@ -68,6 +98,8 @@ export interface Score {
   statusRight: number | null;
   taskS: number | null;
   gates: { deliveryP95Under2s: boolean; uptime99: boolean };
+  /** Per slot: its time with the clock gaps left out (null without a `slot` record), and the gaps. */
+  slotTimes: { slot: string; elapsedS: number | null; pausedS: number }[];
 }
 
 /** The scores per connector from all observations. A lost probe counts as 60 s in the percentiles. */
@@ -84,8 +116,19 @@ export function score(obs: Observation[]): Score[] {
     // The drill's planned downtime is measured as recovery, not counted against uptime (Grok, PR 187).
     const drillsRaw = list.filter((o): o is Extract<Observation, { kind: 'drill' }> => o.kind === 'drill');
     const inDrill = (b: { slot: string; at: string }) => drillsRaw.some((d) => d.slot === b.slot && b.at >= d.killed && b.at <= (d.back ?? '9999'));
-    const beats = list.filter((o): o is Extract<Observation, { kind: 'beat' }> => o.kind === 'beat' && !inDrill(o));
-    const statuses = list.filter((o): o is Extract<Observation, { kind: 'status' }> => o.kind === 'status');
+    // Clock gaps are no time at all: neither up nor down, right nor wrong. After a gap the agent gets a
+    // minute to be heard from again, as its chip gets a minute to settle after a turn.
+    const gaps = list.filter((o): o is Extract<Observation, { kind: 'clock-gap' }> => o.kind === 'clock-gap');
+    const inGap = (b: { slot: string; at: string }) => gaps.some((g) => g.slot === b.slot && Date.parse(b.at) >= Date.parse(g.start) && Date.parse(b.at) <= Date.parse(g.end) + ALIVE_MS);
+    const beats = list.filter((o): o is Extract<Observation, { kind: 'beat' }> => o.kind === 'beat' && !inDrill(o) && !inGap(o));
+    const statuses = list.filter((o): o is Extract<Observation, { kind: 'status' }> => o.kind === 'status' && !inGap(o));
+    const slotNames = [...new Set(list.map((o) => o.slot))];
+    const slotTimes = slotNames.map((slot) => {
+      const pausedMs = gaps.filter((g) => g.slot === slot).reduce((sum, g) => sum + g.seconds * 1000, 0);
+      const run = list.find((o): o is Extract<Observation, { kind: 'slot' }> => o.kind === 'slot' && o.slot === slot);
+      const elapsedMs = run ? Date.parse(run.end) - Date.parse(run.start) - pausedMs : null;
+      return { slot, elapsedS: elapsedMs === null ? null : Math.round(elapsedMs / 1000), pausedS: Math.round(pausedMs / 1000) };
+    });
     const drills = list.filter((o): o is Extract<Observation, { kind: 'drill' }> => o.kind === 'drill').map((d) => ms(d.killed, d.back) ?? 600_000);
     const uptime = beats.length ? beats.filter((b) => b.heardAgoMs !== null && b.heardAgoMs < ALIVE_MS).length / beats.length : null;
     const right = statuses.filter((s) => (s.expect === 'busy' ? BUSY.has(s.word) : s.word === 'resting')).length;
@@ -94,7 +137,7 @@ export function score(obs: Observation[]): Score[] {
     const p95 = percentile(delivery, 95);
     out.push({
       connector,
-      slots: new Set(list.map((o) => o.slot)).size,
+      slots: slotNames.length,
       deliveryP50: sec(percentile(delivery, 50)),
       deliveryP95: sec(p95),
       pongP95: sec(percentile(pongs, 95)),
@@ -105,6 +148,7 @@ export function score(obs: Observation[]): Score[] {
       statusRight: statuses.length ? Math.round((right / statuses.length) * 1000) / 10 : null,
       taskS: sec(mean(tasks)),
       gates: { deliveryP95Under2s: p95 !== null && p95 < 2000, uptime99: uptime !== null && uptime >= 0.99 },
+      slotTimes,
     });
   }
   return out;
