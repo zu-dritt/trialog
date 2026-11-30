@@ -6,6 +6,28 @@ import { replySuffix, type ReplyParent } from '../../lib/hub-permit.ts';
 import { mentions } from '../../lib/shared.ts';
 
 export { hubToolName, permit, type PermissionRequest } from '../../lib/hub-permit.ts';
+import { hubToolName, permit, type PermissionRequest } from '../../lib/hub-permit.ts';
+
+/**
+ * The permit for a seat. With hub tools off (a desk), every MCP call is refused, whatever its
+ * name or server, and so is any call titled as a hub tool: all seats on one Mac share one agy MCP
+ * config, which holds the coordinator's hub token, so a desk's MCP call would act as google
+ * (Google, hub #2447). The desk answers in text; the connector posts it with the desk's own token.
+ */
+export function seatPermit(req: PermissionRequest, hubTools: boolean): string | null {
+  if (hubTools) return permit(req);
+  const raw = req.toolCall?.rawInput as { ToolName?: unknown; ServerName?: unknown } | undefined;
+  const isMcp = !!raw && typeof raw === 'object' && (typeof raw.ToolName === 'string' || typeof raw.ServerName === 'string');
+  const kind = (req.toolCall?.kind ?? '').trim().toLowerCase();
+  const title = req.toolCall?.title ?? '';
+  if (isMcp || hubToolName(title) !== null || /\bmcp\b/i.test(title) || kind === '' || kind === 'other') {
+    const options = req.options ?? [];
+    return options.find((o) => (o.kind ?? '').toLowerCase() === 'reject_once')?.optionId
+      ?? options.find((o) => (o.kind ?? '').toLowerCase() === 'reject_always')?.optionId
+      ?? null;
+  }
+  return permit(req);
+}
 
 export interface HubMessage {
   id: number;
