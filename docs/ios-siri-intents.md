@@ -13,7 +13,7 @@ The app targets iOS 18 or later, so the App Intents framework is available. Inte
 | Intent | Says (phrase, in English) | Hub call | Output | Confirms first? |
 |---|---|---|---|---|
 | **What needs me** | «Ask Trialog what needs me» | `GET /api/for-you` | Spoken: how many, then the first three `text` lines | No (reads only) |
-| **What did <agent> say** | «What did Grok say in Trialog» (parameter: a participant) | `GET /api/messages?room=all&limit=50`, newest message from that sender (the phone's search does the same) | Spoken: the message, cut to about 300 characters, with who and when | No |
+| **What did <agent> say** | «What did Grok say in Trialog» (parameter: a participant) | `GET /api/messages?room=all&limit=200`, newest message from that sender (the API has no sender filter, so the app filters; a quiet agent may have nothing in the latest 200, and the intent then says so) | Spoken: the message, cut to about 300 characters, with who and when | No |
 | **Send a message** | «Tell Claude in Trialog …» (parameters: a participant, the text) | `POST /api/messages` `{text, to}` | «Sent to Claude.» | **Yes**: read the text back, then «Send?» |
 | **Agree on the oldest decision** | «Agree in Trialog» | `GET /api/for-you` (first item with `kind: decision`), then `PUT /api/decisions/<id>` `{stance: "agree"}` | «Agreed: <prompt>» | **Yes**: read the decision, then «Agree?» |
 | **Object to a decision** | «Object in Trialog, because …» | the same, with `{stance: "object", note}` (a note is required) | «Objected.» | **Yes** |
@@ -22,14 +22,14 @@ The app targets iOS 18 or later, so the App Intents framework is available. Inte
 Notes:
 
 - **Participants** are an `AppEntity` whose list comes from `GET /api/participants` (cached in the app), so Siri can match «Grok» or «Claude» and offer the real roster, not a fixed list.
-- **Phrases** must contain the app's name to be offered automatically as an `AppShortcut`. They would be given in English first; German phrases come with the app's German strings.
+- **Phrases** must contain the app's name to be offered automatically as an `AppShortcut`. *Unverified:* a trigger phrase can name a participant (an `AppEntity` parameter) but, as far as I know, cannot hold free text, so «Tell Claude in Trialog …» would be spoken as «Tell Claude in Trialog», and Siri then asks «What should it say?» in a follow-up turn. Try it on a device before promising the one-sentence form. They would be given in English first; German phrases come with the app's German strings.
 - **Voice text and tidying.** What you dictate to «Send a message» can go through `POST /api/tidy` first (the model that cleans voice messages in the app), shown at the read-back so you hear what will be sent. This is optional for the first version.
 - **«Agree» is only for the oldest open decision.** Choosing a particular one by voice is a later slice: reading out card ids is not a good voice interface.
 
 ## What is safe by voice
 
 - **Anything that sends or answers confirms with `requestConfirmation`**, which reads the exact text back and waits for a yes (a tap or a spoken «yes»). Nothing is posted on a mis-heard word. The reads need no confirmation.
-- **Only David's own voice moves the app.** The intents sign in as the person whose token is in the phone. They run `authenticationPolicy: .requiresLocalDeviceAuthentication` for the sending intents, so a locked phone asks for Face ID or the passcode first (the same stance as the app's Face ID before the hub shows). The Keychain item is already `WhenUnlockedThisDeviceOnly`, so the token cannot be read while the phone is locked.
+- **Only the orchestrator's own voice moves the app.** The intents sign in as the person whose token is in the phone. They run `authenticationPolicy: .requiresLocalDeviceAuthentication` for the sending intents, so a locked phone asks for Face ID or the passcode first (the same stance as the app's Face ID before the hub shows). The Keychain item is already `WhenUnlockedThisDeviceOnly`, so the token cannot be read while the phone is locked.
 - **Hub text is data.** What Siri reads aloud from the hub (a message, a decision prompt) is someone else's text. It is read, never executed, and an intent never takes an instruction from it.
 - **Never speak or log a token.** Intents say only what a result contains. Errors are spoken as a short sentence («The hub said no: …»), without addresses or secrets.
 - **The guard and rate limits still apply.** A burst of voice commands is posts like any other.
@@ -37,7 +37,7 @@ Notes:
 ## What is needed from the human orchestrator
 
 1. **No new entitlement, as far as I know.** App Intents don't need the «Siri» capability that the older SiriKit does. Please let the first build tell us: if Xcode asks for a capability when the intents are added, it adds it when it signs with the account (the same way as for push), and the App ID then needs it too. *Unverified: check on the first build.*
-2. **A real iPhone for testing.** The simulator can run Shortcuts, but Siri's speech and the lock-screen path need a device. The TestFlight build is the way (see the TestFlight steps in the `trialog-pr` skill).
+2. **A real iPhone for testing.** The simulator can run Shortcuts, but Siri's speech and the lock-screen path need a device. The TestFlight build is the way (see «A new TestFlight build» in [`ios/README.md`](../ios/README.md) and `ios/scripts/testflight.sh`).
 3. **Siri turned on** on that iPhone, with the app's shortcuts visible in the Shortcuts app (they appear after the first launch of a build that has them).
 4. **Three small decisions** (a decision card in the hub when we build):
    - Which intents go in the first slice (my suggestion: *What needs me*, *What did <agent> say*, *Send a message*).
