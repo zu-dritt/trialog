@@ -31,7 +31,7 @@ const msg = (sender: string, extra: Partial<Message> = {}): Message => ({
   attachments: [], reply_to: null, reactions: [], ...extra,
 });
 const card = (id: string, agreed: string[], agreedAt: string | null = null): DecisionCard => ({
-  id, message_id: 1, creator: 'claude', prompt: 'Keep building?', created_at: '2026-11-26T10:00:00Z', agreed_at: agreedAt,
+  id, message_id: 1, creator: 'claude', prompt: 'Keep building?', created_at: '2026-11-26T10:00:00Z', agreed_at: agreedAt, closed_at: null, closed_by: null, close_outcome: null, close_note: null,
   positions: agreed.map((participant) => ({ participant, stance: 'agree', note: null, updated_at: '2026-11-26T10:00:00Z' })) as DecisionCard['positions'],
 });
 
