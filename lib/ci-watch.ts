@@ -11,11 +11,16 @@
 // Like the deploy notice, it runs in the background on a participant's request (lib/http.ts), so
 // no request waits for it and none fails because of it.
 //
+// Step 5, «deploy_failed»: the same round also looks at the newest run of the Playground deploy
+// workflow (.github/workflows/playground-deploy.yml). A failed one becomes «🚨 Playground deploy
+// failed · run 123 · abc1234 · step «Deploy»: <run link>», once per run. One more request a round,
+// and one for the run's jobs only when a failed run is new.
+//
 // Settings: on when TRIALOG_REPO is set and the hub runs on Vercel (VERCEL=1); CI_WATCH=off turns
 // it off, CI_WATCH=on turns it on elsewhere. Nothing new is stored, no secret is needed.
 import { waitUntil } from '@vercel/functions';
 import { repoOf } from '../app/links';
-import { parseEvent, postEvent, type CiFailedEvent } from './events';
+import { inRepo, parseEvent, postEvent, type CiFailedEvent } from './events';
 import { workshopRoom } from './guard';
 import { githubHeaders, streakBase } from './streak';
 import type { Message } from './core';
@@ -102,10 +107,84 @@ export async function postRedChecks(store: Store, events: readonly CiFailedEvent
   return posted;
 }
 
-/** One round: finds the red checks and posts a notice for each one not posted yet. The new notices. */
+/** The Playground deploy workflow, by its file name (GitHub accepts it in place of the workflow's id). */
+export const DEPLOY_WORKFLOW = 'playground-deploy.yml';
+export const DEPLOY_FAILED_PREFIX = '🚨 Playground deploy failed · run ';
+
+export interface DeployFailedEvent { kind: 'deploy_failed'; run: number; sha: string; step: string | null; url: string }
+
+// The same guards as a check's name in lib/events.ts: no Markdown, no brackets, no quotes.
+const STEP = /^[A-Za-z0-9][A-Za-z0-9 ,.()_\-/]*$/;
+const SHA = /^[0-9a-f]{40}$/;
+/** Completed deploy runs already looked at, by run id: the failure found, or null. Kept per instance. */
+const deployRuns = new Map<number, DeployFailedEvent | null>();
+
+/**
+ * The newest run of the Playground deploy workflow, as an event when it finished and failed; null
+ * otherwise (none yet, still running, green, cancelled, or a field that doesn't pass the guards).
+ * The failing step is the first failed step of the run's jobs. «sha» is the commit the run was
+ * started on; a run started by hand with another SHA names that one in its own log, behind the link.
+ */
+export async function findFailedDeploy(repo: string, fetchImpl: typeof fetch = fetch, headers = githubHeaders()): Promise<DeployFailedEvent | null> {
+  const api = `https://api.github.com/repos/${repo}/actions`;
+  const body = (await getJson(`${api}/workflows/${DEPLOY_WORKFLOW}/runs?per_page=1`, fetchImpl, headers)) as { workflow_runs?: unknown };
+  const run = (Array.isArray(body?.workflow_runs) ? body.workflow_runs[0] : undefined) as { id?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; html_url?: unknown } | undefined;
+  if (!run || typeof run.id !== 'number' || !Number.isSafeInteger(run.id) || run.status !== 'completed') return null;
+  if (deployRuns.has(run.id)) return deployRuns.get(run.id) ?? null;
+  const remember = (e: DeployFailedEvent | null) => {
+    deployRuns.set(run.id as number, e);
+    if (deployRuns.size > SETTLED_MAX) deployRuns.delete(deployRuns.keys().next().value!);
+    return e;
+  };
+  const sha = typeof run.head_sha === 'string' ? run.head_sha.toLowerCase() : '';
+  const url = typeof run.html_url === 'string' ? run.html_url : '';
+  if (typeof run.conclusion !== 'string' || !FAILED.has(run.conclusion) || !SHA.test(sha) || !inRepo(url, repo)) return remember(null);
+  const jobs = (await getJson(`${api}/runs/${run.id}/jobs?per_page=30`, fetchImpl, headers)) as { jobs?: { steps?: { name?: unknown; conclusion?: unknown }[] }[] };
+  const failed = (Array.isArray(jobs?.jobs) ? jobs.jobs : []).flatMap((j) => (Array.isArray(j.steps) ? j.steps : []))
+    .find((st) => typeof st.conclusion === 'string' && FAILED.has(st.conclusion));
+  const name = typeof failed?.name === 'string' ? failed.name : '';
+  const step = name.length <= 80 && STEP.test(name) && !/\s{2,}|\s$/.test(name) ? name : null;
+  return remember({ kind: 'deploy_failed', run: run.id, sha, step, url });
+}
+
+/** The part of the notice that names the run; the same run always gives the same head. */
+export function deployFailedHead(e: Pick<DeployFailedEvent, 'run'>): string {
+  return `${DEPLOY_FAILED_PREFIX}${e.run}`;
+}
+
+/** «🚨 Playground deploy failed · run 123 · abc1234 · step «Deploy»: <run link>». */
+export function deployFailedText(e: DeployFailedEvent): string {
+  return `${deployFailedHead(e)} · ${e.sha.slice(0, 7)}${e.step ? ` · step «${e.step}»` : ''}: ${e.url}`;
+}
+
+/** Posts the notice in `room` unless this run was already posted. The message, or null. */
+export async function postFailedDeploy(store: Store, e: DeployFailedEvent, room: string): Promise<Message | null> {
+  // The head is followed by « · », so «run 12» is never mistaken for «run 123».
+  return store.addHubNoticeOnce({ room, prefix: `${deployFailedHead(e)} · `, decide: (last) => (last === null ? deployFailedText(e) : null) });
+}
+
+/** The deploy look of a round. Its failure (the workflow gone, GitHub's limit) is logged and never stops the red checks. */
+async function deployOfRound(repo: string, fetchImpl: typeof fetch): Promise<DeployFailedEvent | null> {
+  try {
+    return await findFailedDeploy(repo, fetchImpl);
+  } catch (e) {
+    console.error('[trialog] CI watch: the deploy runs could not be read:', e instanceof Error ? e.message : String(e));
+    return null;
+  }
+}
+
+/** Posts what a round found, red checks first. The new notices. */
+async function postRound(store: Store, events: readonly CiFailedEvent[], deploy: DeployFailedEvent | null, room: string): Promise<Message[]> {
+  const posted = await postRedChecks(store, events, room);
+  const m = deploy ? await postFailedDeploy(store, deploy, room) : null;
+  return m ? [...posted, m] : posted;
+}
+
+/** One round: the red checks and the deploy, a notice for each one not posted yet. The new notices. */
 export async function watchCi(store: Store, settings: CiWatchSettings = ciWatchSettings(), fetchImpl: typeof fetch = fetch): Promise<Message[]> {
   if (!settings.on || !settings.repo) return [];
-  return postRedChecks(store, await findRedChecks(settings.repo, settings.base, fetchImpl), settings.room);
+  const events = await findRedChecks(settings.repo, settings.base, fetchImpl);
+  return postRound(store, events, await deployOfRound(settings.repo, fetchImpl), settings.room);
 }
 
 const instance = globalThis as unknown as { __trialogCiWatch?: { at: number; job: Promise<unknown> | null } };
@@ -124,13 +203,17 @@ export function scheduleCiWatch(getStore: () => Promise<Store>, given?: CiWatchS
   if (!settings.on || !repo) return;
   const state: { at: number; job: Promise<unknown> | null } = { at: now, job: null };
   instance.__trialogCiWatch = state;
-  // GitHub first: a round with nothing red (most of them) never opens the database.
+  // GitHub first: a round with nothing red (most of them) never opens the database. GitHub out of
+  // reach for the pull requests: the deploy isn't asked either, and the round waits five minutes.
   state.job = findRedChecks(repo, settings.base, fetchImpl)
-    .then(async (events) => (events.length ? postRedChecks(await getStore(), events, settings.room) : []))
+    .then(async (events) => {
+      const deploy = await deployOfRound(repo, fetchImpl);
+      return events.length || deploy ? postRound(await getStore(), events, deploy, settings.room) : [];
+    })
     .catch((e: unknown) => console.error('[trialog] CI watch failed:', e instanceof Error ? e.message : String(e)))
     .finally(() => { state.job = null; });
   waitUntil(state.job);
 }
 
 /** For tests. */
-export function resetCiWatchForTests(): void { instance.__trialogCiWatch = undefined; settled.clear(); }
+export function resetCiWatchForTests(): void { instance.__trialogCiWatch = undefined; settled.clear(); deployRuns.clear(); }
