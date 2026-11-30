@@ -268,6 +268,13 @@ export interface Store {
    */
   add(input: NewMessage, limitPerMin?: number): Promise<Message | null>;
   /**
+   * Posts one message as the hub in `room`, once: `decide` gets the text of the newest hub message
+   * in that room starting with `prefix` (null when there is none) and returns the text to post, or
+   * null for nothing. Find and post are one step under the lock every new message takes, so two
+   * calls at once can't both post. Null, and nothing posted, when the room doesn't exist.
+   */
+  addHubNoticeOnce(input: { room: string; prefix: string; decide: (last: string | null) => string | null }): Promise<Message | null>;
+  /**
    * Stores an upload that no message links yet. Returns null when the sender is over the hourly limit.
    * Every call first deletes uploads that have stayed unlinked for more than an hour.
    */
@@ -1302,6 +1309,24 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
           );
         }
         return { ...toMessage(rows[0]), attachments: linked };
+      });
+    },
+    async addHubNoticeOnce({ room, prefix, decide }) {
+      await ensure();
+      return db.transaction(async (tx) => {
+        await tx.query(`SELECT pg_advisory_xact_lock(${LOCK_ID})`, []);
+        if (room !== MAIN_ROOM && !(await tx.query(`SELECT 1 FROM rooms WHERE id = $1::text`, [room])).length) return null;
+        const [last] = await tx.query(
+          `SELECT text FROM messages WHERE room = $1::text AND sender = 'hub' AND starts_with(text, $2::text) ORDER BY id DESC LIMIT 1`,
+          [room, prefix],
+        );
+        const text = decide(last ? (last.text as string) : null);
+        if (text === null) return null;
+        const rows = await tx.query(
+          `INSERT INTO messages (sender, recipient, text, room) VALUES ('hub', NULL, $1::text, $2::text) RETURNING ${BASE_COLS}`,
+          [text, room],
+        );
+        return { ...toMessage(rows[0]), attachments: [] };
       });
     },
     async addAttachment({ sender, content_type, width, height, data, scale = 1 }, limitPerHour = UPLOADS_PER_HOUR) {
@@ -2536,6 +2561,14 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       const m = push({ sender: shaped(sender), recipient: recipient ? shaped(recipient) : null, text, pinned_at: pinned ? timestamp() : null, attachments: linked.map(meta), reply_to, room: target });
       for (const upload of linked) upload.message_id = m.id;
       return copy(m);
+    },
+    async addHubNoticeOnce({ room, prefix, decide }) {
+      // No await between find and push: in one process that is the lock.
+      if (!roomRows.some((r) => r.id === room)) return null;
+      const last = rows.findLast((m) => m.room === room && m.sender === 'hub' && m.text.startsWith(prefix));
+      const text = decide(last ? last.text : null);
+      if (text === null) return null;
+      return copy(push({ sender: 'hub', text, room }));
     },
     async addAttachment({ sender, content_type, width, height, data, scale = 1 }, limitPerHour = UPLOADS_PER_HOUR) {
       // The same check the database makes.

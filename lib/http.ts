@@ -2,7 +2,8 @@
 // so the handlers can be called directly from the tests.
 import { ALL_ROOMS, MAIN_ROOM, ROOM_ID_HINT, parseRoomId, senderFromAuth, type Room, type Sender } from './core';
 import { ConfigError, holdsListedToken } from './participants';
-import { RoomError, type Store } from './store';
+import { RoomError, getStore, type Store } from './store';
+import { scheduleDeployNotice } from './deploy-notice';
 
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 
@@ -112,6 +113,9 @@ export async function readBytes(request: Request, maxBytes: number, tooLarge: st
 /** Wraps a handler so unexpected failures return a JSON 500 instead of an HTML error page. */
 export function safe<A extends unknown[]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
   return async (...args: A) => {
+    // The first request of a new deploy says in Workshop which commit the hub now runs (in the
+    // background: this request doesn't wait for it). Once per instance; a no-op without a commit.
+    scheduleDeployNotice(getStore);
     try {
       return await handler(...args);
     } catch (e) {
