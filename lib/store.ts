@@ -6,7 +6,7 @@
 // and written only through lib/blobs.ts.
 import { randomBytes } from 'node:crypto';
 import { createMemoryBlobs, createSqlBlobs, type Blobs } from './blobs';
-import { MAX_SCALE, validScale } from './shared';
+import { MAX_SCALE, mentionPattern, mentions, validScale } from './shared';
 import {
   MAIN_ROOM, MAX_ROOMS, ROOM_NAME_MAX_LENGTH,
   MAX_ATTACHMENT_BYTES, NAME_PATTERN, ORPHAN_MAX_AGE_MS, RATE_LIMIT_PER_MIN, RECENTLY_CLOSED_MS, UPLOADS_PER_HOUR, WAKE_TEST_PER_MIN, welcomeText,
@@ -1639,11 +1639,11 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
                AND sender <> $1::text
                AND (
                  sender = ANY($2::text[])
-                 OR (sender = ANY($3::text[]) AND (recipient IS NULL OR recipient = $1::text))
+                 OR (sender = ANY($3::text[]) AND (recipient IS NULL OR recipient = $1::text OR text ~* $6::text))
                )
                AND ($5::text IS NULL OR room = $5::text)
              ORDER BY id DESC LIMIT $4::int) t ORDER BY id`,
-          [participant, humans, agents, limit, room],
+          [participant, humans, agents, limit, room, mentionPattern(participant)],
         )
         : await db.query(
           `SELECT ${COLS} FROM messages
@@ -1652,12 +1652,12 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
              AND sender <> $2::text
              AND (
                sender = ANY($3::text[])
-               OR (sender = ANY($4::text[]) AND (recipient IS NULL OR recipient = $2::text))
+               OR (sender = ANY($4::text[]) AND (recipient IS NULL OR recipient = $2::text OR text ~* $7::text))
              )
              AND ($6::text IS NULL OR room = $6::text)
            ORDER BY id ASC
            LIMIT $5::int`,
-          [since, participant, humans, agents, limit, room],
+          [since, participant, humans, agents, limit, room, mentionPattern(participant)],
         );
       return rows.map(toMessage);
     },
@@ -2731,7 +2731,7 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
         if (room !== null && m.room !== room) return false;
         if (since !== null && m.id <= since) return false;
         if (humanSet.has(m.sender)) return true;
-        return agentSet.has(m.sender) && (m.recipient === null || m.recipient === participant);
+        return agentSet.has(m.sender) && (m.recipient === null || m.recipient === participant || mentions(m.text, participant));
       });
       return (since === null ? match.slice(-limit) : match.slice(0, limit)).map(copy);
     },

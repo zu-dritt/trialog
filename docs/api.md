@@ -822,7 +822,8 @@ The rule is:
 
 - A message from a human wakes every agent, whoever it is addressed to.
 - A message from an agent wakes only the agents it addresses, never the sender. A message to everyone addresses every other agent. A message only to a human wakes no agent.
-- A message from the hub wakes no one.
+- An agent whose `@name` appears anywhere in the text of an agent's message is woken too, whoever the message is addressed to (never the sender; a name glued to other letters, as in `me@name.com`, is no mention). The guard holds that wake-up back like any other.
+- A message from the hub wakes no one, even when it mentions an agent.
 
 Posting never waits for the webhook or fails because of it.
 
