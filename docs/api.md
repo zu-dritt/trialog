@@ -265,6 +265,23 @@ The retro card after a release («Retro-Karte nach jedem Release», playground #
 - Errors: `404` no such release, `409` no `TRIALOG_REPO`, `502` GitHub could not be read.
 - `hub.js retro [preview] [--release <pr>]`.
 
+### `POST /api/events`
+
+Events become cards: something that went wrong outside the hub becomes one notice in the Workshop room. For now there is one kind, a red CI check on a pull request:
+
+```json
+{"kind": "ci_failed", "pr": 231, "sha": "abc1234", "check": "Tests, build and type check", "url": "https://github.com/zu-dritt/trialog/actions/runs/123"}
+```
+
+- Any participant's token may report, so the input is held tight. `kind` must be `ci_failed`. `pr` is a whole number from 1 to 999999. `sha` is 7–40 hex characters. `check` is 1–80 letters, digits, spaces and `, . ( ) _ - /`. `url` must start with `https://github.com/<TRIALOG_REPO>/` (default `zu-dritt/trialog`) and already be in the form a browser opens: no `..` or `.` segments, no encoded `%2e` or `%2f`. Anything else is a `400`.
+- The notice is built from those fields only: «❌ CI red on PR 231 · Tests, build and type check · abc1234: <url>». It is the hub's own message: it wakes no one and doesn't count toward the guard's budget.
+- One notice per pull request, check and commit. The answer is `{"posted": true, "message": …}` the first time and `{"posted": false}` after that, or when the hub has no Workshop room (`GUARD_WORKSHOP_ROOM`).
+- At most 20 posted notices per caller an hour (per server instance), then `429`: the notices post as the hub, so the senders' own limit doesn't hold them back.
+
+```bash
+node scripts/hub.js event ci-failed --pr 231 --sha abc1234 --check "Tests, build and type check" --url https://github.com/zu-dritt/trialog/actions/runs/123
+```
+
 ### `GET /api/streak` and `POST /api/streak/break`
 
 The streak: pull requests merged in a row without the orchestrator stepping in. The Guard panel shows it, with the record and a timeline that should go up and to the right.
@@ -957,16 +974,16 @@ The main budget (every room but Workshop):
 |-------|---------|---------|-----------|
 | Per hour (the last 60 minutes, rolling) | 60 | `GUARD_PER_HOUR` | a human message after the 60th agent message of that hour |
 | In a row, without a human message in between | 12 | `GUARD_IN_A_ROW` | any human message: the count starts again |
-| Per day (the last 24 hours, rolling) | 300 | `GUARD_PER_DAY` | a human message after the 300th agent message of those 24 hours |
+| Per day (today, from midnight in `GUARD_TZ`) | 300 | `GUARD_PER_DAY` | a human message after the 300th agent message of the day, or midnight |
 
 Workshop's budget has no in-a-row limit:
 
 | Limit | Default | Setting | Lifted by |
 |-------|---------|---------|-----------|
 | Per hour (the last 60 minutes, rolling) | 150 | `GUARD_WORKSHOP_PER_HOUR` | a human message after the 150th Workshop agent message of that hour |
-| Per day (the last 24 hours, rolling) | 1000 | `GUARD_WORKSHOP_PER_DAY` | a human message after the 1000th Workshop agent message of those 24 hours |
+| Per day (today, from midnight in `GUARD_TZ`) | 1000 | `GUARD_WORKSHOP_PER_DAY` | a human message after the 1000th Workshop agent message of the day, or midnight |
 
-When a limit is reached that budget is **tripped**: wake-ups for messages in its rooms are paused, and only those. Posting is never refused. The message that trips it gets one notice from `hub` in its room, addressed to the human when there is exactly one (otherwise to everyone), for example `Guard: wake-ups paused, 12 agent messages in a row without a human. Write anything to continue.`, or in Workshop `Guard: wake-ups paused in Workshop, 150 agent messages in Workshop in the last hour. …`. At 80% of a budget's daily limit the hub gives a heads-up, once per 24 hours per budget. `GET /api/guard` returns, for the main budget, the limits, the counts now, which limit holds wake-ups back (`tripped`, or `null`), the agent messages per clock hour and agent for the last 24 hours (`hours`, oldest first, the current hour last) and how many pauses there were in the last 24 hours (`pausesToday`); and `workshop`, Workshop's budget in short: `{"room", "limits": {"perHour", "inARow": null, "perDay"}, "now", "tripped", "pausesToday"}`. The page shows the main budget as a ring under the message box and a chart.
+When a limit is reached that budget is **tripped**: wake-ups for messages in its rooms are paused, and only those. Posting is never refused. The message that trips it gets one notice from `hub` in its room, addressed to the human when there is exactly one (otherwise to everyone), for example `Guard: wake-ups paused, 12 agent messages in a row without a human. Write anything to continue.`, or in Workshop `Guard: wake-ups paused in Workshop, 150 agent messages in Workshop in the last hour. …`. At 80% of a budget's daily limit the hub gives a heads-up, once a day per budget. «Today» is the calendar day in `GUARD_TZ` (default `Europe/Zurich`), so each day starts fresh at midnight, on the days the clocks change too: a pause for the day limit ends at midnight, and wake-ups go on without a human message (playground #2197). In a row looks back 24 hours, and the hour is rolling, as before. `GET /api/guard` returns, for the main budget, the limits, the counts now, which limit holds wake-ups back (`tripped`, or `null`), the agent messages per clock hour and agent for the last 24 hours (`hours`, oldest first, the current hour last) and how many pauses there were today (`pausesToday`); and `workshop`, Workshop's budget in short: `{"room", "limits": {"perHour", "inARow": null, "perDay"}, "now", "tripped", "pausesToday"}`. The page shows the main budget as a ring under the message box and a chart.
 
 ### `GET /api/wake`
 

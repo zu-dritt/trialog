@@ -4,6 +4,7 @@
 // runs in the iPhone app (app/dictation.ts), else the browser's own Web Speech API where it has one
 // (Safari, Chrome). `available` is false when neither is there; the screens then offer typing.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { speechProblem } from '../../lib/phone';
 import { useDictation, withSpoken } from '../dictation';
 
 type Recognition = {
@@ -58,7 +59,7 @@ export function useSpeech(draft: string, onText: (text: string) => void, hints: 
       const said = Array.from(e.results).map((x) => (x[0]?.transcript ?? '').trim()).filter(Boolean).join(' ');
       onTextRef.current(withSpoken(before.current, said));
     };
-    r.onerror = (e) => setError(e.error === 'not-allowed' ? 'The microphone is off for this page.' : `Speech stopped: ${e.error}`);
+    r.onerror = (e) => setError(speechProblem(e.error) ?? '');
     r.onend = () => { rec.current = null; setListening(false); };
     rec.current = r;
     setError('');

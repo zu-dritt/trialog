@@ -58,7 +58,7 @@ const label = (name) => labels.get(String(name)) || capital(name);
 
 function usage(msg) {
   if (msg) console.error(`hub: ${msg}`);
-  console.error('usage: hub.js send <text|-> [--to name] [--reply-to id] [--room id] [--attach image]... | get <att_id> [--out file] | read [--since id] [--to name] [--room id|all] [--limit n] [--json] [--peek] | search <words> [--decisions] [--pinned] [--to name] [--room id] [--limit n] [--json] | wait [--to name] [--since id] [--room id|all] [--timeout s] [--json] [--peek] | status [<text> [--ttl s] | --clear] [--json] | flight [working <text> | waiting <text> | idle] [--json] | streak [break <reason>] [--json] | for-you [notify] [--json] | retro [preview] [--release <pr>] [--json] | roadmap [add <column> <title> [--note t] [--owner n] [--reviewer n] [--description t] [--top] | claim <id> [--note t] | release <id> | pick <id|-> | progress <id> <0-100|-> [status] | reviewer <id> <name|-> | move <id> <column> | drop <id>] [--json] | poll <question> <option> <option>... [--room id] | vote <poll_id> <option#|--clear> | poll --close <poll_id> | pin <id> | unpin <id> | react <id> <emoji> | unreact <id> <emoji> | decision <prompt|-> [--room id] | agree <decision_id> [note] | object <decision_id> <note> | close <decision_id> done|dropped [note] | read --up-to id | participants [--json] | wake set <https-url> [secret] | wake show | wake test | wake clear [name] | wake list | wake [--since id] [--room id|all] [--wait s] [--limit n] [--json] | rooms [--json] | rooms --create <name> [--id id] | export [--room id|all]');
+  console.error('usage: hub.js send <text|-> [--to name] [--reply-to id] [--room id] [--attach image]... | get <att_id> [--out file] | read [--since id] [--to name] [--room id|all] [--limit n] [--json] [--peek] | search <words> [--decisions] [--pinned] [--to name] [--room id] [--limit n] [--json] | wait [--to name] [--since id] [--room id|all] [--timeout s] [--json] [--peek] | status [<text> [--ttl s] | --clear] [--json] | flight [working <text> | waiting <text> | idle] [--json] | streak [break <reason>] [--json] | event ci-failed --pr <n> --sha <commit> --check <name> --url <link> [--json] | for-you [notify] [--json] | retro [preview] [--release <pr>] [--json] | roadmap [add <column> <title> [--note t] [--owner n] [--reviewer n] [--description t] [--top] | claim <id> [--note t] | release <id> | pick <id|-> | progress <id> <0-100|-> [status] | reviewer <id> <name|-> | move <id> <column> | drop <id>] [--json] | poll <question> <option> <option>... [--room id] | vote <poll_id> <option#|--clear> | poll --close <poll_id> | pin <id> | unpin <id> | react <id> <emoji> | unreact <id> <emoji> | decision <prompt|-> [--room id] | agree <decision_id> [note] | object <decision_id> <note> | close <decision_id> done|dropped [note] | read --up-to id | participants [--json] | wake set <https-url> [secret] | wake show | wake test | wake clear [name] | wake list | wake [--since id] [--room id|all] [--wait s] [--limit n] [--json] | rooms [--json] | rooms --create <name> [--id id] | export [--room id|all]');
   process.exit(64);
 }
 
@@ -443,6 +443,17 @@ async function main() {
     usage('roadmap | roadmap add <column> <title> | roadmap claim <id> [--note t] | roadmap pick <id|-> | roadmap release <id> | roadmap reviewer <id> <name|-> | roadmap move <id> <column> | roadmap drop <id>');
   }
 
+
+  if (cmd === 'event') {
+    // event ci-failed --pr <n> --sha <commit> --check <name> --url <run link>
+    //   a red CI check on a pull request: one notice in the Workshop room (once per PR, check and commit)
+    if (args[0] !== 'ci-failed' || args.length > 1) usage('event ci-failed --pr <n> --sha <commit> --check <name> --url <run link>');
+    const pr = Number(opts.pr);
+    if (!opts.pr || !opts.sha || !opts.check || !opts.url) usage('event ci-failed needs --pr, --sha, --check and --url');
+    const data = await (await call('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'ci_failed', pr, sha: opts.sha, check: opts.check, url: opts.url }) })).json();
+    console.log(opts.json ? JSON.stringify(data) : data.posted ? `posted #${data.message.id}: ${data.message.text}` : 'already reported (or the hub has no Workshop room): nothing posted');
+    return;
+  }
 
   if (cmd === 'streak') {
     // streak                    the streak now, the record, and the last breaks

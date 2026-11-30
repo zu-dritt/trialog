@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { CHAT_KEEP, SCREEN_ENTRY, brainOf, bubbleIsCut, bubbleText, clock, closeStep, whenLabel, dayStartIn, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, pollsWaitingOn, prOf, screenParam, settledBy, shortAgo, sparkPoints, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, brainOf, bubbleIsCut, bubbleText, clock, closeStep, whenLabel, speechProblem, tidyOutcome, dayStartIn, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, pollsWaitingOn, prOf, screenParam, settledBy, shortAgo, sparkPoints, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
 import { mergeTimesOnDay } from '../lib/prs-today';
 import type { RoadmapItem } from '../lib/roadmap';
 import { agentChip } from '../app/m/needs-me';
@@ -282,4 +282,19 @@ test('a result shows the time for today and the date for older ones', () => {
   assert.match(whenLabel(time(9, 41, new Date(2026, 10, 22)), now), /22.*,/, 'a week ago: the date first');
   assert.doesNotMatch(whenLabel(time(9, 41, new Date(2026, 10, 22)), now), /2026/, 'this year: no year');
   assert.match(whenLabel(time(9, 41, new Date(2025, 11, 31)), now), /2025/, 'another year: with the year');
+});
+
+test('speech problems read as sentences, and our own stop is no problem', () => {
+  assert.equal(speechProblem('aborted'), null);
+  assert.match(speechProblem('no-speech') ?? '', /Didn't hear anything/);
+  assert.equal(speechProblem('not-allowed'), 'The microphone is off for this page.');
+  assert.equal(speechProblem('service-not-allowed'), 'The microphone is off for this page.');
+  assert.equal(speechProblem('network'), 'Speech stopped: network');
+});
+
+test('a tidy answer is empty, the same words, or a change', () => {
+  assert.equal(tidyOutcome('hello there', ''), 'empty');
+  assert.equal(tidyOutcome('hello there', '  \n'), 'empty');
+  assert.equal(tidyOutcome('hello  there', 'Hello there'), 'same');
+  assert.equal(tidyOutcome('uh hello there', 'Hello there.'), 'changed');
 });
