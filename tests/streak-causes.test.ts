@@ -21,6 +21,7 @@ test('reasons fall into a few causes by their words', () => {
     ['release PR needed the go', 'deploy'],
     ["Grok's review took an hour", 'review'],
     ['waiting on grok', 'review'],
+    ['waiting on Google', 'review'],
     ['CI red on the deploy', 'ci'],
     ['checks failed twice', 'ci'],
     ['failing tests in cli.test.ts', 'ci'],
@@ -49,6 +50,13 @@ test('the last 7 days are grouped, busiest cause first, latest examples newest f
   assert.deepEqual(r.groups[0].latest[1], { id: 2, by: 'claude', reason: 'guard paused again', created_at: ago(2) });
   assert.equal(r.groups[1].label, 'CI red');
   assert.deepEqual(groupBreaks([], 7, NOW).groups.map((g) => g.count), [0, 0, 0, 0, 0]);
+});
+
+test('a break up to a minute ahead of now still counts (clock skew); further ahead it does not', () => {
+  const ahead = (ms: number): StreakBreak => ({ id: 1, participant: 'grok', reason: 'guard pause', created_at: new Date(NOW + ms).toISOString() });
+  assert.equal(groupBreaks([ahead(30_000)], 7, NOW).total, 1);
+  assert.equal(groupBreaks([ahead(60_000)], 7, NOW).total, 1);
+  assert.equal(groupBreaks([ahead(61_000)], 7, NOW).total, 0);
 });
 
 test('days is a whole number of 1–90, else 7', () => {
