@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { hubName } from '../lib/env-label';
-import { CHAT_KEEP, SCREEN_ENTRY, brainOf, bubbleIsCut, bubbleText, clock, closeStep, dayStartIn, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, pollsWaitingOn, prOf, screenParam, settledBy, shortAgo, sparkPoints, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
+import { CHAT_KEEP, SCREEN_ENTRY, brainOf, bubbleIsCut, bubbleText, clock, closeStep, speechProblem, tidyOutcome, dayStartIn, decisionText, focusIn, historyStep, hubMessageHref, imageProblem, mergeMessages, noteWithoutBrain, parseScreen, phoneColumns, phoneHref, phoneRoute, pollsWaitingOn, prOf, screenParam, settledBy, shortAgo, sparkPoints, stillWaiting, tidyMarks, uploadFailed } from '../lib/phone';
 import { mergeTimesOnDay } from '../lib/prs-today';
 import type { RoadmapItem } from '../lib/roadmap';
 import { agentChip } from '../app/m/needs-me';
@@ -272,4 +272,19 @@ test('a long bubble is cut with «More», and opened in full; a short one is nev
   assert.equal(bubbleIsCut({ text: '😀😀😀', decision: null }, 3), false);
   assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: { id: 'dc_1' } as never }, 3), false);
   assert.equal(bubbleIsCut({ text: '@release-bot abc', decision: null }, 3), true);
+});
+
+test('speech problems read as sentences, and our own stop is no problem', () => {
+  assert.equal(speechProblem('aborted'), null);
+  assert.match(speechProblem('no-speech') ?? '', /Didn't hear anything/);
+  assert.equal(speechProblem('not-allowed'), 'The microphone is off for this page.');
+  assert.equal(speechProblem('service-not-allowed'), 'The microphone is off for this page.');
+  assert.equal(speechProblem('network'), 'Speech stopped: network');
+});
+
+test('a tidy answer is empty, the same words, or a change', () => {
+  assert.equal(tidyOutcome('hello there', ''), 'empty');
+  assert.equal(tidyOutcome('hello there', '  \n'), 'empty');
+  assert.equal(tidyOutcome('hello  there', 'Hello there'), 'same');
+  assert.equal(tidyOutcome('uh hello there', 'Hello there.'), 'changed');
 });
