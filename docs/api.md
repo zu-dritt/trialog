@@ -265,6 +265,28 @@ curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs/day?date=2026-11
 # {"date":"2026-11-30","source":"graphql","merged":[{"number":242,"author_agent":"claude","merged_by":"zu-zweit","additions":80,"deletions":17,"hub":{"review_asked":{"message_id":2290,…},"review_answered":{"outcome":"approved",…},"review_ms":2100000},…}],"open_in_review":[…],"per_agent":{"claude":{"merged":9,"additions":1520,"deletions":240}}}
 ```
 
+### `GET /api/board`
+
+The «Where are we» board: where things stand, in one read. Read only, any participant's token. It puts together what `/api/prs/day`, `/api/health`, the roadmap and the decision cards already give; nothing is stored.
+
+- **`tiles`**:
+  - `merged_today`: `{ count, date, fetched_at }`, the pull requests merged into playground today (Europe/Zurich), as `/api/prs/day` counts them. `count` is `null` when GitHub was never read.
+  - `live`: `{ version, build }`, the build this hub runs («v0.3», «258»); empty strings when unknown.
+  - `now_cards`: how many cards are in the roadmap's «Now» column.
+  - `runs_left`: `[{ participant, left, at }]`, only for agents whose flight (not an idle one), or status while it lasts, says so («12 runs left», «runs left: 12»). Empty when no seat reports it; the tile is then hidden.
+- **`items`**: one line per thing in flight: each open pull request into playground, each «Now» card, and each open decision card to a human that names neither. Each line has `kind` (`pr`, `card`, `decision`), `key`, `tag`, `title`, `href`, `dot`, `waits_on` and `note`:
+  - `green`: moving, nobody is waited on («Claude building»);
+  - `amber`: waiting on an agent: a review asked in the hub («Google: review»), a card whose note says «in review», a merge after approval («Grok: merge»), changes («Claude: changes»), a card with no owner, or an owner that is silent or stuck;
+  - `red`: waiting on a human: an open decision card that waits on them names the PR («PR 250») or the card (its `rm_…` id), the agent's flight waits on them about it, the card's own note says so («⛔ …», «waiting on the orchestrator», unless a merge has settled a «Ship it» or merge wait), or a human owns the card. A decision card to everyone (no recipient) waits on every human who hasn't answered; `waits_on` names them.
+
+  Red lines come first, then amber, then green.
+- **`problem`**: why the GitHub part could not be read, or `null`.
+
+```bash
+curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/board"
+# {"now":"…","tiles":{"merged_today":{"count":31,"date":"2026-11-30","fetched_at":"…"},"live":{"version":"v0.3","build":"258"},"now_cards":4,"runs_left":[]},"items":[{"kind":"pr","key":"pr-250","tag":"PR 250","title":"…","href":"https://github.com/…/pull/250","dot":"red","waits_on":"Orchestrator","note":"a decision card"},…],"problem":null}
+```
+
 ### `GET /api/for-you` and `POST /api/for-you/notify`
 
 «What waits on you»: one list of what only the caller can move on, oldest first. It is built from the hub's own data each time; nothing is stored.
