@@ -4,6 +4,9 @@ import * as flightRoute from '../flight/route';
 import * as forYouRoute from '../for-you/route';
 import * as messagesRoute from '../messages/route';
 import * as roadmapRoute from '../roadmap/route';
+import * as roadmapCardRoute from '../roadmap/[id]/route';
+import * as roadmapClaimRoute from '../roadmap/[id]/claim/route';
+import * as roadmapProgressRoute from '../roadmap/[id]/progress/route';
 import * as wakeRoute from '../wake/route';
 import { authenticate, error, json, readJson, safe } from '../../../lib/http';
 import { MCP_BATCH_MAX, handleMcp, type HubCall, type RpcResponse } from '../../../lib/mcp';
@@ -28,6 +31,15 @@ function routeFor(method: string, path: string): { handler: Handler; params?: Re
   };
   const direct = table[pathname]?.[method];
   if (direct) return { handler: direct };
+  // The roadmap's card routes, only for the methods the roadmap_* tools use (no DELETE of a card).
+  const card = /^\/api\/roadmap\/([^/]+)(\/claim|\/progress)?$/.exec(pathname);
+  if (card) {
+    const params = { id: decodeURIComponent(card[1]) };
+    const handler = card[2] === '/claim' ? (method === 'POST' ? roadmapClaimRoute.POST : method === 'DELETE' ? roadmapClaimRoute.DELETE : undefined)
+      : card[2] === '/progress' ? (method === 'PUT' ? roadmapProgressRoute.PUT : undefined)
+      : method === 'PATCH' ? roadmapCardRoute.PATCH : undefined;
+    return handler ? { handler: handler as unknown as Handler, params } : null;
+  }
   const decision = /^\/api\/decisions\/([^/]+)$/.exec(pathname);
   if (decision && method === 'PUT') return { handler: decisionRoute.PUT as unknown as Handler, params: { id: decodeURIComponent(decision[1]) } };
   return null;
