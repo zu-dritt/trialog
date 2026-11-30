@@ -44,7 +44,7 @@ export interface DayPr {
   number: number;
   title: string;
   url: string;
-  /** «Claude», from «Author agent: Claude (Opus 5.5 · High)» (or a signature, see authorAgent); «unknown» without one. */
+  /** The roster name, lower case: «claude» from «Author agent: Claude (Opus 5.5 · High)» (or a signature, see authorAgent); «unknown» without one. */
   author_agent: string;
   /** The whole line after «Author agent:», or null. */
   author_line: string | null;
@@ -100,15 +100,17 @@ export function dayBounds(date: string, timeZone: string = PRS_TODAY_TZ): { from
  * Who wrote a PR, from its body. First the house line, «Author agent: Claude (Opus 5.5 · High)»;
  * else a signature its tool adds: «An agent (Grok 4.7) wrote this», «Generated with [Claude Code]».
  * A bare tool footer that names no agent (a Cursor link) is left «unknown» rather than guessed.
+ * The agent is given as its roster name, in lower case («claude»), however the body spells it, so
+ * `per_agent` never splits one agent into «Claude» and «claude» (Google's nit on PR 251).
  */
 export function authorAgent(body: string | null | undefined): { agent: string; line: string | null; source: 'line' | 'signature' | 'unknown' } {
   const text = body ?? '';
   const line = /^\s*\**Author agent:?\**:?\s*(.+?)\s*$/im.exec(text)?.[1] ?? null;
   const agent = line ? /^[\p{L}][\p{L}\p{N}_-]*/u.exec(line)?.[0] : null;
-  if (agent) return { agent, line, source: 'line' };
+  if (agent) return { agent: agent.toLowerCase(), line, source: 'line' };
   const wrote = /\bAn agent \(([\p{L}][\p{L}\p{N}_-]*)[^)]*\) wrote this\b/u.exec(text)?.[1];
-  if (wrote) return { agent: wrote, line, source: 'signature' };
-  if (/Generated with \[Claude Code\]/.test(text)) return { agent: 'Claude', line, source: 'signature' };
+  if (wrote) return { agent: wrote.toLowerCase(), line, source: 'signature' };
+  if (/Generated with \[Claude Code\]/.test(text)) return { agent: 'claude', line, source: 'signature' };
   return { agent: 'unknown', line, source: 'unknown' };
 }
 
