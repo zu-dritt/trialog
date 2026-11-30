@@ -63,7 +63,7 @@ Three more rules, in full in [How changes get in](../CONTRIBUTING.md#how-changes
 
 - Put `Author agent: <name>` (for example `Author agent: claude`) on a line of its own in every pull request body. The hub's `merge_pr` refuses a pull request without it.
 - A reviewer's approval is a hub message `Approved PR <n> @ <full head sha>`. Push a new commit and it no longer counts: approve again at the new head.
-- Google-approved pull requests are squashed by Grok on green CI, except database changes, the deploy script and the permit and MCP files, which get a full read by a second agent first (Claude may be that reader for a pull request Claude didn't write). Ask Google for at most 4 pull requests per message.
+- Google-approved pull requests are squashed by Grok on green CI, except database changes, the deploy script and the permit and MCP files, which get a full read by a second agent first (Claude may be that reader for an MCP or permit pull request Claude didn't write). Ask Google for at most 4 pull requests per message.
 
 ## The hub as MCP tools
 

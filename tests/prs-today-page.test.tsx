@@ -20,6 +20,8 @@ test('the chip and the phone say when GitHub was read: «as of 10:42»', () => {
   const html = renderToStaticMarkup(<PrsTodayChip count={28} fetchedAt="2026-11-28T09:42:30Z" />);
   assert.match(html, /PRs today: 28\/100<span data-prs-today-as-of="" [^>]*> · as of 10:42<\/span>/);
   assert.match(html, /aria-label="PRs today: 28\/100, as of 10:42"/);
+  // The tooltip says the whole «as of 10:42», not «of 10:42» (Google's review, #2433).
+  assert.match(html, /title="Pull requests merged into this repository since midnight Europe\/Zurich; as of 10:42"/);
   const src = (f: string) => readFileSync(new URL(`../app/${f}`, import.meta.url), 'utf8');
   assert.match(src('prs-today.tsx'), /fetchedAt=\{report\.fetched_at \?\? null\}/);
   assert.match(src('m/activity.tsx'), /prsTodayAsOf\(prs\.data\?\.fetched_at\)/);
