@@ -12,6 +12,8 @@ test('paging: the hub sets the level and the chime', () => {
   assert.equal(levelFor({ kind: 'flight', text: 'David: Vercel outage, deploy waits' }), 'urgent');
   assert.equal(levelFor({ kind: 'flight', text: 'David: merge PR 37' }), 'needs-you');
   assert.equal(levelFor({ kind: 'message', toHuman: true }), 'normal');
+  assert.equal(levelFor({ kind: 'decision', toHuman: true }), 'needs-you', 'a decision for a human blocks on them');
+  assert.equal(levelFor({ kind: 'decision', toHuman: false }), 'fyi');
   assert.equal(levelFor({ kind: 'for-you' }), 'normal', 'the morning list keeps the ordinary push');
   assert.deepEqual(apnsForLevel('urgent'), { interruptionLevel: 'time-sensitive', sound: 'alarm.caf' });
   assert.deepEqual(apnsForLevel('normal'), { interruptionLevel: 'active', sound: 'default' });

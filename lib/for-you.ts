@@ -4,6 +4,9 @@
 // - roadmap cards that wait on a human (the red LED), unless a merge has settled them;
 // - an agent's flight that waits on them («waiting "David: merge PR 37"»).
 // Each item says what to do and links to where it is done.
+// Blocking items first (roadmap card «iPhone «Needs me» home: blocking items first»): open
+// decisions, then waits and red cards that name a PR (any repository's: it waits all the same),
+// then the other waits and cards, then agents gone quiet; oldest first within each.
 import { settledByMerge, waitingOn } from '../app/waits';
 import { openDecisionsFor, promptPreview, type DecisionListing } from './open-decisions';
 import { levelFor, type PageLevel } from './paging';
@@ -20,12 +23,12 @@ export interface ForYouItem {
   text: string;
   /** Where to do it: the message in the hub, the card on the roadmap, or the address in the card's note. */
   href: string | null;
-  /** When it started waiting, for the order (oldest first). */
+  /** When it started waiting, for the order within its group (oldest first; see blockingRank). */
   since: string;
   /** For a decision: the message to jump to in the hub, and its room. */
   message?: { id: number; room: string };
-  /** For a decision: its card, so the list can Agree or Object in place. */
-  decision?: { id: string };
+  /** For a decision: its card, so the list can Agree or Object in place. `to_you` when it is addressed to you alone (it paged you as «needs you»), not to everyone. */
+  decision?: { id: string; to_you?: boolean };
   /** For a wait: how loud its push was asked to be, judged on the whole flight text as the push sender does (lib/push.ts), not on the one step shown here. */
   level?: PageLevel;
 }
@@ -48,7 +51,7 @@ export function forYou(input: {
   const human = person?.kind === 'human';
   const items: ForYouItem[] = [];
   for (const d of openDecisionsFor(decisions, me)) {
-    items.push({ kind: 'decision', key: `decision-${d.decision.id}`, text: `Agree or Object: ${promptPreview(d.decision.prompt.replace(/^@\w+\s+/, ''), 90)}`, href: null, since: d.decision.created_at, message: { id: d.decision.message_id, room: d.room }, decision: { id: d.decision.id } });
+    items.push({ kind: 'decision', key: `decision-${d.decision.id}`, text: `Agree or Object: ${promptPreview(d.decision.prompt.replace(/^@\w+\s+/, ''), 90)}`, href: null, since: d.decision.created_at, message: { id: d.decision.message_id, room: d.room }, decision: { id: d.decision.id, ...(d.recipient === me ? { to_you: true } : {}) } });
   }
   if (human) {
     const humans = participants.filter((p) => p.kind === 'human').flatMap((p) => [p.name, p.label ?? '']).filter(Boolean);
@@ -68,14 +71,28 @@ export function forYou(input: {
       items.push({ kind: 'silent', key: `silent-${s.agent}`, text: `${label} silent ${s.minutes} min since #${s.message.id}: its listener may have stopped`, href: null, since: s.message.created_at, message: { id: s.message.id, room: s.message.room } });
     }
   }
-  return items.sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
+  return items.sort((a, b) => blockingRank(a) - blockingRank(b) || Date.parse(a.since) - Date.parse(b.since));
 }
 
-/** The morning push (slice 2): the count and the oldest item, short enough for a lock screen. */
+/** «PR 160», «pull request #12», «other-app PR 36» or a GitHub pull request address. */
+const NAMES_A_PR = /\b(?:PR|pull request)\s?#?\d+\b|github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/i;
+
+/**
+ * Where an item goes on the list, lowest first: 0 an open decision (only an answer moves it),
+ * 1 a wait or a red card that names a PR («David: merge PR 160»), 2 any other wait or card,
+ * 3 an agent gone quiet (it may only need its listener restarted).
+ */
+export function blockingRank(item: Pick<ForYouItem, 'kind' | 'text'>): number {
+  if (item.kind === 'decision') return 0;
+  if (item.kind === 'silent') return 3;
+  return NAMES_A_PR.test(item.text) ? 1 : 2;
+}
+
+/** The morning push (slice 2): the count and the first item (the most blocking), short enough for a lock screen. */
 export function forYouPushText(items: readonly ForYouItem[]): string {
   const first = items[0]?.text ?? '';
   const head = `⛔ ${items.length} for you`;
   if (!first) return head;
   const line = [...first].length > 110 ? `${[...first].slice(0, 109).join('')}…` : first;
-  return items.length === 1 ? `${head}: ${line}` : `${head}. Oldest: ${line}`;
+  return items.length === 1 ? `${head}: ${line}` : `${head}. First: ${line}`;
 }

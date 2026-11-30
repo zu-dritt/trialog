@@ -17,6 +17,11 @@
 //
 // Vercel CLI 68: `--env NAME` with no equals sign reads the value from the process environment,
 // so the PEM and the token are not command-line arguments. `--environment preview` only.
+//
+// `vercel link` is skipped when VERCEL_ORG_ID and VERCEL_PROJECT_ID are already the
+// amberleaf collab-hub ids. The link command asks the CLI to load the user before it
+// does anything else. If either id is missing, or either id is not that project, the
+// script refuses and does not deploy. Skipping link does not show that `vercel deploy` works.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -69,13 +74,14 @@ export function redact(text, { secrets = [], subjects = [] } = {}) {
   return out.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[redacted]');
 }
 
+// GitHub masks one line at a time, so a multi-line secret (a PEM) is masked line by line, and
+// also whole in its one-line form. A PEM pasted into a secret with literal «\n» escapes is one
+// line to GitHub but still holds every key line, so those escapes split it too.
 function emitMask(value) {
   const normalized = value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = normalized.includes('\n') ? normalized.split('\n').filter(Boolean) : [normalized];
-  for (const line of lines) {
-    if (!line.includes('\n')) process.stdout.write(`::add-mask::${line}\n`);
-  }
-  if (normalized.includes('\n')) process.stdout.write(`::add-mask::${normalized.replace(/\n/g, '\\n')}\n`);
+  const masks = new Set([normalized.replace(/\n/g, '\\n')]);
+  for (const line of normalized.split(/\n|\\r\\n|\\n|\\r/)) if (line) masks.add(line);
+  for (const mask of masks) process.stdout.write(`::add-mask::${mask}\n`);
 }
 
 function maskSecrets() {
@@ -246,6 +252,30 @@ export function assertPreviewDeployArgs(args, secrets = []) {
 
 export function linkArgs() {
   return ['link', '--yes', '--scope', SCOPE, '--project', PROJECT_NAME];
+}
+
+const LINK_SKIPPED = 'vercel: link skipped because org and project were already set';
+
+function idPresent(value) {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+// Skip `vercel link` only when the job already named the amberleaf collab-hub project.
+// Anything else refuses. The values are not printed: a wrong id might be a secret.
+export function linkPlan(orgId, projectId) {
+  if (!idPresent(orgId) || !idPresent(projectId)) {
+    return { action: 'refuse', message: 'refusing: VERCEL_ORG_ID or VERCEL_PROJECT_ID is missing; not deploying' };
+  }
+  if (orgId !== ORG_ID || projectId !== PROJECT_ID) {
+    return { action: 'refuse', message: 'refusing: VERCEL_ORG_ID or VERCEL_PROJECT_ID is not the amberleaf collab-hub project; not deploying' };
+  }
+  return { action: 'skip', line: LINK_SKIPPED };
+}
+
+function applyLinkPlan() {
+  const plan = linkPlan(process.env.VERCEL_ORG_ID, process.env.VERCEL_PROJECT_ID);
+  if (plan.action === 'refuse') refuse(plan.message);
+  else console.log(plan.line);
 }
 
 export function aliasArgs(deploymentUrl) {
@@ -623,13 +653,12 @@ async function run() {
 
   await waitForCi(sha);
 
+  // Check the ids the job passed in. Setting them first would hide a missing id
+  // and then `vercel link` would run. The known ids are written only after they match,
+  // so the preview deploy still sees the amberleaf collab-hub project.
+  applyLinkPlan();
   process.env.VERCEL_ORG_ID = ORG_ID;
   process.env.VERCEL_PROJECT_ID = PROJECT_ID;
-  const linked = await runVercel(linkArgs());
-  if (linked.code !== 0) {
-    printCommandOutput(linked, subject);
-    refuse('vercel: link failed; not deploying');
-  }
 
   const args = deployArgs({ sha, message: subject });
   assertPreviewDeployArgs(args, secretValues());
@@ -640,8 +669,9 @@ async function run() {
     refuse('vercel: deploy failed; not moving the alias');
   }
 
-  const printed = redact(`${deployed.out}\n${deployed.err}`, { secrets: secretValues(), subjects: [subject] });
-  const found = deploymentFromCli(printed);
+  // Parse the CLI's own output, not the redacted copy: redacting a commit subject such as
+  // «production» would rewrite the JSON it is read from ("target": "production").
+  const found = deploymentFromCli(`${deployed.out}\n${deployed.err}`);
   if (found.production) refuse('vercel: deploy reported production; not moving the alias');
   const lookup = found.id || found.url.replace(/^https:\/\//, '');
   if (!lookup) refuse('vercel: deploy did not report a deployment URL; not moving the alias');
@@ -706,6 +736,10 @@ async function command(name) {
   }
   if (name === 'print-link-args') {
     console.log(JSON.stringify(linkArgs()));
+    return 0;
+  }
+  if (name === 'link-plan') {
+    applyLinkPlan();
     return 0;
   }
   if (name === 'print-alias-args') {
