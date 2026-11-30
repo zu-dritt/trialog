@@ -7,6 +7,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { labelOf, type Participant } from '../lib/shared';
 import type { StreakPoint, StreakReport } from '../lib/streak';
+import type { BreaksByCause } from '../lib/streak-causes';
+import { BreakCausesView } from './streak-causes';
 
 type ApiFn = (path: string, options?: RequestInit) => Promise<Response>;
 
@@ -93,7 +95,7 @@ export function StepIn({ onSend }: { onSend: (reason: string) => Promise<boolean
 }
 
 /** The whole section, as the panel shows it. */
-export function StreakView({ report, participants = [], onBreak }: { report: StreakReport; participants?: readonly Participant[]; onBreak?: (reason: string) => Promise<boolean> }) {
+export function StreakView({ report, causes, participants = [], onBreak }: { report: StreakReport; causes?: BreaksByCause | null; participants?: readonly Participant[]; onBreak?: (reason: string) => Promise<boolean> }) {
   const ended = report.points.filter((p) => p.break).slice(-3).reverse();
   const share = report.record > 0 ? Math.min(1, report.current / report.record) : 0;
   return (
@@ -115,20 +117,24 @@ export function StreakView({ report, participants = [], onBreak }: { report: Str
           ))}
         </ul>
       )}
+      {causes && <div className="mt-3"><BreakCausesView report={causes} participants={participants} /></div>}
       {report.problem && <p className="m-0 mt-1 text-[11px] text-muted">{report.problem}</p>}
       {onBreak && <div className="mt-2"><StepIn onSend={onBreak} /></div>}
     </section>
   );
 }
 
-/** Reads GET /api/streak while the panel is open, and ends a streak with POST /api/streak/break. */
+/** Reads GET /api/streak and the week's breaks by cause while the panel is open, and ends a streak with POST /api/streak/break. */
 export function StreakSection({ api, participants = [] }: { api: ApiFn; participants?: readonly Participant[] }) {
   const [report, setReport] = useState<StreakReport | null>(null);
+  const [causes, setCauses] = useState<BreaksByCause | null>(null);
   const [error, setError] = useState('');
   const load = async () => {
     try {
       setReport((await (await api('/api/streak')).json()) as StreakReport);
       setError('');
+      // The retro bars are extra: if they can't be read, the streak still shows.
+      try { setCauses((await (await api('/api/streak/breaks?days=7')).json()) as BreaksByCause); } catch { setCauses(null); }
     } catch (e) {
       setError(e instanceof Error && e.message !== 'unauthorized' ? `The streak could not be read: ${e.message}` : '');
     }
@@ -146,5 +152,5 @@ export function StreakSection({ api, participants = [] }: { api: ApiFn; particip
   };
   if (error) return <p className="m-0 mt-3 text-xs text-bad" role="alert">{error}</p>;
   if (!report) return <p className="m-0 mt-3 text-xs text-muted">Loading the streak…</p>;
-  return <StreakView report={report} participants={participants} onBreak={onBreak} />;
+  return <StreakView report={report} causes={causes} participants={participants} onBreak={onBreak} />;
 }
