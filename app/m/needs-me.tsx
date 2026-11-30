@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ForYouItem } from '../../lib/for-you';
 import { isStuck, type HealthReport } from '../../lib/health';
-import type { PrsTodayReport } from '../../lib/prs-today';
+import { prsTodayAsOf, type PrsTodayReport } from '../../lib/prs-today';
 import type { DecisionListing } from '../../lib/open-decisions';
 import type { Participant, Poll } from '../../lib/shared';
 import { colorOf, labelOf } from '../../lib/shared';
@@ -198,6 +198,8 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         <button type="button" onClick={() => onOpenTab('activity')} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel p-2 text-left text-fg">
           <b className="text-[18px] tabular-nums">{prs.data?.count ?? '–'} / {prs.data?.goal ?? '–'}</b>
           <span className="text-[10.5px] text-muted">PRs merged / target</span>
+          {/* The count is cached on the hub (up to five minutes): say when GitHub was read. */}
+          {prsTodayAsOf(prs.data?.fetched_at) ? <span className="text-[10px] text-muted" data-prs-today-as-of="">{prsTodayAsOf(prs.data?.fetched_at)}</span> : null}
           <span className="h-1 overflow-hidden rounded bg-line"><i className="block h-full bg-ok" style={{ width: `${Math.min(100, ((prs.data?.count ?? 0) / (prs.data?.goal || 1)) * 100)}%` }} /></span>
         </button>
         <button type="button" onClick={() => onOpenTab('roadmap')} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel p-2 text-left text-fg">

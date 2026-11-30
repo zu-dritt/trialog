@@ -33,6 +33,8 @@ export interface PrsTodayReport {
   problem: string | null;
   /** When each of today's merges happened, oldest first (for the phone's «PRs today» line). Empty when unknown. */
   merged_at: string[];
+  /** When GitHub was read for this count (the cache can be up to five minutes old), or null without a count. */
+  fetched_at: string | null;
 }
 
 /** One minute with a token, five minutes without. */
@@ -60,6 +62,17 @@ export function countMergesOnDay(merges: readonly Merge[], now: Date | number, t
 /** The chip's label, «PRs today: 28/100». */
 export function prsTodayLabel(count: number, goal: number = PRS_TODAY_GOAL): string {
   return `PRs today: ${count}/${goal}`;
+}
+
+/**
+ * «as of 10:42»: when GitHub was last read for the count, in the hub's time zone. The count is
+ * cached (one minute with a token, five without), so it can trail the real merges by that much.
+ * Empty when the time is unknown.
+ */
+export function prsTodayAsOf(fetchedAt: string | null | undefined, timeZone: string = PRS_TODAY_TZ): string {
+  const t = fetchedAt ? Date.parse(fetchedAt) : NaN;
+  if (!Number.isFinite(t)) return '';
+  return `as of ${new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(t)}`;
 }
 
 /** The 100 most recently updated closed pull requests, merged ones only. */
@@ -101,28 +114,30 @@ export async function loadPrsToday(
   const day = dayInZone(now);
   const repo = repoOf(env.TRIALOG_REPO);
   if (!repo) {
-    return { count: null, goal, day, repo: null, problem: 'No repository is set (TRIALOG_REPO), so today\'s merges cannot be counted.', merged_at: [] };
+    return { count: null, goal, day, repo: null, problem: 'No repository is set (TRIALOG_REPO), so today\'s merges cannot be counted.', merged_at: [], fetched_at: null };
   }
   const maxAge = prsTodayCacheMs(env);
   const hit = cache.get(repo);
   let merges: Merge[] = hit?.merges ?? [];
+  let at = hit?.at ?? now;
   let problem: string | null = null;
   if (hit && now - hit.at < maxAge) {
     merges = hit.merges;
   } else {
     try {
       merges = await fetchRecentMerges(repo, fetchImpl, githubHeaders(env));
-      cache.set(repo, { at: now, merges });
+      at = now;
+      cache.set(repo, { at, merges });
     } catch (e) {
       const why = e instanceof Error ? e.message : 'unknown error';
       problem = `Could not read merges from GitHub (${why}).${hit ? ' Showing the last list.' : ''}`;
-      if (!hit) return { count: null, goal, day, repo, problem, merged_at: [] };
+      if (!hit) return { count: null, goal, day, repo, problem, merged_at: [], fetched_at: null };
       merges = hit.merges;
     }
   }
-  if (problem && merges.length === 0) return { count: null, goal, day, repo, problem, merged_at: [] };
+  if (problem && merges.length === 0) return { count: null, goal, day, repo, problem, merged_at: [], fetched_at: null };
   const merged_at = mergeTimesOnDay(merges, now);
-  return { count: merged_at.length, goal, day, repo, problem, merged_at };
+  return { count: merged_at.length, goal, day, repo, problem, merged_at, fetched_at: new Date(at).toISOString() };
 }
 
 /** The `merged_at` of each merge on the same calendar day as `now`, oldest first. */
