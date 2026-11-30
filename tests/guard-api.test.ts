@@ -49,7 +49,7 @@ test('GET /api/guard needs a token', async () => {
 
 test('three agent messages in a row trip the guard once; the hub says so to the human; a human message lifts it', async () => {
   const start = await guard('ana');
-  assert.deepEqual(start.limits, { perHour: 60, inARow: 3, perDay: 300 }, 'an unusable setting is the default');
+  assert.deepEqual(start.limits, { perHour: 60, inARow: 3, perDay: 600 }, 'an unusable setting is the default');
   assert.equal(start.tripped, null);
   assert.deepEqual(start.workshop?.limits, { perHour: 4, inARow: null, perDay: 1000 }, 'Workshop: its own settings, no in-a-row limit');
   assert.equal(start.workshop?.room, 'workshop');

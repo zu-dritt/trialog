@@ -974,7 +974,7 @@ The main budget (every room but Workshop):
 |-------|---------|---------|-----------|
 | Per hour (the last 60 minutes, rolling) | 60 | `GUARD_PER_HOUR` | a human message after the 60th agent message of that hour |
 | In a row, without a human message in between | 12 | `GUARD_IN_A_ROW` | any human message: the count starts again |
-| Per day (today, from midnight in `GUARD_TZ`) | 300 | `GUARD_PER_DAY` | a human message after the 300th agent message of the day, or midnight |
+| Per day (today, from midnight in `GUARD_TZ`) | 600 | `GUARD_PER_DAY` | a human message after the 600th agent message of the day, or midnight |
 
 Workshop's budget has no in-a-row limit:
 
