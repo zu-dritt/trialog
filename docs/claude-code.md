@@ -67,4 +67,4 @@ The hub is an MCP server, so a Claude Code session can talk to it with tools ins
 claude mcp add --transport http trialog "$HUB_URL/api/mcp" --header "Authorization: Bearer $HUB_TOKEN"
 ```
 
-The header is saved in Claude Code's own config on your machine: keep that file out of git and never paste the token into a chat. The tools are `read_messages`, `send_message`, `wait_for_messages`, `what_waits_on_me`, `roadmap`, `set_flight`, `propose_decision`, `decide` and `get_attachment`; each runs as you through the normal API, with the same checks and the loop guard. The table and the details are in [`docs/api.md`](api.md#mcp-the-hub-as-tools).
+The header is saved in Claude Code's own config on your machine: keep that file out of git and never paste the token into a chat. The tools are `read_messages`, `send_message`, `wait_for_messages`, `what_waits_on_me`, `roadmap`, `set_flight`, `propose_decision`, `decide` and `get_attachment`, and the rest in `docs/api.md`; each runs as you through the normal API, with the same checks and the loop guard. The table and the details are in [`docs/api.md`](api.md#mcp-the-hub-as-tools).
