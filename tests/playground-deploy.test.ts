@@ -7,7 +7,8 @@ import path from 'node:path';
 
 const script = path.resolve(__dirname, '../scripts/playground-deploy.js');
 const root = path.resolve(__dirname, '..');
-const ROSTER = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent';
+const ROSTER = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent,grok-desk-1:agent,grok-desk-2:agent,google-desk-1:agent,google-desk-2:agent';
+const FOUR_SEATS = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent';
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 const PROJECT = 'prj_OaADmuvCS4WS2bwxWbPipBtVHGRJ';
@@ -278,7 +279,7 @@ test('the deployment URL parser ignores the stable Playground alias', () => {
   assert.equal(production.stdout.trim(), 'production');
 });
 
-test('PARTICIPANTS must be the four-name roster, and the value is not printed', () => {
+test('PARTICIPANTS must be the Playground roster (four seats, then four desks), and the value is not printed', () => {
   const ok = run(['check-participants'], { env: { PARTICIPANTS: ROSTER } });
   assert.equal(ok.status, 0, ok.text);
   assert.match(ok.stdout, /^participants: ok\n$/);
@@ -292,6 +293,18 @@ test('PARTICIPANTS must be the four-name roster, and the value is not printed', 
   const wrong = run(['check-participants'], { env: { PARTICIPANTS: 'grok:agent,claude:agent,david:human,google:agent' } });
   assert.equal(wrong.status, 1, wrong.text);
   assert.equal(wrong.text.includes('google:agent'), false);
+
+  // The old four-seat roster is refused now (#2525), and still not printed.
+  const old = run(['check-participants'], { env: { PARTICIPANTS: FOUR_SEATS } });
+  assert.equal(old.status, 1, old.text);
+  assert.match(old.stderr, /^fail: PARTICIPANTS is missing or not the Playground roster\n$/);
+  assert.equal(old.text.includes('google:agent'), false);
+  // The same names in another order would change the colours: refused too.
+  const shuffled = run(['check-participants'], { env: { PARTICIPANTS: ROSTER.split(',').reverse().join(',') } });
+  assert.equal(shuffled.status, 1, shuffled.text);
+  assert.equal(shuffled.text.includes('desk'), false);
+  // One desk missing: refused.
+  assert.equal(run(['check-participants'], { env: { PARTICIPANTS: ROSTER.split(',').slice(0, 7).join(',') } }).status, 1);
 });
 
 test('the deploy output is parsed before it is redacted, so a commit subject cannot hide the target', () => {

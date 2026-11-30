@@ -36,7 +36,9 @@ import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const EXPECTED_PARTICIPANTS = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent';
+// The Playground's roster, exactly (#2379, #2458, #2525): the four seats, then the four desks. The order
+// is the colour order, so it must not be reshuffled.
+export const EXPECTED_PARTICIPANTS = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent,grok-desk-1:agent,grok-desk-2:agent,google-desk-1:agent,google-desk-2:agent';
 export const ALIAS = 'collab-hub-git-playground-amberleaf.vercel.app';
 export const ORG_ID = 'team_F63KdIdIzcZd7AGn8hTQtxJi';
 export const PROJECT_ID = 'prj_OaADmuvCS4WS2bwxWbPipBtVHGRJ';
@@ -114,13 +116,13 @@ function writeOutput(key, value) {
 
 export function participantsVerdict(value) {
   if (typeof value !== 'string' || value.length === 0) {
-    return { ok: false, reason: 'PARTICIPANTS is missing or not the four-name roster' };
+    return { ok: false, reason: 'PARTICIPANTS is missing or not the Playground roster' };
   }
   if (value.toLowerCase().includes('referee')) return { ok: false, reason: 'PARTICIPANTS contains referee' };
   const actual = createHash('sha256').update(value, 'utf8').digest();
   const expected = createHash('sha256').update(EXPECTED_PARTICIPANTS, 'utf8').digest();
-  if (!timingSafeEqual(actual, expected)) return { ok: false, reason: 'PARTICIPANTS is missing or not the four-name roster' };
-  return { ok: true, reason: 'four-name roster' };
+  if (!timingSafeEqual(actual, expected)) return { ok: false, reason: 'PARTICIPANTS is missing or not the Playground roster' };
+  return { ok: true, reason: 'the Playground roster' };
 }
 
 export function normalizeSha(raw) {
