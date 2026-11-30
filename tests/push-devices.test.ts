@@ -328,6 +328,40 @@ test('paging: a human with no device, or a hub with no APNs key, spends no page'
   await store.deletePushDevice('ana', token);
 });
 
+test('paging: a decision card addressed to a human is needs-you, so it comes through Focus (card rm_64834d23d06f4952)', async () => {
+  const store = await getStore();
+  const token = 'e'.repeat(64);
+  await store.upsertPushDevice({ participant: 'ana', token, platform: 'ios', env: 'sandbox', bundle_id: DEFAULT_BUNDLE_ID });
+  process.env.APNS_KEY_ID = 'TESTKEYID1';
+  process.env.APNS_TEAM_ID = 'TESTTEAM01';
+  process.env.APNS_KEY_P8 = testP8;
+  setApnsTransportForTests(transport);
+  const card = { ...messageTo('ana', 31), text: '@ana Ship v0.3 build 228 to Test?' };
+  await notifyPushForMessage(store, card, { id: 'dc_31' });
+  const sent = JSON.parse(calls[0].body) as Sent & { aps: { alert: string }; decision_id: string; message_id: number };
+  assert.deepEqual([sent.aps['interruption-level'], sent.aps.sound, sent.level], ['time-sensitive', 'knock.caf', 'needs-you']);
+  assert.equal(sent.aps.alert, 'Scout asks you to decide: Ship v0.3 build 228 to Test? (#31)');
+  assert.equal(sent.decision_id, 'dc_31');
+  assert.equal(sent.message_id, 31);
+
+  // The card on the message counts too; a plain message stays an ordinary push without a decision id.
+  calls.length = 0;
+  await notifyPushForMessage(store, { ...messageTo('ana', 32), decision: { id: 'dc_32' } as never });
+  assert.equal((JSON.parse(calls[0].body) as Sent).level, 'needs-you');
+  calls.length = 0;
+  await notifyPushForMessage(store, messageTo('ana', 33));
+  const plain = JSON.parse(calls[0].body) as Sent & { decision_id?: string };
+  assert.equal(plain.level, 'normal');
+  assert.equal(plain.decision_id, undefined);
+
+  // A card to everyone still pages no one (as a broadcast message); one to an agent neither.
+  calls.length = 0;
+  await notifyPushForMessage(store, messageTo(null, 34), { id: 'dc_34' });
+  await notifyPushForMessage(store, messageTo('scout', 35), { id: 'dc_35' });
+  assert.equal(calls.length, 0);
+  await store.deletePushDevice('ana', token);
+});
+
 test('paging: the morning list stays an ordinary push with the default chime', async () => {
   const store = await getStore();
   const token = 'f'.repeat(64);

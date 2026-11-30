@@ -69,6 +69,6 @@ export const POST = safe(async (request: Request) => {
   await postGuardNotice(store, created.message);
   const job = getWakeup(store)?.onMessage(created.message);
   if (job) waitUntil(job);
-  schedulePush(notifyPushForMessage(store, created.message));
+  schedulePush(notifyPushForMessage(store, created.message, created.decision));
   return json({ message: created.message, decision: created.decision }, 201);
 });
