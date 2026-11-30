@@ -54,11 +54,11 @@ test('the handshake: the asked version when we know it, else ours; tools as the 
   assert.equal((await rpc('grok', 'resources/list')).body.error.code, -32601);
 });
 
-test('the tool list: the nine hub tools, each with a closed input schema', async () => {
+test('the tool list: the ten hub tools, each with a closed input schema', async () => {
   const { tools } = (await rpc('claude', 'tools/list')).body.result as { tools: { name: string; inputSchema: { additionalProperties: boolean } }[] };
-  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide']);
+  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide', 'merge_pr']);
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false));
-  assert.equal(MCP_TOOLS.length, 9);
+  assert.equal(MCP_TOOLS.length, 10);
 });
 
 test('tools run as the caller: Grok sends to David, David reads it; the sender comes from the token', async () => {

@@ -1,0 +1,244 @@
+// Merging a reviewed pull request through the hub (playground #2243): «Google merges what Google
+// approved». Google's seat has no shell, so it merges with the MCP tool merge_pr, which calls
+// POST /api/pr/<n>/merge (app/api/pr/[n]/merge/route.ts). The hub merges only when all of this holds,
+// and says which one failed otherwise:
+//
+// - the caller is in MERGE_PR_AGENTS (default «google»). Google never authors pull requests, so a
+//   reviewer never merges its own work;
+// - the pull request is open, goes into playground, its head is the commit the caller approved,
+//   and GitHub says it can be merged;
+// - every check run on that head has concluded success, and there is at least one;
+// - no changed file is one that stays with Grok and the human orchestrator (PROTECTED_PATHS);
+// - at most MERGES_PER_HOUR merges went through this route in the last hour.
+//
+// Then it squash-merges at that commit, with «<title> (#n)» as the title (the build number comes from
+// it), and posts one line to Workshop as the hub. A hub line counts toward no guard and wakes no one.
+// That line is also what the hourly limit counts (Store.hubNoticesInLastHour): no table of its own.
+//
+// The token is TRIALOG_GITHUB_MERGE_TOKEN alone (a fine-grained token with Contents and Pull requests
+// write on this repository). Without it the route answers 503; it never falls back to another token.
+// The token is never logged and never put into an answer.
+import { repoOf } from '../app/links';
+import { workshopRoom } from './guard';
+import { NAME_PATTERN } from './shared';
+import type { Store } from './store';
+
+/** Every merge line starts with this; the hourly limit counts these lines. */
+export const MERGE_LINE_PREFIX = 'Merged PR ';
+export const MERGES_PER_HOUR = 30;
+export const MERGE_BASE = 'playground';
+export const MERGE_NOTE_MAX = 500;
+const TITLE_MAX = 200;
+const SHA = /^[0-9a-f]{40}$/;
+/** The most files the hub reads to check a pull request (GitHub lists at most 3000). */
+const MAX_FILE_PAGES = 30;
+const MAX_CHECK_PAGES = 10;
+const GITHUB_TIMEOUT_MS = 15_000;
+
+/**
+ * Files a merge through the hub may not touch. These stay with Grok and the orchestrator: the
+ * database, CI, the deploy scripts, the seat permit, and this route and its tool themselves.
+ */
+export const PROTECTED_PATHS: readonly { test: (path: string) => boolean; label: string }[] = [
+  { label: 'migrations/', test: (p) => p.startsWith('migrations/') },
+  { label: 'schema.sql', test: (p) => p === 'schema.sql' },
+  { label: '.github/', test: (p) => p.startsWith('.github/') },
+  { label: 'scripts/*deploy*', test: (p) => p.startsWith('scripts/') && p.slice('scripts/'.length).includes('deploy') },
+  { label: 'lib/hub-permit.ts', test: (p) => p === 'lib/hub-permit.ts' },
+  { label: 'lib/pr-merge.ts', test: (p) => p === 'lib/pr-merge.ts' },
+  { label: 'app/api/pr/[n]/merge/', test: (p) => p.startsWith('app/api/pr/[n]/merge/') },
+  // The merge_pr tool, and the route that sends it to the merge route.
+  { label: 'lib/mcp.ts', test: (p) => p === 'lib/mcp.ts' },
+  { label: 'app/api/mcp/', test: (p) => p.startsWith('app/api/mcp/') },
+];
+
+/** The protected rule a path falls under, or null. Compared in lower case, so «Migrations/» counts too. */
+export function protectedBy(path: string): string | null {
+  const p = path.trim().replace(/^\.\//, '').toLowerCase();
+  return PROTECTED_PATHS.find((rule) => rule.test(p))?.label ?? null;
+}
+
+export interface MergeSettings {
+  /** Who may merge: MERGE_PR_AGENTS, comma-separated names; «google» when unset or blank. */
+  agents: string[];
+  /** TRIALOG_GITHUB_MERGE_TOKEN, or null: merging is not set up. */
+  token: string | null;
+  repo: string | null;
+  /** Where the merge line goes, and where merges are counted: the guard's Workshop room. */
+  room: string;
+}
+
+export function mergeSettings(env: Record<string, string | undefined> = process.env): MergeSettings {
+  const listed = (env.MERGE_PR_AGENTS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter((s) => NAME_PATTERN.test(s));
+  const raw = env.MERGE_PR_AGENTS?.trim() ? listed : ['google'];
+  const token = env.TRIALOG_GITHUB_MERGE_TOKEN?.trim();
+  return { agents: [...new Set(raw)], token: token || null, repo: repoOf(env.TRIALOG_REPO), room: workshopRoom(env) };
+}
+
+export interface MergeRequest {
+  caller: string;
+  number: number;
+  /** The head commit the caller approved. */
+  sha: unknown;
+  note?: unknown;
+}
+
+export interface MergeAnswer { status: number; data: Record<string, unknown> }
+
+const refuse = (status: number, error: string): MergeAnswer => ({ status, data: { error } });
+const short = (sha: string) => sha.slice(0, 7);
+/** A title on one line, at most TITLE_MAX characters. */
+const oneLine = (text: string, max: number) => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+};
+
+/** The Workshop line for a merge. */
+export function mergeLine(n: number, title: string, caller: string): string {
+  return `${MERGE_LINE_PREFIX}${n} «${oneLine(title, TITLE_MAX)}» (reviewed by ${caller})`;
+}
+
+/** The squash commit's title and message. */
+export function mergeCommit(n: number, title: string, caller: string, note: string): { commit_title: string; commit_message: string } {
+  return {
+    commit_title: `${oneLine(title, TITLE_MAX)} (#${n})`,
+    commit_message: `Reviewed and merged by ${caller} via the hub.${note ? ` ${note}` : ''}`,
+  };
+}
+
+type GitHub = (method: 'GET' | 'PUT', path: string, body?: unknown) => Promise<{ status: number; data: unknown }>;
+
+function github(token: string, repo: string, fetchImpl: typeof fetch): GitHub {
+  return async (method, path, body) => {
+    const res = await fetchImpl(`https://api.github.com/repos/${repo}${path}`, {
+      method,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'trialog-hub',
+        'X-GitHub-Api-Version': '2022-11-28',
+        Authorization: `Bearer ${token}`,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+}
+
+/** GitHub's own words for a refusal (its «message»), or its status alone. Never a header, never the token. */
+const githubSays = (res: { status: number; data: unknown }) => {
+  const message = (res.data as { message?: unknown } | null)?.message;
+  return typeof message === 'string' && message.trim() ? `GitHub answered ${res.status}: ${oneLine(message, 200)}` : `GitHub answered ${res.status}`;
+};
+
+interface PullRequest {
+  state?: unknown; merged?: unknown; title?: unknown; mergeable?: unknown; changed_files?: unknown;
+  base?: { ref?: unknown } | null; head?: { sha?: unknown } | null;
+}
+
+/** Every changed file of the pull request (with the old name of a renamed one), or null when GitHub didn't list them all. */
+async function changedFiles(gh: GitHub, n: number, expected: number): Promise<string[] | { error: MergeAnswer }> {
+  const files: string[] = [];
+  for (let page = 1; page <= MAX_FILE_PAGES; page++) {
+    const res = await gh('GET', `/pulls/${n}/files?per_page=100&page=${page}`);
+    if (res.status !== 200 || !Array.isArray(res.data)) return { error: refuse(502, `The hub could not read the files of PR ${n}: ${githubSays(res)}.`) };
+    for (const f of res.data as { filename?: unknown; previous_filename?: unknown }[]) {
+      if (typeof f.filename === 'string') files.push(f.filename);
+      if (typeof f.previous_filename === 'string') files.push(f.previous_filename);
+    }
+    if (res.data.length < 100) break;
+  }
+  const listed = new Set(files).size;
+  // A rename lists two names for one file, so there may be more names than changed files, never fewer.
+  if (listed < expected) return { error: refuse(409, `PR ${n} changes ${expected} files, more than the hub can check (${listed}). Ask Grok or the human orchestrator to merge it.`) };
+  return files;
+}
+
+/** The latest check runs on `sha`, or an answer that refuses. */
+async function checkRuns(gh: GitHub, n: number, sha: string): Promise<{ name: string; status: string; conclusion: string | null }[] | { error: MergeAnswer }> {
+  const runs: { name: string; status: string; conclusion: string | null }[] = [];
+  for (let page = 1; page <= MAX_CHECK_PAGES; page++) {
+    const res = await gh('GET', `/commits/${sha}/check-runs?per_page=100&page=${page}`);
+    const list = (res.data as { check_runs?: unknown } | null)?.check_runs;
+    if (res.status !== 200 || !Array.isArray(list)) return { error: refuse(502, `The hub could not read the checks of PR ${n}: ${githubSays(res)}.`) };
+    for (const r of list as { name?: unknown; status?: unknown; conclusion?: unknown }[]) {
+      runs.push({ name: String(r.name ?? 'a check'), status: String(r.status ?? ''), conclusion: typeof r.conclusion === 'string' ? r.conclusion : null });
+    }
+    const total = Number((res.data as { total_count?: unknown }).total_count ?? 0);
+    if (list.length < 100 || runs.length >= total) break;
+  }
+  return runs;
+}
+
+/**
+ * Merges pull request `number` for `caller` when every rule above holds; else says which one doesn't.
+ * `fetchImpl` is GitHub (mocked in the tests).
+ */
+export async function mergePullRequest(store: Store, req: MergeRequest, settings: MergeSettings = mergeSettings(), fetchImpl: typeof fetch = fetch): Promise<MergeAnswer> {
+  const { caller, number: n } = req;
+  if (!settings.agents.includes(caller)) {
+    const who = settings.agents.length ? settings.agents.join(', ') : 'nobody';
+    return refuse(403, `Only ${who} may merge through the hub (MERGE_PR_AGENTS). A reviewer merges what it approved; it never authors pull requests itself.`);
+  }
+  if (!settings.token || !settings.repo) return refuse(503, 'Merging is not set up on this hub.');
+  if (!Number.isInteger(n) || n < 1) return refuse(400, 'A pull request number is a whole number from 1.');
+  const sha = typeof req.sha === 'string' ? req.sha.trim().toLowerCase() : '';
+  if (!SHA.test(sha)) return refuse(400, '«sha» is the full 40-character head commit you approved.');
+  if (req.note !== undefined && typeof req.note !== 'string') return refuse(400, '«note» must be text.');
+  const note = oneLine(typeof req.note === 'string' ? req.note : '', Number.POSITIVE_INFINITY);
+  if (note.length > MERGE_NOTE_MAX) return refuse(400, `«note» is at most ${MERGE_NOTE_MAX} characters.`);
+  if (!(await store.getRoom(settings.room))) return refuse(503, `Merging needs the ${settings.room} room: the hub posts and counts its merges there.`);
+  if ((await store.hubNoticesInLastHour(settings.room, MERGE_LINE_PREFIX)) >= MERGES_PER_HOUR) {
+    return refuse(429, `At most ${MERGES_PER_HOUR} merges an hour go through the hub. Try again later.`);
+  }
+
+  const gh = github(settings.token, settings.repo, fetchImpl);
+  const got = await gh('GET', `/pulls/${n}`);
+  if (got.status === 404) return refuse(404, `There is no PR ${n}.`);
+  if (got.status !== 200 || !got.data) return refuse(502, `The hub could not read PR ${n}: ${githubSays(got)}.`);
+  const pr = got.data as PullRequest;
+  const title = typeof pr.title === 'string' ? pr.title : '';
+  if (pr.state !== 'open') return refuse(409, `PR ${n} is not open (${pr.merged ? 'already merged' : 'closed'}).`);
+  const base = String(pr.base?.ref ?? '');
+  if (base !== MERGE_BASE) return refuse(409, `PR ${n} goes into ${base || 'an unknown branch'}. The hub merges into ${MERGE_BASE} only.`);
+  const head = String(pr.head?.sha ?? '').toLowerCase();
+  if (head !== sha) return refuse(409, `PR ${n} is now at ${short(head) || 'an unknown commit'}, not at ${short(sha)}, which you approved. Review the new commits first.`);
+  if (pr.mergeable === null || pr.mergeable === undefined) return refuse(409, `GitHub is still working out whether PR ${n} can be merged. Try again in a minute.`);
+  if (pr.mergeable !== true) return refuse(409, `GitHub says PR ${n} can't be merged (a conflict, or a branch rule).`);
+
+  const files = await changedFiles(gh, n, Number(pr.changed_files ?? 0));
+  if ('error' in files) return files.error;
+  const touched = [...new Set(files.filter((f) => protectedBy(f) !== null))];
+  if (touched.length) {
+    const shown = touched.slice(0, 5).join(', ') + (touched.length > 5 ? ` and ${touched.length - 5} more` : '');
+    return refuse(403, `PR ${n} changes files that stay with Grok and the human orchestrator (${shown}). Ask them to merge it.`);
+  }
+
+  const runs = await checkRuns(gh, n, sha);
+  if ('error' in runs) return runs.error;
+  if (!runs.length) return refuse(409, `PR ${n} has no checks on ${short(sha)}. The hub merges only on green checks.`);
+  const pending = runs.filter((r) => r.status !== 'completed');
+  if (pending.length) return refuse(409, `Checks still running on PR ${n}: ${pending.map((r) => r.name).join(', ')}. Merge when they are green.`);
+  const failed = runs.filter((r) => r.conclusion !== 'success');
+  if (failed.length) return refuse(409, `Checks not green on PR ${n}: ${failed.map((r) => `${r.name} (${r.conclusion ?? 'no result'})`).join(', ')}.`);
+
+  const merged = await gh('PUT', `/pulls/${n}/merge`, { merge_method: 'squash', sha, ...mergeCommit(n, title, caller, note) });
+  if (merged.status !== 200 || (merged.data as { merged?: unknown } | null)?.merged !== true) {
+    const status = merged.status === 405 || merged.status === 409 ? 409 : 502;
+    return refuse(status, `PR ${n} was not merged. ${githubSays(merged)}.`);
+  }
+  const commit = String((merged.data as { sha?: unknown }).sha ?? '');
+
+  // The merge is done: a line that fails to post doesn't undo it, and the answer still says merged.
+  let messageId: number | null = null;
+  try {
+    const line = mergeLine(n, title, caller);
+    const posted = await store.addHubNoticeOnce({ room: settings.room, prefix: MERGE_LINE_PREFIX, decide: () => line });
+    messageId = posted?.id ?? null;
+  } catch (e) {
+    console.error(`[trialog] merge line for PR ${n} failed:`, e instanceof Error ? e.message : String(e));
+  }
+  return { status: 200, data: { merged: true, number: n, title, sha: commit, approved: sha, message_id: messageId } };
+}

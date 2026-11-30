@@ -279,6 +279,12 @@ export interface Store {
    */
   addHubNoticeOnce(input: { room: string; prefix: string; decide: (last: string | null) => string | null }): Promise<Message | null>;
   /**
+   * How many hub messages in `room` starting with `prefix` were posted in the last hour. The merge
+   * route (lib/pr-merge.ts) counts its own «Merged PR …» lines with it, so its hourly limit holds
+   * across server instances without a table of its own.
+   */
+  hubNoticesInLastHour(room: string, prefix: string): Promise<number>;
+  /**
    * Stores an upload that no message links yet. Returns null when the sender is over the hourly limit.
    * Every call first deletes uploads that have stayed unlinked for more than an hour.
    */
@@ -1384,6 +1390,14 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       });
       if (removed.length) await blobs.delete(db, removed);
       return stored;
+    },
+    async hubNoticesInLastHour(room, prefix) {
+      await ensure();
+      const [{ n }] = await db.query(
+        `SELECT count(*)::int AS n FROM messages WHERE room = $1::text AND sender = 'hub' AND starts_with(text, $2::text) AND created_at > now() - interval '1 hour'`,
+        [room, prefix],
+      );
+      return n as number;
     },
     async uploadsInLastHour(sender) {
       await ensure();
@@ -2642,6 +2656,10 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       await blobs.put(noDb, attachment.id, data);
       uploads.set(attachment.id, { ...attachment, sender, message_id: null, roadmap_item_id: null, created: now() });
       return attachment;
+    },
+    async hubNoticesInLastHour(room, prefix) {
+      const cutoff = now() - 60 * 60 * 1000;
+      return rows.filter((m) => m.room === room && m.sender === 'hub' && m.text.startsWith(prefix) && Date.parse(m.created_at) > cutoff).length;
     },
     async uploadsInLastHour(sender) {
       return [...uploads.values()].filter((u) => u.sender === sender && u.created > now() - 60 * 60 * 1000).length;
