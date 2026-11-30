@@ -90,6 +90,11 @@ export function lastMergeOf(name: string, merges: readonly Merge[]): { pr: numbe
   return best && { pr: best.number, merged_at: best.merged_at };
 }
 
+/** «stuck» on every screen: a missed wake-up, unless the agent waits on a human, which says more (that's the orchestrator's step). */
+export function isStuck(agent: Pick<AgentHealth, 'blocked' | 'missed_wake'>): boolean {
+  return !agent.blocked && !!agent.missed_wake;
+}
+
 export function healthReport(input: {
   roster: readonly Participant[];
   flights: readonly Flight[];

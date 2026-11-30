@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ForYouItem } from '../../lib/for-you';
-import type { HealthReport } from '../../lib/health';
+import { isStuck, type HealthReport } from '../../lib/health';
 import type { PrsTodayReport } from '../../lib/prs-today';
 import type { DecisionListing } from '../../lib/open-decisions';
 import type { Participant, Poll } from '../../lib/shared';
@@ -20,10 +20,11 @@ import { Btn, Card, Dot, Notice, Section, Title, haptic, usePoll, type ApiFn } f
 import { WAITING_TONE } from '../decisions';
 
 /** «Grok · working», «Claude · silent»: an agent's chip at the top. */
-export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'heartbeat'> & { missed_wake?: HealthReport['agents'][number]['missed_wake'] }, label?: string): string {
+export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'heartbeat'> & Partial<Pick<HealthReport['agents'][number], 'missed_wake' | 'blocked'>>, label?: string): string {
   const name = label || `${a.participant[0].toUpperCase()}${a.participant.slice(1)}`;
   // Stuck (a wake-up let pass, lib/missed-wake.ts) says more than silent: the hub knows what it missed.
-  return `${name} · ${a.missed_wake ? 'stuck' : a.heartbeat === 'grey' ? 'silent' : a.word}`;
+  // Waiting on a human wins over stuck, as on the page's chip (isStuck).
+  return `${name} · ${isStuck({ blocked: a.blocked ?? null, missed_wake: a.missed_wake ?? null }) ? 'stuck' : a.heartbeat === 'grey' ? 'silent' : a.word}`;
 }
 
 const HEARTBEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
@@ -96,7 +97,7 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         {(health.data?.agents ?? []).map((a) => (
           <button key={a.participant} type="button" onClick={() => onOpenTab('activity')}
             className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 text-[11.5px] text-fg">
-            <Dot colour={a.missed_wake ? 'var(--color-decision)' : HEARTBEAT[a.heartbeat]} />{agentChip(a, labelOf(a.participant, participants))}
+            <Dot colour={isStuck(a) ? 'var(--color-decision)' : HEARTBEAT[a.heartbeat]} />{agentChip(a, labelOf(a.participant, participants))}
           </button>
         ))}
       </div>

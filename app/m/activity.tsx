@@ -4,7 +4,7 @@
 // target»): on top, today's merges as a line against the target; then one card per agent with what
 // it works on, its state, when it was last heard, and its last merge. GET /api/health and
 // /api/prs-today (which now also says when each merge happened).
-import type { HealthReport } from '../../lib/health';
+import { isStuck, type HealthReport } from '../../lib/health';
 import type { PrsTodayReport } from '../../lib/prs-today';
 import { dayStartIn, sparkPoints } from '../../lib/phone';
 import { Dot, Notice, Title, colourOf, usePoll, type ApiFn } from './ui';
@@ -41,7 +41,7 @@ export function ActivityTab({ api, repo, onPaging, onOpenMessage }: { api: ApiFn
           <div className="flex items-center justify-between">
             <b className="inline-flex items-center gap-1.5 text-[14.5px]"><Dot colour={BEAT[a.heartbeat]} />{a.emoji} {a.participant[0].toUpperCase() + a.participant.slice(1)}</b>
             {/* A grey heartbeat means the agent has gone quiet: say so, muted, whatever its flight still claims. */}
-            {a.missed_wake
+            {isStuck(a)
               ? <span className="rounded-full border px-2 text-[10.5px] font-semibold" data-stuck="" style={{ color: 'var(--color-decision)', borderColor: 'currentColor' }}>stuck</span>
               : a.heartbeat === 'grey'
               ? <span className="rounded-full border px-2 text-[10.5px] font-semibold text-muted" style={{ borderColor: 'currentColor' }}>silent</span>
