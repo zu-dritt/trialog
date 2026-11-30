@@ -278,6 +278,8 @@ Events become cards: something that went wrong outside the hub becomes one notic
 - One notice per pull request, check and commit. The answer is `{"posted": true, "message": …}` the first time and `{"posted": false}` after that, or when the hub has no Workshop room (`GUARD_WORKSHOP_ROOM`).
 - At most 20 posted notices per caller an hour (per server instance), then `429`: the notices post as the hub, so the senders' own limit doesn't hold them back.
 
+The hub also finds red checks on open pull requests by itself and posts the same notice («Red CI checks» in docs/deploy.md), so reporting is only needed where it can't look.
+
 ```bash
 node scripts/hub.js event ci-failed --pr 231 --sha abc1234 --check "Tests, build and type check" --url https://github.com/zu-dritt/trialog/actions/runs/123
 ```

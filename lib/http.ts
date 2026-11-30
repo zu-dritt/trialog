@@ -4,6 +4,7 @@ import { ALL_ROOMS, MAIN_ROOM, ROOM_ID_HINT, parseRoomId, senderFromAuth, type R
 import { ConfigError, holdsListedToken } from './participants';
 import { RoomError, getStore, type Store } from './store';
 import { scheduleDeployNotice } from './deploy-notice';
+import { scheduleCiWatch } from './ci-watch';
 
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 
@@ -50,6 +51,9 @@ export function authenticate(request: Request): [Sender, null] | [null, Response
     // runs (in the background: this request doesn't wait for it). Only after a valid token, so a
     // probe from the internet never wakes the database. Once per instance; a no-op without a commit.
     scheduleDeployNotice(getStore);
+    // Red CI checks on open pull requests become Workshop notices (lib/ci-watch.ts): at most one
+    // look at GitHub every five minutes, in the background, and only on Vercel with TRIALOG_REPO.
+    scheduleCiWatch(getStore);
     return [sender, null];
   }
   return [null, error(401, 'Missing or wrong token. Send "Authorization: Bearer <your token>".', { 'WWW-Authenticate': 'Bearer' })];
