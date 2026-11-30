@@ -7,7 +7,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { currentGuard } from '../lib/guard-hub';
 import { parseParticipants } from '../lib/participants';
 import {
-  MERGES_PER_HOUR, MERGE_LINE_PREFIX, mergeCommit, mergeLine, mergePullRequest, mergeSettings, protectedBy, type MergeSettings,
+  MERGES_PER_HOUR, MERGE_LINE_PREFIX, authorAgent, mergeCommit, mergeLine, mergePullRequest, mergeSettings, protectedBy, type MergeSettings,
 } from '../lib/pr-merge';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 
@@ -15,6 +15,8 @@ const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const OTHER = 'b2c3d4e5f60718293a4b5c6d7e8f901234567890';
 const MERGED = 'c3d4e5f60718293a4b5c6d7e8f9012345678901a';
 const TOKEN = 'github_pat_test_merge_token_0123456789';
+const BODY = '## What\n\nA close button.\n\nAuthor agent: claude\n\n🤖 Generated with Claude Code';
+const open = (over: Record<string, unknown>) => ({ state: 'open', body: BODY, base: { ref: 'playground' }, head: { sha: SHA }, mergeable: true, ...over });
 const settings = (over: Partial<MergeSettings> = {}): MergeSettings => ({ agents: ['google'], token: TOKEN, repo: 'zu-dritt/trialog', room: 'workshop', ...over });
 
 interface FakeGitHub {
@@ -27,7 +29,7 @@ interface FakeGitHub {
 
 function fakeGitHub(over: Partial<FakeGitHub> = {}): FakeGitHub & { fetch: typeof fetch } {
   const gh: FakeGitHub = {
-    pr: { number: 215, state: 'open', merged: false, title: 'Close for decision cards', mergeable: true, changed_files: 2, base: { ref: 'playground' }, head: { sha: SHA } },
+    pr: { number: 215, state: 'open', merged: false, title: 'Close for decision cards', body: BODY, mergeable: true, changed_files: 2, base: { ref: 'playground' }, head: { sha: SHA } },
     files: [{ filename: 'lib/decision.ts' }, { filename: 'tests/decision-close.test.ts' }],
     checks: [{ name: 'test', status: 'completed', conclusion: 'success' }, { name: 'build', status: 'completed', conclusion: 'success' }],
     merge: { status: 200, body: { merged: true, sha: MERGED, message: 'Pull Request successfully merged' } },
@@ -81,6 +83,28 @@ test('protected paths: the database, CI, deploy scripts, the permit, and the mer
   for (const path of ['lib/decision.ts', 'tests/schema-before-any-participants.sql', 'docs/api.md', 'scripts/check-addresses.mjs', 'app/api/pr/[n]/route.ts', 'lib/mcp-extra.ts', 'docs/migrations.md']) {
     assert.equal(protectedBy(path), null, path);
   }
+});
+
+test('the author line: one name, in any case, with a little Markdown around it; none, or two names, is no author', () => {
+  assert.equal(authorAgent('Text\n\nAuthor agent: claude\n'), 'claude');
+  assert.equal(authorAgent('**Author agent:** Grok'), 'grok');
+  assert.equal(authorAgent('- author agent: claude.'), 'claude');
+  assert.equal(authorAgent('Author agent: claude\nAuthor agent: Claude'), 'claude', 'the same name twice');
+  assert.equal(authorAgent('Author agent: claude\nAuthor agent: grok'), null);
+  assert.equal(authorAgent('The author agent: claude wrote this'), null, 'only a line of its own');
+  assert.equal(authorAgent('Author agent: claude and grok'), null);
+  assert.equal(authorAgent(''), null);
+  assert.equal(authorAgent(null), null);
+});
+
+test('another listed reviewer merges what Claude wrote: Grok, once the orchestrator adds it', async () => {
+  const store = await withWorkshop(createMemoryStore());
+  const gh = fakeGitHub();
+  const res = await mergePullRequest(store, { caller: 'grok', number: 215, sha: SHA }, settings({ agents: ['google', 'grok'] }), gh.fetch);
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal((merges(gh)[0].body as { commit_message: string }).commit_message, 'Reviewed and merged by grok via the hub.');
+  assert.deepEqual((await lines(store)).map((m) => m.text), ['Merged PR 215 «Close for decision cards» (reviewed by grok)']);
+  assert.equal((await mergePullRequest(store, { caller: 'grok', number: 215, sha: SHA }, settings(), fakeGitHub().fetch)).status, 403, 'not listed by default');
 });
 
 test('the commit and the Workshop line', () => {
@@ -181,10 +205,15 @@ test('refusals: each rule, with a clear text, and no merge', async () => {
     ['no such PR', { pr: null }, {}, {}, 404, /There is no PR 215/],
     ['closed', { pr: { state: 'closed', merged: false, base: { ref: 'playground' }, head: { sha: SHA } } }, {}, {}, 409, /not open \(closed\)/],
     ['already merged', { pr: { state: 'closed', merged: true, base: { ref: 'playground' }, head: { sha: SHA } } }, {}, {}, 409, /already merged/],
-    ['into main', { pr: { state: 'open', base: { ref: 'main' }, head: { sha: SHA }, mergeable: true } }, {}, {}, 409, /goes into main\. The hub merges into playground only/],
-    ['new commits since the approval', { pr: { state: 'open', base: { ref: 'playground' }, head: { sha: OTHER }, mergeable: true } }, {}, {}, 409, /now at b2c3d4e, not at a1b2c3d, which you approved/],
-    ['GitHub still computing', { pr: { state: 'open', base: { ref: 'playground' }, head: { sha: SHA }, mergeable: null } }, {}, {}, 409, /still working out/],
-    ['a conflict', { pr: { state: 'open', base: { ref: 'playground' }, head: { sha: SHA }, mergeable: false } }, {}, {}, 409, /can't be merged/],
+    ['into main', { pr: open({ base: { ref: 'main' } }) }, {}, {}, 409, /goes into main\. The hub merges into playground only/],
+    ['new commits since the approval', { pr: open({ head: { sha: OTHER } }) }, {}, {}, 409, /now at b2c3d4e, not at a1b2c3d, which you approved/],
+    ['no author line', { pr: open({ body: '## What\n\nA close button.' }) }, {}, {}, 403, /doesn't say who wrote it: its description needs one line «Author agent: <name>»/],
+    ['an empty description', { pr: open({ body: null }) }, {}, {}, 403, /doesn't say who wrote it/],
+    ['two different authors', { pr: open({ body: 'Author agent: claude\nAuthor agent: grok' }) }, {}, {}, 403, /doesn't say who wrote it/],
+    ['the caller wrote it', { pr: open({ body: 'Author agent: Google' }) }, {}, {}, 403, /names you as its author \(Author agent: google\)\. A reviewer never merges its own work/],
+    ['Grok, now listed, wrote it', { pr: open({ body: BODY.replace('claude', 'grok') }) }, { caller: 'grok' }, { agents: ['google', 'grok'] }, 403, /names you as its author/],
+    ['GitHub still computing', { pr: open({ mergeable: null }) }, {}, {}, 409, /still working out/],
+    ['a conflict', { pr: open({ mergeable: false }) }, {}, {}, 409, /can't be merged/],
     ['a migration', { files: [{ filename: 'lib/decision.ts' }, { filename: 'migrations/024_merge.sql' }] }, {}, {}, 403, /stay with Grok and the human orchestrator \(migrations\/024_merge\.sql\)/],
     ['schema.sql', { files: [{ filename: 'schema.sql' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /schema\.sql/],
     ['CI', { files: [{ filename: '.github/workflows/ci.yml' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /\.github\/workflows\/ci\.yml/],
@@ -217,7 +246,7 @@ test('refusals: each rule, with a clear text, and no merge', async () => {
 test('the checks are read on the approved commit, and the files of a long PR across pages', async () => {
   const store = await withWorkshop(createMemoryStore());
   const files = Array.from({ length: 150 }, (_, i) => ({ filename: `lib/f${i}.ts` }));
-  const gh = fakeGitHub({ files, pr: { state: 'open', title: 'Big', mergeable: true, changed_files: 150, base: { ref: 'playground' }, head: { sha: SHA } } });
+  const gh = fakeGitHub({ files, pr: open({ title: 'Big', changed_files: 150 }) });
   assert.equal((await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), gh.fetch)).status, 200);
   assert.equal(gh.calls.filter((c) => c.url.includes('/files?')).length, 2);
   assert.ok(gh.calls.some((c) => c.url.includes(`/commits/${SHA}/check-runs`)));

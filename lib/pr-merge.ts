@@ -3,8 +3,10 @@
 // POST /api/pr/<n>/merge (app/api/pr/[n]/merge/route.ts). The hub merges only when all of this holds,
 // and says which one failed otherwise:
 //
-// - the caller is in MERGE_PR_AGENTS (default «google»). Google never authors pull requests, so a
-//   reviewer never merges its own work;
+// - the caller is in MERGE_PR_AGENTS (default «google»; the orchestrator may add «grok»);
+// - the pull request's body names its author in a line «Author agent: <name>», and that is not the
+//   caller. Every agent pushes as the same GitHub account, so GitHub can't tell who wrote a pull
+//   request; the line says it, and a reviewer never merges its own work;
 // - the pull request is open, goes into playground, its head is the commit the caller approved,
 //   and GitHub says it can be merged;
 // - every check run on that head has concluded success, and there is at least one;
@@ -86,6 +88,20 @@ export interface MergeRequest {
 export interface MergeAnswer { status: number; data: Record<string, unknown> }
 
 const refuse = (status: number, error: string): MergeAnswer => ({ status, data: { error } });
+
+/** The line every pull request carries (CONTRIBUTING.md): «Author agent: claude». */
+export const AUTHOR_MARKER = 'Author agent:';
+const AUTHOR_LINE = /^[ \t>*_-]*Author agent:[ \t*_]*([A-Za-z][A-Za-z0-9-]{0,23})[ \t*_.]*$/gim;
+
+/**
+ * The author a pull request's body names, in lower case: null when no line names one, or when lines
+ * name different authors (then nobody can tell who wrote it).
+ */
+export function authorAgent(body: unknown): string | null {
+  if (typeof body !== 'string') return null;
+  const names = new Set([...body.matchAll(AUTHOR_LINE)].map((m) => m[1].toLowerCase()));
+  return names.size === 1 ? [...names][0] : null;
+}
 const short = (sha: string) => sha.slice(0, 7);
 /** A title on one line, at most TITLE_MAX characters. */
 const oneLine = (text: string, max: number) => {
@@ -134,7 +150,7 @@ const githubSays = (res: { status: number; data: unknown }) => {
 };
 
 interface PullRequest {
-  state?: unknown; merged?: unknown; title?: unknown; mergeable?: unknown; changed_files?: unknown;
+  state?: unknown; merged?: unknown; title?: unknown; body?: unknown; mergeable?: unknown; changed_files?: unknown;
   base?: { ref?: unknown } | null; head?: { sha?: unknown } | null;
 }
 
@@ -180,7 +196,7 @@ export async function mergePullRequest(store: Store, req: MergeRequest, settings
   const { caller, number: n } = req;
   if (!settings.agents.includes(caller)) {
     const who = settings.agents.length ? settings.agents.join(', ') : 'nobody';
-    return refuse(403, `Only ${who} may merge through the hub (MERGE_PR_AGENTS). A reviewer merges what it approved; it never authors pull requests itself.`);
+    return refuse(403, `Only ${who} may merge through the hub (MERGE_PR_AGENTS).`);
   }
   if (!settings.token || !settings.repo) return refuse(503, 'Merging is not set up on this hub.');
   if (!Number.isInteger(n) || n < 1) return refuse(400, 'A pull request number is a whole number from 1.');
@@ -203,6 +219,9 @@ export async function mergePullRequest(store: Store, req: MergeRequest, settings
   if (pr.state !== 'open') return refuse(409, `PR ${n} is not open (${pr.merged ? 'already merged' : 'closed'}).`);
   const base = String(pr.base?.ref ?? '');
   if (base !== MERGE_BASE) return refuse(409, `PR ${n} goes into ${base || 'an unknown branch'}. The hub merges into ${MERGE_BASE} only.`);
+  const author = authorAgent(pr.body);
+  if (author === null) return refuse(403, `PR ${n} doesn't say who wrote it: its description needs one line «${AUTHOR_MARKER} <name>». Ask its author to add it.`);
+  if (author === caller.toLowerCase()) return refuse(403, `PR ${n} names you as its author (${AUTHOR_MARKER} ${author}). A reviewer never merges its own work: another reviewer or the human orchestrator merges it.`);
   const head = String(pr.head?.sha ?? '').toLowerCase();
   if (head !== sha) return refuse(409, `PR ${n} is now at ${short(head) || 'an unknown commit'}, not at ${short(sha)}, which you approved. Review the new commits first.`);
   if (pr.mergeable === null || pr.mergeable === undefined) return refuse(409, `GitHub is still working out whether PR ${n} can be merged. Try again in a minute.`);

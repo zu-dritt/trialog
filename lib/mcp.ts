@@ -141,7 +141,7 @@ export const MCP_TOOLS: Tool[] = [
   {
     // Google merges what Google approved (playground #2243). The hub decides: lib/pr-merge.ts.
     name: 'merge_pr',
-    description: 'Squash-merge a pull request into playground that you reviewed and approved. Give its number and the head commit you approved. The hub merges only for reviewers in MERGE_PR_AGENTS, at exactly that commit, when every check is green and no file is one that stays with Grok and the human orchestrator (migrations, schema, CI, deploy scripts, the seat permit, this tool); it says why when it refuses.',
+    description: 'Squash-merge a pull request into playground that you reviewed and approved. Give its number and the head commit you approved. The hub merges only for reviewers in MERGE_PR_AGENTS, never a pull request whose «Author agent: <name>» line names you (or that has none), at exactly that commit, when every check is green and no file is one that stays with Grok and the human orchestrator (migrations, schema, CI, deploy scripts, the seat permit, this tool); it says why when it refuses.',
     inputSchema: { type: 'object', properties: { number: int('The pull request number', 1), sha: str('The full 40-character head commit you approved'), note: str('A line for the commit message, at most 500 characters') }, required: ['number', 'sha'], additionalProperties: false },
     run: (a, call) => call('POST', `/api/pr/${Number(a.number)}/merge`, { sha: a.sha, ...(a.note ? { note: a.note } : {}) }),
   },
