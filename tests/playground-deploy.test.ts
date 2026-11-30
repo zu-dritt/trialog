@@ -397,11 +397,19 @@ test('pre-alias checks the roster, the git metadata, and prints neither secrets 
   assert.equal(referee.text.includes(ROSTER), false);
 });
 
+test('the deploy step passes the job token so the CI wait can run', () => {
+  const yaml = readFileSync(path.join(root, '.github/workflows/playground-deploy.yml'), 'utf8');
+  const step = yaml.slice(yaml.indexOf('- name: Deploy or roll back'));
+  const envBlock = step.slice(step.indexOf('\n        env:'), step.indexOf('\n        run:'));
+  assert.match(envBlock, /GITHUB_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+  assert.equal(envBlock.includes('secrets.GITHUB_TOKEN'), false);
+});
+
 test('the workflow stays off the pull request triggers and does not deploy production', () => {
   const yaml = readFileSync(path.join(root, '.github/workflows/playground-deploy.yml'), 'utf8');
   assert.equal(yaml.includes('pull_request'), false);
   assert.equal(yaml.includes('--prod'), false);
-  assert.equal(yaml.includes('HUB_TOKEN'), false);
+  assert.equal(yaml.replaceAll('GITHUB_TOKEN', '').includes('HUB_TOKEN'), false);
   assert.equal(yaml.includes('REFEREE_TOKEN'), false);
   assert.match(yaml, /branches: \[playground\]/);
   assert.match(yaml, /workflow_dispatch:/);

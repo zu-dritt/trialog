@@ -92,6 +92,8 @@ jobs:
           PLAYGROUND_AUTODEPLOY: ${{ vars.PLAYGROUND_AUTODEPLOY }}
           INPUT_SHA: ${{ github.event.inputs.sha }}
           INPUT_ACTION: ${{ github.event.inputs.action }}
+          # Not present unless this line passes it. The script refuses the CI wait without it.
+          GITHUB_TOKEN: ${{ github.token }}
           VERCEL_ORG_ID: team_F63KdIdIzcZd7AGn8hTQtxJi
           VERCEL_PROJECT_ID: prj_OaADmuvCS4WS2bwxWbPipBtVHGRJ
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
