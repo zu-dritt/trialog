@@ -235,6 +235,35 @@ curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs-today"
 # {"count":28,"goal":100,"day":"2026-11-28","repo":"owner/repo","problem":null}
 ```
 
+### `GET /api/prs/day`
+
+One day's pull requests in detail, for the «PRs today» counter and review latency. Read only, any participant's token. Nothing is stored.
+
+`?date=YYYY-MM-DD` picks the calendar day in Europe/Zurich; the default is today. Anything that isn't a real date gets 400.
+
+What comes back:
+- **`merged`**: each pull request merged that day into `playground`, oldest merge first:
+  - `number`, `title`, `url`;
+  - `author_agent`, from the «Author agent:» line of its body, else a signature its tool adds («An agent (Grok 4.7) wrote this», «Generated with [Claude Code]»), else `unknown`; `author_source` says which (`line`, `signature`, `unknown`), and `author_line` is the whole line;
+  - `merged_by`, `additions`, `deletions`, `opened_at`, `merged_at`;
+  - `review_events`: GitHub reviews and comments with `kind`, `state`, `by`, `at` and an `excerpt`;
+  - `hub`: `review_asked` (the first hub message that names the PR and asks for a review) and `review_answered` (the first later one, by someone else, that approves it or asks for changes, with its `outcome`). Each gives `message_id`, `sender`, `at` and `excerpt`. `review_ms` is the time between them.
+- **`open_in_review`**: the open pull requests against `playground`, drafts left out, in the same shape.
+- **`per_agent`**: per author agent, `merged`, `additions` and `deletions`.
+- **`source`**, `fetched_at` and `problem`.
+
+How GitHub is read:
+- **With `TRIALOG_GITHUB_TOKEN`:** one GraphQL request.
+- **Without it:** the public REST lists (GitHub's GraphQL needs a token), so `merged_by`, the sizes and `review_events` stay empty.
+- **Cache:** the GitHub part is cached five minutes per day. The hub part is read on each request.
+
+The hub matches «PR 242» or the pull request's address in the text. A hub notice (`hub`) never counts as an ask or an answer.
+
+```bash
+curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs/day?date=2026-11-30"
+# {"date":"2026-11-30","source":"graphql","merged":[{"number":242,"author_agent":"Claude","merged_by":"zu-zweit","additions":80,"deletions":17,"hub":{"review_asked":{"message_id":2290,…},"review_answered":{"outcome":"approved",…},"review_ms":2100000},…}],"open_in_review":[…],"per_agent":{"Claude":{"merged":9,"additions":1520,"deletions":240}}}
+```
+
 ### `GET /api/for-you` and `POST /api/for-you/notify`
 
 «What waits on you»: one list of what only the caller can move on, oldest first. It is built from the hub's own data each time; nothing is stored.
