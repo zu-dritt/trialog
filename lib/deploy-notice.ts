@@ -95,12 +95,15 @@ export async function announceDeploy(store: Store, settings: DeployNoticeSetting
 const instance = globalThis as unknown as { __trialogDeployNotice?: Promise<unknown> };
 
 /**
- * Once per server instance, on its first request: checks and posts the deploy notice in the
- * background (waitUntil), so no request waits for it and none fails because of it. A failure is
- * logged and tried again on the next request.
+ * Once per server instance, on its first authenticated request (lib/http.ts, authenticate):
+ * checks and posts the deploy notice in the background (waitUntil), so no request waits for it and
+ * none fails because of it. A failure is logged and tried again on the next request. Warm requests
+ * return before reading any setting.
  */
-export function scheduleDeployNotice(getStore: () => Promise<Store>, settings: DeployNoticeSettings = deployNoticeSettings()): void {
-  if (instance.__trialogDeployNotice || !settings.on || settings.commit === null) return;
+export function scheduleDeployNotice(getStore: () => Promise<Store>, given?: DeployNoticeSettings): void {
+  if (instance.__trialogDeployNotice) return;
+  const settings = given ?? deployNoticeSettings();
+  if (!settings.on || settings.commit === null) return;
   const job = getStore().then((store) => announceDeploy(store, settings)).catch((e: unknown) => {
     instance.__trialogDeployNotice = undefined;
     console.error('[trialog] deploy notice failed:', e instanceof Error ? e.message : String(e));

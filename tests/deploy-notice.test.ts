@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import { DEPLOY_NOTICE_PREFIX, announceDeploy, deployNoticeSettings, deployNoticeText, noticed, resetDeployNoticeForTests, scheduleDeployNotice, type DeployNoticeSettings } from '../lib/deploy-notice';
 import { currentGuard } from '../lib/guard-hub';
+import { authenticate, safe } from '../lib/http';
 import { guardReport, activitySince } from '../lib/guard';
 import { parseParticipants } from '../lib/participants';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
@@ -169,4 +170,44 @@ test('scheduleDeployNotice: once per instance, in the background, and again afte
   fail = false;
   scheduleDeployNotice(flaky, settings(B));
   await vi.waitFor(async () => assert.equal((await notices(store)).length, 2, 'the next request tries again'));
+});
+
+test('only an authenticated request starts it: a probe without a token posts nothing and doesn\'t open the store', async () => {
+  const g = globalThis as { __collabHubStore?: Promise<Store>; __trialogDeployNotice?: Promise<unknown> };
+  // Read through functions, so an assertion that one is unset doesn't narrow it for the lines after.
+  const opened = () => g.__collabHubStore;
+  const scheduled = () => g.__trialogDeployNotice;
+  const env = { PARTICIPANTS: 'ana:human,scout:agent', ANA_TOKEN: 'ana-deploy-notice-token-0123456789', SCOUT_TOKEN: 'scout-deploy-notice-token-012345678', VERCEL_GIT_COMMIT_SHA: A };
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  delete process.env.DATABASE_URL;
+  delete g.__collabHubStore;
+  try {
+    const probes: Record<string, string>[] = [{}, { Authorization: 'Bearer not-a-token-of-anyone-here-000' }, { Authorization: 'Basic abc' }];
+    for (const headers of probes) {
+      const [, denied] = authenticate(new Request('http://hub.test/api/messages', { headers }));
+      assert.equal(denied?.status, 401);
+    }
+    // Nor does a route's wrapper on its own: a handler that answers without asking for a token.
+    assert.equal((await safe(async (_request: Request) => new Response(null, { status: 204 }))(new Request('http://hub.test/api/health'))).status, 204);
+    assert.equal(opened(), undefined, 'the store was never opened');
+    assert.equal(scheduled(), undefined, 'nothing scheduled');
+
+    // A participant's request opens the store and checks; this hub has no Workshop room yet, so nothing is posted.
+    const [sender] = authenticate(new Request('http://hub.test/api/messages', { headers: { Authorization: `Bearer ${env.ANA_TOKEN}` } }));
+    assert.equal(sender, 'ana');
+    assert.ok(opened(), 'the store is opened');
+    await scheduled();
+    const store = (await opened())!;
+    assert.deepEqual(await notices(store), []);
+    // With the room, the next instance's first participant request posts the notice.
+    await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'ana' });
+    resetDeployNoticeForTests();
+    authenticate(new Request('http://hub.test/api/messages', { headers: { Authorization: `Bearer ${env.SCOUT_TOKEN}` } }));
+    await scheduled();
+    assert.deepEqual(await notices(store), ['Playground now on a1b2c3d']);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    delete g.__collabHubStore;
+  }
 });

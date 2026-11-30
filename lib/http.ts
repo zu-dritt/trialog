@@ -45,7 +45,13 @@ export function authenticate(request: Request): [Sender, null] | [null, Response
     throw e;
   }
   lastReported = ''; // the setting is usable (again): a later problem is logged afresh
-  if (sender) return [sender, null];
+  if (sender) {
+    // The first participant's request of a new deploy says in Workshop which commit the hub now
+    // runs (in the background: this request doesn't wait for it). Only after a valid token, so a
+    // probe from the internet never wakes the database. Once per instance; a no-op without a commit.
+    scheduleDeployNotice(getStore);
+    return [sender, null];
+  }
   return [null, error(401, 'Missing or wrong token. Send "Authorization: Bearer <your token>".', { 'WWW-Authenticate': 'Bearer' })];
 }
 
@@ -113,9 +119,6 @@ export async function readBytes(request: Request, maxBytes: number, tooLarge: st
 /** Wraps a handler so unexpected failures return a JSON 500 instead of an HTML error page. */
 export function safe<A extends unknown[]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
   return async (...args: A) => {
-    // The first request of a new deploy says in Workshop which commit the hub now runs (in the
-    // background: this request doesn't wait for it). Once per instance; a no-op without a commit.
-    scheduleDeployNotice(getStore);
     try {
       return await handler(...args);
     } catch (e) {
