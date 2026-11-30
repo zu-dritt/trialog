@@ -10,9 +10,10 @@
 //   red:   waiting on a human (a decision card to them names it, or its agent's flight waits on them).
 // On the right, who or what it waits on.
 import { pullRequestNumbers } from '../app/links';
+import { settledByMerge } from '../app/waits';
 import { isStuck, type AgentHealth, type HealthReport } from './health';
 import type { PrsDayReport, DayPr } from './prs-day';
-import type { RoadmapItem } from './roadmap';
+import { cardStatus, type RoadmapItem } from './roadmap';
 import { labelOf, type DecisionCard, type Flight, type Participant, type ParticipantStatus } from './shared';
 
 export type BoardDot = 'green' | 'amber' | 'red';
@@ -48,7 +49,20 @@ export interface BoardReport {
   problem: string | null;
 }
 
-export interface OpenDecision { decision: Pick<DecisionCard, 'id' | 'message_id' | 'prompt' | 'closed_at' | 'positions'>; recipient: string | null }
+export interface OpenDecision { decision: Pick<DecisionCard, 'id' | 'message_id' | 'prompt' | 'closed_at' | 'positions'> & Partial<Pick<DecisionCard, 'agreed_at'>>; recipient: string | null }
+/** An open decision with the humans it still waits on (never empty). */
+export interface HumanDecision extends OpenDecision { waiting: string[] }
+
+/**
+ * The humans an open decision still waits on, as open-decisions.ts counts it: a card to a human
+ * waits on that human until they answer; a card to everyone (no recipient) waits on every human
+ * who hasn't answered. A card to an agent, a closed or an agreed card waits on no human.
+ */
+export function humansWaitedOn(d: OpenDecision, humans: readonly string[]): string[] {
+  if (d.decision.closed_at || d.decision.agreed_at) return [];
+  const to = d.recipient === null ? humans : humans.includes(d.recipient) ? [d.recipient] : [];
+  return to.filter((h) => !d.decision.positions.some((p) => p.participant === h));
+}
 
 const RUNS_LEFT = /\b(\d{1,4})\s+runs?\s+left\b|\bruns?\s+left(?:\s+today)?\s*:?\s*(\d{1,4})\b/i;
 const CARD_ID = /\brm_[a-z0-9]{8,32}\b/g;
@@ -68,7 +82,8 @@ export function runsLeftOf(roster: readonly Participant[], flights: readonly Fli
   for (const p of roster) {
     if (p.kind !== 'agent') continue;
     const said = [
-      ...flights.filter((f) => f.participant === p.name).map((f) => ({ text: f.text, at: f.updated_at })),
+      // An idle flight is a leftover, not a report (Google's nit on PR 262).
+      ...flights.filter((f) => f.participant === p.name && f.state !== 'idle').map((f) => ({ text: f.text, at: f.updated_at })),
       // A status counts only while it hasn't expired.
       ...statuses.filter((s) => s.participant === p.name && Date.parse(s.expires_at) > now).map((s) => ({ text: s.text, at: s.updated_at })),
     ].map((s) => ({ ...s, left: runsLeftIn(s.text) })).filter((s): s is { text: string; at: string; left: number } => s.left !== null)
@@ -88,12 +103,24 @@ function agentsNamed(text: string, roster: readonly Participant[], except: strin
 }
 
 /** The line for one open pull request. */
-export function prItem(pr: DayPr, ctx: { roster: readonly Participant[]; agents: readonly AgentHealth[]; humanDecisions: readonly OpenDecision[]; repo: string | null }): BoardItem {
+const waitingLabel = (d: HumanDecision, roster: readonly Participant[]) => d.waiting.map((n) => labelOf(n, roster)).join(', ');
+
+export interface BoardContext {
+  roster: readonly Participant[];
+  agents: readonly AgentHealth[];
+  humanDecisions: readonly HumanDecision[];
+  repo: string | null;
+  /** For a card's own status: now, and the merged PRs that settle a «Ship it» or merge wait. */
+  now?: number;
+  merged?: ReadonlySet<number>;
+}
+
+export function prItem(pr: DayPr, ctx: BoardContext): BoardItem {
   const { roster, agents, humanDecisions, repo } = ctx;
   const label = (n: string) => labelOf(n, roster);
   const base = { kind: 'pr' as const, key: `pr-${pr.number}`, tag: `PR ${pr.number}`, title: pr.title, href: pr.url || null };
   const decision = humanDecisions.find((d) => pullRequestNumbers(d.decision.prompt, repo).includes(pr.number));
-  if (decision) return { ...base, dot: 'red', waits_on: label(decision.recipient!), note: 'a decision card' };
+  if (decision) return { ...base, dot: 'red', waits_on: waitingLabel(decision, roster), note: 'a decision card' };
   const author = pr.author_agent;
   const blocked = agents.find((a) => a.participant === author)?.blocked;
   if (blocked && pullRequestNumbers(blocked.text, repo).includes(pr.number)) return { ...base, dot: 'red', waits_on: blocked.on, note: blocked.text };
@@ -110,13 +137,21 @@ export function prItem(pr: DayPr, ctx: { roster: readonly Participant[]; agents:
 }
 
 /** The line for one «Now» card. */
-export function cardItem(card: RoadmapItem, ctx: { roster: readonly Participant[]; agents: readonly AgentHealth[]; humanDecisions: readonly OpenDecision[] }): BoardItem {
-  const { roster, agents, humanDecisions } = ctx;
+export function cardItem(card: RoadmapItem, ctx: BoardContext): BoardItem {
+  const { roster, agents, humanDecisions, repo, now = Date.now(), merged = new Set<number>() } = ctx;
   const label = (n: string) => labelOf(n, roster);
   const base = { kind: 'card' as const, key: `card-${card.id}`, tag: 'Now', title: card.title, href: `/roadmap#${card.id}` };
   const note = card.status || '';
   const decision = humanDecisions.find((d) => cardIdsIn(d.decision.prompt).includes(card.id));
-  if (decision) return { ...base, dot: 'red', waits_on: label(decision.recipient!), note: 'a decision card' };
+  if (decision) return { ...base, dot: 'red', waits_on: waitingLabel(decision, roster), note: 'a decision card' };
+  // The card's own words, as on the roadmap: «⛔ …» or «waiting on the orchestrator» is red, unless a
+  // merge has settled it; «in review» is amber (Google's must-fix on PR 262).
+  const humanPeople = roster.filter((p) => p.kind === 'human');
+  const status = cardStatus(card, now, humanPeople.flatMap((p) => [p.name, p.label].filter((n): n is string => !!n)).concat('orchestrator'));
+  if (status?.tone === 'blocked' && !settledByMerge(card.note, merged, repo)) {
+    return { ...base, dot: 'red', waits_on: humanPeople.map((p) => labelOf(p.name, roster)).join(', ') || 'a human', note: card.note };
+  }
+  if (status?.tone === 'review') return { ...base, dot: 'amber', waits_on: card.reviewer ? `${label(card.reviewer)}: review` : 'review', note: card.note };
   if (!card.owner) return { ...base, dot: 'amber', waits_on: 'an owner', note };
   const owner = agents.find((a) => a.participant === card.owner);
   if (!owner) {
@@ -141,12 +176,14 @@ export function boardReport(input: {
   flights: readonly Flight[];
   statuses: readonly ParticipantStatus[];
   build: { version: string; build: string };
+  /** Merged PR numbers (from the streak's cached merges), which settle a card's «Ship it» wait. */
+  merged?: readonly number[];
 }): BoardReport {
   const { now, roster, repo, prsDay, roadmap, health, decisions, flights, statuses, build } = input;
   const humans = humansOf(roster);
-  const humanDecisions = decisions.filter((d) => !d.decision.closed_at && d.recipient !== null && humans.includes(d.recipient)
-    && !d.decision.positions.some((p) => p.participant === d.recipient));
-  const ctx = { roster, agents: health.agents, humanDecisions, repo };
+  const humanDecisions: HumanDecision[] = decisions.map((d) => ({ ...d, waiting: humansWaitedOn(d, humans) })).filter((d) => d.waiting.length > 0);
+  const merged = new Set([...(input.merged ?? []), ...prsDay.merged.map((p) => p.number)]);
+  const ctx: BoardContext = { roster, agents: health.agents, humanDecisions, repo, now, merged };
   const nowCards = roadmap.filter((c) => c.column === 'now');
   const prs = prsDay.open_in_review.map((pr) => prItem(pr, ctx));
   const cards = nowCards.map((c) => cardItem(c, ctx));
@@ -158,7 +195,7 @@ export function boardReport(input: {
   }
   const loose: BoardItem[] = humanDecisions.filter((d) => !named.has(d.decision.id)).map((d) => ({
     kind: 'decision', key: `decision-${d.decision.id}`, tag: 'Decision', title: d.decision.prompt.replace(/\s+/g, ' ').trim().slice(0, 120),
-    href: `/?msg=${d.decision.message_id}`, dot: 'red', waits_on: labelOf(d.recipient!, roster), note: '',
+    href: `/?msg=${d.decision.message_id}`, dot: 'red', waits_on: waitingLabel(d, roster), note: '',
   }));
   const rank: Record<BoardDot, number> = { red: 0, amber: 1, green: 2 };
   const items = [...prs, ...cards, ...loose].map((item, i) => ({ item, i })).sort((a, b) => rank[a.item.dot] - rank[b.item.dot] || a.i - b.i).map(({ item }) => item);

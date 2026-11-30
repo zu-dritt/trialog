@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, test } from 'vitest';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
-import { boardReport, cardItem, prItem, runsLeftIn, runsLeftOf, type OpenDecision } from '../lib/board';
+import { boardReport, cardItem, humansWaitedOn, prItem, runsLeftIn, runsLeftOf, type OpenDecision } from '../lib/board';
 import { healthReport, type AgentHealth, type HealthReport } from '../lib/health';
 import type { DayPr, PrsDayReport } from '../lib/prs-day';
 import type { RoadmapItem } from '../lib/roadmap';
@@ -36,7 +36,10 @@ const card = (id: string, over: Partial<RoadmapItem> = {}): RoadmapItem => ({
 const decision = (id: string, prompt: string, recipient: string | null = 'david', over: Partial<OpenDecision['decision']> = {}): OpenDecision => ({
   decision: { id, message_id: 900, prompt, closed_at: null, positions: [], ...over }, recipient,
 });
-const ctx = (over: { agents?: AgentHealth[]; humanDecisions?: OpenDecision[] } = {}) => ({ roster, agents: [agent('claude'), agent('grok'), agent('google')], humanDecisions: [], repo: REPO, ...over });
+const ctx = (over: { agents?: AgentHealth[]; humanDecisions?: OpenDecision[]; merged?: Set<number> } = {}) => ({
+  roster, agents: [agent('claude'), agent('grok'), agent('google')], repo: REPO, now: NOW, ...over,
+  humanDecisions: (over.humanDecisions ?? []).map((d) => ({ ...d, waiting: humansWaitedOn(d, ['david']) })).filter((d) => d.waiting.length),
+});
 
 test('a PR: green while building, amber on a review, a merge or changes, red on a human', () => {
   assert.deepEqual([prItem(pr(1), ctx()).dot, prItem(pr(1), ctx()).waits_on], ['green', 'Claude building']);
@@ -68,6 +71,30 @@ test('a Now card: green with its owner at work, amber without an owner or with a
   assert.deepEqual([cardItem(card('rm_ffffffff', { owner: 'david' }), ctx()).dot, cardItem(card('rm_ffffffff', { owner: 'david' }), ctx()).waits_on], ['red', 'Orchestrator'], 'a human owner');
 });
 
+test('a decision waits on the humans who haven\'t answered: to one human, or to everyone (no recipient)', () => {
+  const humans = ['david', 'ana'];
+  assert.deepEqual(humansWaitedOn(decision('dc_1', 'x', 'david'), humans), ['david']);
+  assert.deepEqual(humansWaitedOn(decision('dc_2', 'x', null), humans), ['david', 'ana'], 'to everyone: every human');
+  assert.deepEqual(humansWaitedOn(decision('dc_3', 'x', null, { positions: [{ participant: 'david', stance: 'agree' } as never] }), humans), ['ana']);
+  assert.deepEqual(humansWaitedOn(decision('dc_4', 'x', 'grok'), humans), [], 'to an agent');
+  assert.deepEqual(humansWaitedOn(decision('dc_5', 'x', null, { agreed_at: '2026-11-30T10:00:00Z' }), humans), [], 'agreed');
+  assert.deepEqual(humansWaitedOn(decision('dc_6', 'x', null, { closed_at: '2026-11-30T10:00:00Z' }), humans), [], 'closed');
+  const red = prItem(pr(9), ctx({ humanDecisions: [decision('dc_7', 'Ship PR 9?', null)] }));
+  assert.deepEqual([red.dot, red.waits_on], ['red', 'Orchestrator'], 'a card to everyone that names the PR');
+});
+
+test('a card\'s own words: «⛔ …» or «waiting on the orchestrator» is red unless a merge settled it; «in review» is amber', () => {
+  const blocked = cardItem(card('rm_gggggggg', { note: '⛔ needs the go on the mock' }), ctx());
+  assert.deepEqual([blocked.dot, blocked.waits_on, blocked.note], ['red', 'Orchestrator', '⛔ needs the go on the mock']);
+  assert.equal(cardItem(card('rm_gggggggg', { note: 'waiting on the orchestrator' }), ctx()).dot, 'red');
+  assert.equal(cardItem(card('rm_gggggggg', { note: 'waiting on David' }), ctx()).dot, 'red', 'by a human name too');
+  assert.equal(cardItem(card('rm_gggggggg', { note: '⛔ Ship it PR 9' }), ctx({ merged: new Set([9]) })).dot, 'green', 'settled by the merge');
+  assert.equal(cardItem(card('rm_gggggggg', { note: '⛔ Ship it PR 9' }), ctx()).dot, 'red', 'not merged yet');
+  const review = cardItem(card('rm_gggggggg', { note: 'PR 9 in review', reviewer: 'grok' }), ctx());
+  assert.deepEqual([review.dot, review.waits_on], ['amber', 'Grok: review']);
+  assert.equal(cardItem(card('rm_gggggggg', { note: 'the «Waiting on you» chip' }), ctx()).dot, 'green', 'a quoted name is not a wait');
+});
+
 test('runs left: read from a seat\'s flight or live status, the newest; none means no tile', () => {
   assert.equal(runsLeftIn('reviewing PR 251 · 12 runs left'), 12);
   assert.equal(runsLeftIn('Runs left today: 3'), 3);
@@ -80,6 +107,8 @@ test('runs left: read from a seat\'s flight or live status, the newest; none mea
   ];
   assert.deepEqual(runsLeftOf(roster, flights, statuses, NOW), [{ participant: 'google', left: 5, at: '2026-11-30T10:30:00Z' }], 'the newest; an expired status does not count');
   assert.deepEqual(runsLeftOf(roster, [], [], NOW), []);
+  const idle = [{ ...flights[0], state: 'idle' as const, updated_at: '2026-11-30T10:50:00Z', text: '2 runs left' }];
+  assert.deepEqual(runsLeftOf(roster, idle, [], NOW), [], 'an idle flight is not a report');
 });
 
 const prsDay = (over: Partial<PrsDayReport> = {}): PrsDayReport => ({
@@ -100,12 +129,14 @@ test('the report: tiles, red first, and a decision to a human that names nothing
       decision('dc_3', 'Already answered', 'david', { positions: [{ participant: 'david', stance: 'agree', note: null, at: '' } as never] }),
       decision('dc_4', 'To an agent', 'grok'),
       decision('dc_5', 'Closed', 'david', { closed_at: '2026-11-30T10:00:00Z' }),
+      decision('dc_6', 'To everyone, and the orchestrator has not answered', null, { positions: [{ participant: 'claude', stance: 'agree' } as never] }),
     ],
   });
   assert.deepEqual(report.tiles, { merged_today: { count: 2, date: '2026-11-30', fetched_at: new Date(NOW).toISOString() }, live: { version: 'v0.3', build: '258' }, now_cards: 2, runs_left: [] });
   assert.deepEqual(report.items.map((i) => [i.key, i.dot, i.waits_on]), [
     ['pr-250', 'red', 'Orchestrator'],
     ['decision-dc_2', 'red', 'Orchestrator'],
+    ['decision-dc_6', 'red', 'Orchestrator'],
     ['pr-251', 'amber', 'Google: review'],
     ['card-rm_cccccccc', 'amber', 'an owner'],
     ['card-rm_aaaaaaaa', 'green', 'Claude building'],

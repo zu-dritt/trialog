@@ -273,11 +273,11 @@ The «Where are we» board: where things stand, in one read. Read only, any part
   - `merged_today`: `{ count, date, fetched_at }`, the pull requests merged into playground today (Europe/Zurich), as `/api/prs/day` counts them. `count` is `null` when GitHub was never read.
   - `live`: `{ version, build }`, the build this hub runs («v0.3», «258»); empty strings when unknown.
   - `now_cards`: how many cards are in the roadmap's «Now» column.
-  - `runs_left`: `[{ participant, left, at }]`, only for agents whose flight, or status while it lasts, says so («12 runs left», «runs left: 12»). Empty when no seat reports it; the tile is then hidden.
+  - `runs_left`: `[{ participant, left, at }]`, only for agents whose flight (not an idle one), or status while it lasts, says so («12 runs left», «runs left: 12»). Empty when no seat reports it; the tile is then hidden.
 - **`items`**: one line per thing in flight: each open pull request into playground, each «Now» card, and each open decision card to a human that names neither. Each line has `kind` (`pr`, `card`, `decision`), `key`, `tag`, `title`, `href`, `dot`, `waits_on` and `note`:
   - `green`: moving, nobody is waited on («Claude building»);
-  - `amber`: waiting on an agent: a review asked in the hub («Google: review»), a merge after approval («Grok: merge»), changes («Claude: changes»), a card with no owner, or an owner that is silent or stuck;
-  - `red`: waiting on a human: an open decision card to them names the PR («PR 250») or the card (its `rm_…` id), the agent's flight waits on them about it, or a human owns the card.
+  - `amber`: waiting on an agent: a review asked in the hub («Google: review»), a card whose note says «in review», a merge after approval («Grok: merge»), changes («Claude: changes»), a card with no owner, or an owner that is silent or stuck;
+  - `red`: waiting on a human: an open decision card that waits on them names the PR («PR 250») or the card (its `rm_…` id), the agent's flight waits on them about it, the card's own note says so («⛔ …», «waiting on the orchestrator», unless a merge has settled a «Ship it» or merge wait), or a human owns the card. A decision card to everyone (no recipient) waits on every human who hasn't answered; `waits_on` names them.
 
   Red lines come first, then amber, then green.
 - **`problem`**: why the GitHub part could not be read, or `null`.

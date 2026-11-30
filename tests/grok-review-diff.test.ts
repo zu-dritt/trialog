@@ -147,6 +147,21 @@ describe('saving a public diff for Google', () => {
     expect(note).not.toContain('other/repo');
   });
 
+  it('fetches for a desk seat: a message to it or naming it, not one to google (hub #2447)', async () => {
+    const fetchImpl = mockFetch(async () => ok('diff --git a/x b/x\n'));
+    const note = await reviewDiffNote([
+      msg(5, 'google', 'https://github.com/zu-dritt/trialog/pull/3'),
+      msg(6, 'google-desk-1', 'https://github.com/zu-dritt/trialog/pull/12'),
+      msg(7, 'claude', '@google-desk-1 also https://github.com/zu-dritt/trialog/compare/playground...cursor/foo-b99f'),
+      msg(8, 'claude', '@google-desk-10 not me https://github.com/zu-dritt/trialog/pull/4'),
+    ], { cwd: dir(), fetchImpl, me: 'google-desk-1' });
+    expect(callsOf(fetchImpl).map((call) => call.url)).toEqual([PULL, COMPARE]);
+    expect(note).toContain('read_file reviews/6.diff');
+    expect(note).toContain('read_file reviews/7.diff');
+    expect(note).not.toContain('reviews/5');
+    expect(note).not.toContain('reviews/8');
+  });
+
   it('follows GitHub’s patch-diff hop for this pull and no other redirect', async () => {
     const cwd = dir();
     const fetchImpl = mockFetch(async (url) => (url === PULL ? redirect(PATCH_PULL) : ok('diff --git a/f b/f\n')));

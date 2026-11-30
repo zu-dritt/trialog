@@ -80,7 +80,8 @@ export function ForYouList({ items, onMessage, onVote, objecting: objectingAtSta
     <ol data-for-you-list="" className="m-0 flex list-none flex-col gap-1 p-0">
       {items.map((item) => {
         const icon = item.kind === 'decision' ? '🗳' : item.kind === 'card' ? '🗂' : item.kind === 'silent' ? '💤' : '⏳';
-        const line = <><span aria-hidden="true" className="mr-1.5">{icon}</span>{item.text}</>;
+        // A wait that may be over (lib/for-you.ts, `stale`) says so, muted, as on the strip and Needs me.
+        const line = <><span aria-hidden="true" className="mr-1.5">{icon}</span><span className={item.stale ? 'text-muted' : undefined}>{item.text}</span>{item.stale && <span data-stale="" className="ml-1.5 text-xs text-muted">· maybe stale</span>}</>;
         const cls = `block w-full rounded-md px-2 py-1.5 text-left text-sm text-fg hover:bg-[#2a2f3a] ${TAP}`;
         const votable = Boolean(onVote && item.kind === 'decision' && item.decision);
         const note = objecting === item.key ? objectReason(reason) : null;

@@ -31,6 +31,6 @@ export const GET = safe(async (request: Request) => {
   const decisions = cards.map((decision) => ({ decision, recipient: recipientOf.get(decision.message_id) ?? null }));
   return json(boardReport({
     now, roster: loadRoster().participants, repo: repoOf(process.env.TRIALOG_REPO), prsDay, roadmap, health: health.report,
-    decisions, flights: health.flights, statuses: health.statuses, build: { version: VERSION, build: BUILD_NUMBER },
+    decisions, flights: health.flights, statuses: health.statuses, build: { version: VERSION, build: BUILD_NUMBER }, merged: health.merges.map((m) => m.number),
   }));
 });
