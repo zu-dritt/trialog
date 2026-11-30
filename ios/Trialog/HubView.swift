@@ -42,7 +42,9 @@ struct HubView: UIViewRepresentable {
         #if DEBUG
         view.isInspectable = true
         #endif
-        view.load(URLRequest(url: Self.phoneURL(account.hubURL)))
+        // A tapped push opens its place (Push.open); otherwise the phone page.
+        view.load(URLRequest(url: Push.takePendingOpen() ?? Self.phoneURL(account.hubURL)))
+        context.coordinator.webView = view
         return view
     }
 
@@ -98,11 +100,28 @@ struct HubView: UIViewRepresentable {
         let account: HubAccount
         let onPhonePage: (Bool) -> Void
         private lazy var dictation = Dictation()
+        /// The page, for a tapped push that arrives while it shows.
+        weak var webView: WKWebView?
+        private var opening: NSObjectProtocol?
         /// Set once the phone page was missing, so the hub's own page is never answered with another fallback.
         private var fellBack = false
         init(account: HubAccount, onPhonePage: @escaping (Bool) -> Void) {
             self.account = account
             self.onPhonePage = onPhonePage
+            super.init()
+            opening = NotificationCenter.default.addObserver(forName: .trialogOpen, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.openPending() }
+            }
+        }
+
+        deinit {
+            if let opening { NotificationCenter.default.removeObserver(opening) }
+        }
+
+        /// A push was tapped while the page shows: go there. Without a page, it waits for the next one.
+        func openPending() {
+            guard let webView, let url = Push.takePendingOpen() else { return }
+            webView.load(URLRequest(url: url))
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -184,4 +203,6 @@ struct HubView: UIViewRepresentable {
 extension Notification.Name {
     /// The phone page's «Switch hub…» (app/m), which asks the app to confirm and forget this hub.
     static let trialogSwitchHub = Notification.Name("trialogSwitchHub")
+    /// A tapped push has a place to open (Push.open).
+    static let trialogOpen = Notification.Name("trialogOpen")
 }

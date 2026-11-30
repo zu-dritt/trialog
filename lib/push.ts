@@ -6,6 +6,7 @@ import { apnsForLevel, levelFor, pageLevel, type PageLevel } from './paging';
 import { waitUntil } from '@vercel/functions';
 import type { Flight, Message, Participant, Sender } from './core';
 import { labelOf, type DecisionCard } from './shared';
+import { phoneHref } from './phone';
 import { unquoted, type RoadmapItem } from './roadmap';
 import { loadRoster } from './participants';
 import { messagePreview } from './webhook';
@@ -156,6 +157,20 @@ export function schedulePush(job: Promise<unknown>): void {
   }));
 }
 
+/**
+ * Where a tap on the push opens the phone app (card rm_64834d23d06f4952): the decision, the
+ * message in the chat, the roadmap for a card, else «Needs me» (a wait, the morning list). A path
+ * on this hub, never an address: the app adds its own hub (ios/Trialog/Push.swift, openURL).
+ */
+export function openPath(payload: Record<string, unknown> | undefined): string {
+  const decision = payload?.decision_id;
+  if (typeof decision === 'string') return phoneHref('needs', { kind: 'decision', id: decision }, null);
+  const message = payload?.message_id;
+  if (typeof message === 'number' && Number.isInteger(message) && message > 0) return phoneHref('chat', null, message);
+  if (typeof payload?.roadmap_item_id === 'string') return phoneHref('roadmap', null, null);
+  return phoneHref('needs', null, null);
+}
+
 /** Who caused a push and how loud it asks to be (lib/paging.ts); the hub may turn it down. */
 interface PageCause { level: PageLevel; agent: string }
 
@@ -176,9 +191,10 @@ async function deliverTo(store: Store, humans: readonly Sender[], alert: string,
         env: device.env,
         bundleId: device.bundle_id,
         alert,
-        payload: { ...payload, level },
+        payload: { ...payload, level, open: openPath(payload) },
         interruptionLevel,
         sound,
+        threadId: level,
       });
       if (result.ok) delivered += 1;
       if (!result.ok) console.warn(`[trialog] push to ${name} not delivered: ${pushOutcome(result)} (${device.env}, ${device.bundle_id})`);
