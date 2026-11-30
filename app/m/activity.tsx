@@ -18,7 +18,7 @@ import type { BoardReport } from '../../lib/board';
 const BEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
 const WORD_COLOUR: Record<string, string> = { building: 'var(--color-accent)', reviewing: 'var(--color-accent)', waiting: 'var(--color-bad)', resting: 'var(--color-decision)' };
 
-export function ActivityTab({ api, repo, participants = [], onPaging, onOpenMessage }: { api: ApiFn; repo: string | null; participants?: readonly Participant[]; onPaging: () => void; onOpenMessage?: (id: number) => void }) {
+export function ActivityTab({ api, repo, participants = [], onPaging, onOpenMessage, onOpenTab }: { api: ApiFn; repo: string | null; participants?: readonly Participant[]; onPaging: () => void; onOpenMessage?: (id: number) => void; onOpenTab?: (tab: 'roadmap') => void }) {
   const health = usePoll<HealthReport>(api, '/api/health', 15_000);
   const prs = usePoll<PrsTodayReport>(api, '/api/prs-today', 60_000);
   const causes = usePoll<BreaksByCause>(api, '/api/streak/breaks?days=7', 5 * 60_000);
@@ -33,15 +33,11 @@ export function ActivityTab({ api, repo, participants = [], onPaging, onOpenMess
   return (
     <div className="grid gap-2">
       <Title aside="today">Activity</Title>
-      {/* «Where are we»: the tiles and what's in flight, with who it waits on. A decision opens in the chat; the rest on GitHub or the roadmap. */}
+      {/* «Where are we»: the tiles and what's in flight, with who it waits on. */}
       {board.data ? (
         <div className="rounded-2xl border border-line bg-panel px-3 py-2.5">
-          <BoardView report={board.data} participants={participants}
-            onOpen={(item) => {
-              const msg = item.href ? /^\/\?msg=(\d+)$/.exec(item.href) : null;
-              if (msg && onOpenMessage) onOpenMessage(Number(msg[1]));
-              else if (item.href) window.open(item.href, /^https?:/.test(item.href) ? '_blank' : '_self', 'noopener');
-            }} />
+          {/* A decision opens in the chat, a card in the Roadmap tab, a PR on GitHub. */}
+          <BoardView report={board.data} participants={participants} onOpenMessage={onOpenMessage} onOpenRoadmap={onOpenTab ? () => onOpenTab('roadmap') : undefined} />
         </div>
       ) : null}
       <div className="grid gap-1.5 rounded-2xl border border-line bg-panel px-3 py-2.5">

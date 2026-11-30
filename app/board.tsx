@@ -37,15 +37,29 @@ export function BoardTiles({ report, participants = [] }: { report: BoardReport;
   return (
     <div className="grid grid-cols-2 gap-1.5 min-[480px]:grid-cols-4">
       <Tile name="merged" value={merged.count ?? '–'} label="Merged today" sub={prsTodayAsOf(merged.fetched_at) || undefined} />
-      <Tile name="live" value={live.build || '–'} label="Live on playground" sub={live.build ? `build${live.version ? ` · ${live.version}` : ''}` : live.version || undefined} />
+      <Tile name="live" value={live.build || '–'} label="Live build" sub={live.build ? `build${live.version ? ` · ${live.version}` : ''}` : live.version || undefined} />
       <Tile name="now" value={now} label={now === 1 ? 'Roadmap Now: card' : 'Roadmap Now: cards'} />
       {runs.map((r) => <Tile key={r.participant} name="runs" value={r.left} label={`${labelOf(r.participant, participants)} runs left`} />)}
     </div>
   );
 }
 
+/** Where a line can open in place instead of following its link: a message in the chat, the roadmap tab. */
+export interface BoardOpeners {
+  /** A decision's message, in place (the page's jump, the phone's chat). */
+  onOpenMessage?: (id: number) => void;
+  /** A «Now» card: the phone's Roadmap tab. Without it, the card's link to /roadmap. */
+  onOpenRoadmap?: () => void;
+}
+
+/** The message id of a decision line («/?msg=2410» → 2410), or null. */
+export function messageOf(item: Pick<BoardItem, 'kind' | 'href'>): number | null {
+  const m = item.kind === 'decision' && item.href ? /^\/\?msg=(\d+)$/.exec(item.href) : null;
+  return m ? Number(m[1]) : null;
+}
+
 /** One line: dot, tag, title, and on the right who it waits on. */
-export function BoardLine({ item, onOpen }: { item: BoardItem; onOpen?: (item: BoardItem) => void }) {
+export function BoardLine({ item, onOpenMessage, onOpenRoadmap }: { item: BoardItem } & BoardOpeners) {
   const body = (
     <>
       <Dot dot={item.dot} />
@@ -55,7 +69,9 @@ export function BoardLine({ item, onOpen }: { item: BoardItem; onOpen?: (item: B
     </>
   );
   const cls = 'flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-1 text-left text-[13px] text-fg no-underline hover:bg-line/40';
-  if (onOpen) return <button type="button" data-board-item={item.key} data-dot={item.dot} onClick={() => onOpen(item)} className={`${cls} cursor-pointer border-0 bg-transparent`}>{body}</button>;
+  const msg = messageOf(item);
+  const open = msg !== null && onOpenMessage ? () => onOpenMessage(msg) : item.kind === 'card' && onOpenRoadmap ? onOpenRoadmap : null;
+  if (open) return <button type="button" data-board-item={item.key} data-dot={item.dot} onClick={open} className={`${cls} cursor-pointer border-0 bg-transparent`}>{body}</button>;
   if (item.href) {
     const external = /^https?:/.test(item.href);
     return <a data-board-item={item.key} data-dot={item.dot} href={item.href} className={cls} {...(external ? { target: '_blank', rel: 'noreferrer' } : {})}>{body}</a>;
@@ -72,12 +88,12 @@ export function BoardLegend() {
 }
 
 /** The whole board: tiles, what's in flight, the legend. */
-export function BoardView({ report, participants = [], onOpen }: { report: BoardReport; participants?: readonly Participant[]; onOpen?: (item: BoardItem) => void }) {
+export function BoardView({ report, participants = [], onOpenMessage, onOpenRoadmap }: { report: BoardReport; participants?: readonly Participant[] } & BoardOpeners) {
   return (
     <div className="grid gap-2" data-board="">
       <BoardTiles report={report} participants={participants} />
       {report.items.length
-        ? <div className="grid">{report.items.map((item) => <BoardLine key={item.key} item={item} onOpen={onOpen} />)}</div>
+        ? <div className="grid">{report.items.map((item) => <BoardLine key={item.key} item={item} onOpenMessage={onOpenMessage} onOpenRoadmap={onOpenRoadmap} />)}</div>
         : <p className="m-0 text-[12px] text-muted">Nothing in flight: no open PRs into playground, no «Now» cards.</p>}
       <BoardLegend />
       {report.problem ? <p className="m-0 text-[11px] text-muted">{report.problem}</p> : null}
@@ -110,7 +126,7 @@ export function useBoard(api: ApiFn | null, on = true): { report: BoardReport | 
 }
 
 /** The panel above the message box, like the Guard's. The composer must be `relative`. */
-export function BoardPanel({ id, api, participants, onClose }: { id?: string; api: ApiFn; participants: readonly Participant[]; onClose: () => void }) {
+export function BoardPanel({ id, api, participants, onClose, onOpenMessage }: { id?: string; api: ApiFn; participants: readonly Participant[]; onClose: () => void; onOpenMessage?: (id: number) => void }) {
   const { report, error } = useBoard(api);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -125,25 +141,37 @@ export function BoardPanel({ id, api, participants, onClose }: { id?: string; ap
         <button type="button" onClick={onClose} className="cursor-pointer rounded px-1.5 text-muted hover:text-fg" aria-label="Close the board">✕</button>
       </div>
       {error && <p className="mb-2 text-xs text-bad" role="alert">{error}</p>}
-      {report ? <BoardView report={report} participants={participants} /> : !error ? <p className="m-0 text-xs text-muted">Loading…</p> : null}
+      {report ? <BoardView report={report} participants={participants} onOpenMessage={onOpenMessage} /> : !error ? <p className="m-0 text-xs text-muted">Loading…</p> : null}
     </div>
   );
 }
 
-/** A button around `children` (the «PRs today» chip) that opens and closes the board panel. */
-export function BoardOpener({ api, participants, children }: { api: ApiFn | null; participants: readonly Participant[]; children: ReactNode }) {
+/**
+ * A button around `children` (the «PRs today» chip) that opens and closes the board panel. A press
+ * outside the chip and the panel closes it. A decision line jumps to its message in place
+ * (`onGoToMessage`, as the decision chips do) and closes the panel.
+ */
+export function BoardOpener({ api, participants, onGoToMessage, children }: { api: ApiFn | null; participants: readonly Participant[]; onGoToMessage?: (id: number) => void; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointer = (e: PointerEvent) => { if (!rootRef.current?.contains(e.target as Node | null)) setOpen(false); };
+    document.addEventListener('pointerdown', onPointer);
+    return () => document.removeEventListener('pointerdown', onPointer);
+  }, [open]);
   if (!api) return <>{children}</>;
   const close = () => { setOpen(false); buttonRef.current?.focus(); };
+  const jump = onGoToMessage ? (id: number) => { setOpen(false); onGoToMessage(id); } : undefined;
   return (
-    <span className="contents">
+    <span ref={rootRef} className="contents">
       <button ref={buttonRef} type="button" data-board-opener="" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={panelId}
         title="Where are we: what's merged, what's moving, who it waits on" className="flex-none cursor-pointer rounded-full border-0 bg-transparent p-0">
         {children}
       </button>
-      {open && <BoardPanel id={panelId} api={api} participants={participants} onClose={close} />}
+      {open && <BoardPanel id={panelId} api={api} participants={participants} onClose={close} onOpenMessage={jump} />}
     </span>
   );
 }

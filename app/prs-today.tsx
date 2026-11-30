@@ -30,7 +30,7 @@ export function PrsTodayChip({ count, goal = PRS_TODAY_GOAL, fetchedAt = null }:
 }
 
 /** Fetches GET /api/prs-today and shows the chip when a count is available. A click opens the «Where are we» board. */
-export function PrsTodayChips({ api, participants = [] }: { api: ApiFn | null; participants?: readonly Participant[] }) {
+export function PrsTodayChips({ api, participants = [], onGoToMessage }: { api: ApiFn | null; participants?: readonly Participant[]; onGoToMessage?: (id: number) => void }) {
   const [report, setReport] = useState<PrsTodayReport | null>(null);
 
   useEffect(() => {
@@ -55,7 +55,7 @@ export function PrsTodayChips({ api, participants = [] }: { api: ApiFn | null; p
 
   if (!api || report?.count == null) return null;
   return (
-    <BoardOpener api={api} participants={participants}>
+    <BoardOpener api={api} participants={participants} onGoToMessage={onGoToMessage}>
       <PrsTodayChip count={report.count} goal={report.goal ?? PRS_TODAY_GOAL} fetchedAt={report.fetched_at ?? null} />
     </BoardOpener>
   );
