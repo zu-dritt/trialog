@@ -3,7 +3,7 @@
 import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
-import { CI_WATCH_EVERY_MS, ciWatchSettings, findRedChecks, resetCiWatchForTests, scheduleCiWatch, watchCi, type CiWatchSettings } from '../lib/ci-watch';
+import { CI_WATCH_EVERY_MS, ciWatchSettings, deployFailedText, findFailedDeploy, findRedChecks, resetCiWatchForTests, scheduleCiWatch, watchCi, type CiWatchSettings } from '../lib/ci-watch';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 import { WORKSHOP_ROOM } from '../lib/guard';
 
@@ -118,7 +118,8 @@ test('scheduleCiWatch: at most once every five minutes, in the background; a fai
   await vi.waitFor(() => assert.equal(opened, 1));
   scheduleCiWatch(getStore, settings(), t0 + CI_WATCH_EVERY_MS - 1, gh.impl);
   assert.equal(opened, 1, 'not again within five minutes');
-  await vi.waitFor(() => assert.equal(gh.asked.length, 2));
+  await vi.waitFor(() => assert.equal(gh.asked.length, 3), { timeout: 3000 });
+  assert.match(gh.asked[2], /\/actions\/workflows\/playground-deploy\.yml\/runs\?per_page=1$/, 'and the deploy, in the same round');
 
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
   const down = github([], {}, 503);
@@ -136,7 +137,96 @@ test('scheduleCiWatch asks GitHub first: a round with nothing red never opens th
   const getStore = async () => { opened++; return store; };
   const green = github([{ number: 231, sha: A }], { [A]: [run('Tests, build and type check', 'success')] });
   scheduleCiWatch(getStore, settings(), Date.UTC(2026, 10, 30, 12), green.impl);
-  await vi.waitFor(() => assert.equal(green.asked.length, 2));
+  await vi.waitFor(() => assert.equal(green.asked.length, 3));
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(opened, 0);
+});
+
+// Step 5, «deploy_failed»: the newest run of the Playground deploy workflow.
+const D = 'd'.repeat(40);
+const deployRun = (id: number, conclusion: string | null, status = 'completed', over: Record<string, unknown> = {}) =>
+  ({ id, status, conclusion, head_sha: D, html_url: `https://github.com/${REPO}/actions/runs/${id}`, ...over });
+const steps = (...list: [string, string | null][]) => ({ jobs: [{ name: 'Deploy Playground', steps: list.map(([name, conclusion]) => ({ name, conclusion })) }] });
+
+/** A pretend GitHub with no open pull requests, the deploy workflow's newest run, and that run's jobs. */
+function deploys(runs: unknown[], jobs: Record<number, unknown> = {}, status = 200) {
+  const asked: string[] = [];
+  const impl = (async (url: string) => {
+    asked.push(url);
+    if (status !== 200 && url.includes('/actions/')) return new Response('{}', { status });
+    const u = new URL(url);
+    if (u.pathname.endsWith('/pulls')) return Response.json([]);
+    if (u.pathname.endsWith('/actions/workflows/playground-deploy.yml/runs')) return Response.json({ workflow_runs: runs });
+    const id = Number(/\/actions\/runs\/(\d+)\/jobs$/.exec(u.pathname)?.[1]);
+    return Response.json(jobs[id] ?? { jobs: [] });
+  }) as unknown as typeof fetch;
+  return { impl, asked };
+}
+
+test('deploy: a failed newest run is found with its failing step; running, green and cancelled are not', async () => {
+  const red = deploys([deployRun(501, 'failure')], { 501: steps(['Check out the repository', 'success'], ['Decide whether to deploy', 'success'], ['Deploy to the playground alias', 'failure'], ['Say what was deployed', 'skipped']) });
+  const e = await findFailedDeploy(REPO, red.impl, {});
+  assert.deepEqual(e, { kind: 'deploy_failed', run: 501, sha: D, step: 'Deploy to the playground alias', url: `https://github.com/${REPO}/actions/runs/501` });
+  assert.equal(deployFailedText(e!), `🚨 Playground deploy failed · run 501 · ddddddd · step «Deploy to the playground alias»: https://github.com/${REPO}/actions/runs/501`);
+  assert.deepEqual(red.asked.map((u) => new URL(u).pathname + new URL(u).search), [
+    '/repos/zu-dritt/trialog/actions/workflows/playground-deploy.yml/runs?per_page=1',
+    '/repos/zu-dritt/trialog/actions/runs/501/jobs?per_page=30',
+  ]);
+  await findFailedDeploy(REPO, red.impl, {});
+  assert.equal(red.asked.length, 3, 'a run already looked at: only the runs are asked again, not its jobs');
+
+  resetCiWatchForTests();
+  for (const [run, why] of [[deployRun(502, null, 'in_progress'), 'running'], [deployRun(503, 'success'), 'green'], [deployRun(504, 'cancelled'), 'cancelled'], [deployRun(505, 'skipped'), 'skipped']] as const) {
+    const gh = deploys([run]);
+    assert.equal(await findFailedDeploy(REPO, gh.impl, {}), null, why);
+    assert.ok(!gh.asked.some((u) => u.includes('/jobs')), `${why}: no jobs asked`);
+  }
+  assert.equal(await findFailedDeploy(REPO, deploys([]).impl, {}), null, 'no run yet');
+  assert.equal((await findFailedDeploy(REPO, deploys([deployRun(506, 'timed_out')], { 506: steps(['Deploy', 'timed_out']) }).impl, {}))?.step, 'Deploy', 'a timeout counts');
+});
+
+test('deploy: fields that don\'t pass the guards: no step named, or no notice at all', async () => {
+  const odd = await findFailedDeploy(REPO, deploys([deployRun(601, 'failure')], { 601: steps(['[x](https://evil.example)', 'failure']) }).impl, {});
+  assert.equal(odd?.step, null, 'a step name that could be Markdown is left out');
+  assert.equal(deployFailedText(odd!), `🚨 Playground deploy failed · run 601 · ddddddd: https://github.com/${REPO}/actions/runs/601`);
+  assert.equal((await findFailedDeploy(REPO, deploys([deployRun(602, 'failure')], { 602: { jobs: [] } }).impl, {}))?.step, null, 'no failed step found');
+  assert.equal(await findFailedDeploy(REPO, deploys([deployRun(603, 'failure', 'completed', { html_url: 'https://evil.example/x' })]).impl, {}), null, 'a link out of the repository');
+  assert.equal(await findFailedDeploy(REPO, deploys([deployRun(604, 'failure', 'completed', { head_sha: 'not-a-sha' })]).impl, {}), null);
+  assert.equal(await findFailedDeploy(REPO, deploys([{ ...deployRun(605, 'failure'), id: 'x' }]).impl, {}), null);
+});
+
+test('deploy, both stores: one notice per failed run in the Workshop, never twice; a deploy look that fails doesn\'t stop the red checks', async () => {
+  const sql = createSqlStore(pgliteDb(new PGlite()));
+  await sql.ensure();
+  for (const store of [await withWorkshop(createMemoryStore()), await withWorkshop(sql)]) {
+    resetCiWatchForTests();
+    const gh = deploys([deployRun(12, 'failure')], { 12: steps(['Deploy', 'failure']) });
+    const posted = await watchCi(store, settings(), gh.impl);
+    assert.deepEqual(posted.map((m) => [m.sender, m.room, m.text]), [['hub', WORKSHOP_ROOM, `🚨 Playground deploy failed · run 12 · ddddddd · step «Deploy»: https://github.com/${REPO}/actions/runs/12`]]);
+    resetCiWatchForTests();
+    assert.deepEqual(await watchCi(store, settings(), gh.impl), [], 'a later round (or another instance) posts it no second time');
+    resetCiWatchForTests();
+    const next = await watchCi(store, settings(), deploys([deployRun(123, 'failure')], { 123: steps(['Deploy', 'failure']) }).impl);
+    assert.equal(next.length, 1, 'run 123 is another run than run 12');
+
+    resetCiWatchForTests();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const mixed = github([{ number: 231, sha: A }], { [A]: [run('Tests, build and type check', 'failure', 'completed', 7)] });
+    const both = await watchCi(store, settings(), mixed.impl);
+    assert.deepEqual(both.map((m) => m.text.slice(0, 14)), ['❌ CI red on PR'], 'the pretend GitHub answers no list for the deploy runs: no deploy notice, and the red check is still posted');
+    const gone = await watchCi(store, settings(), deploys([], {}, 404).impl);
+    assert.deepEqual(gone, []);
+    assert.match(String(error.mock.calls.at(-1)?.[1]), /GitHub answered 404/, 'the workflow missing is logged, not thrown');
+    error.mockRestore();
+  }
+});
+
+test('scheduleCiWatch: a failed deploy alone opens the store and posts its notice', async () => {
+  const store = await withWorkshop(createMemoryStore());
+  let opened = 0;
+  const getStore = async () => { opened++; return store; };
+  const gh = deploys([deployRun(77, 'failure')], { 77: steps(['Deploy', 'failure']) });
+  scheduleCiWatch(getStore, settings(), Date.UTC(2026, 10, 30, 13), gh.impl);
+  await vi.waitFor(async () => assert.ok((await store.list({ room: WORKSHOP_ROOM, limit: 10 })).some((m) => m.text.startsWith('🚨 Playground deploy failed · run 77 · '))));
+  assert.equal(opened, 1);
 });
