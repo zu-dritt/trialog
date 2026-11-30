@@ -4,17 +4,19 @@
 // messages of Main, and a message bar like a messenger's: + for images, the text field, then send
 // (or the microphone, once voice messages land). Who the message is for sits right above, one tap
 // to change. + opens a sheet: Camera, Photos, Files; picked images sit above the bar until sent.
-// Polls can be voted on in place. A link to one message (/m?msg=42) scrolls to it and marks it.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// Polls can be voted on in place. A link to one message (/m?msg=42) scrolls to it and marks it; one
+// older than the latest messages is loaded from there on and shown above them. «Link» on a message
+// copies the hub's link to it (/?msg=42).
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Message } from '../../lib/core';
 import type { Attachment, Participant } from '../../lib/shared';
 import { MAIN_ROOM, MAX_ATTACHMENTS_PER_MESSAGE, labelOf } from '../../lib/shared';
-import { BUBBLE_MAX_CHARS, bubbleIsCut, bubbleText, focusIn, hubMessageHref, imageProblem, mergeMessages, uploadFailed } from '../../lib/phone';
+import { BUBBLE_MAX_CHARS, bubbleIsCut, bubbleText, focusIn, hubMessageHref, imageProblem, mergeMessages, messageLink, uploadFailed, withOlderPage } from '../../lib/phone';
 import type { Poll } from '../../lib/shared';
 import { withPolls } from '../polls';
 import { Lightbox, uploadRequest, useImageLoader, viewedAttachment, type Viewed } from '../attachments';
-import { colourOf, haptic, Notice, Title, type ApiFn } from './ui';
+import { colourOf, copyText, haptic, Notice, Title, type ApiFn } from './ui';
 
 /** How many messages the first load brings; later polls bring what is new. */
 const LIMIT = 40;
@@ -77,7 +79,24 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
   const files = useRef<HTMLInputElement>(null);
   const others = participants.filter((p) => p.name !== me);
   const label = useMemo(() => new Map(participants.map((p) => [p.name, labelOf(p.name, participants)])), [participants]);
-  const where = focusIn(messages, focus, loaded);
+  // A linked message older than the latest: the page from it on, loaded once per link (missing: not
+  // in Main, e.g. in another room, or gone; the full hub takes it from there).
+  const [older, setOlder] = useState<{ focus: number; status: 'loading' | 'found' | 'missing'; list: Message[]; full: boolean } | null>(null);
+  const inLatest = focus !== null && messages.some((m) => m.id === focus);
+  const olderHere = older !== null && older.focus === focus;
+  const shown = olderHere && older.status === 'found' ? withOlderPage(older.list, messages, older.full) : { list: messages, gapBefore: null };
+  const where = focusIn(shown.list, focus, loaded && (inLatest || (olderHere && older.status !== 'loading')));
+  // «Link» on a message: «Copied» (or «Not copied») on that one for a moment.
+  const [linked, setLinked] = useState<{ id: number; ok: boolean } | null>(null);
+  const linkTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(linkTimer.current), []);
+  const copyLink = async (id: number) => {
+    const ok = await copyText(messageLink(window.location.origin, id));
+    if (ok) haptic('light');
+    setLinked({ id, ok });
+    clearTimeout(linkTimer.current);
+    linkTimer.current = setTimeout(() => setLinked(null), 1500);
+  };
 
   // The latest messages, then every few seconds whatever is new, while the page is in view.
   useEffect(() => {
@@ -102,6 +121,25 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
     document.addEventListener('visibilitychange', onVisible);
     return () => { alive = false; clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
   }, [api, reload]);
+
+  // Once per link: the ref, not the state, says it was asked for, so setting «loading» doesn't cancel
+  // the request it starts. An answer for a link that is no longer the one shown is dropped.
+  const askedFor = useRef<number | null>(null);
+  const focusNow = useRef(focus);
+  focusNow.current = focus;
+  useEffect(() => {
+    if (!loaded || focus === null || inLatest || askedFor.current === focus) return;
+    askedFor.current = focus;
+    setOlder({ focus, status: 'loading', list: [], full: false });
+    void (async () => {
+      let next: { focus: number; status: 'found' | 'missing'; list: Message[]; full: boolean } = { focus, status: 'missing', list: [], full: false };
+      try {
+        const { messages: got, polls = [] } = (await (await api(`/api/messages?room=${MAIN_ROOM}&since=${focus - 1}&limit=${LIMIT}&polls=1`)).json()) as { messages: Message[]; polls?: Poll[] };
+        if (got.some((m) => m.id === focus)) next = { focus, status: 'found', list: withPolls(got, polls), full: got.length >= LIMIT };
+      } catch { /* missing: the full hub takes it from there */ }
+      if (focusNow.current === focus) setOlder(next);
+    })();
+  }, [api, loaded, focus, inLatest]);
 
   // Scrolling: to a linked message once, when it is there; otherwise to the end, while the reader is
   // at the end (new messages and images that finish loading keep them there).
@@ -137,6 +175,7 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
         : await api(`/api/polls/${encodeURIComponent(m.poll.id)}/vote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ option }) });
       const { poll } = (await res.json()) as { poll: Message['poll'] };
       setMessages((list) => list.map((x) => (x.id === m.id ? { ...x, poll } : x)));
+      setOlder((o) => (o ? { ...o, list: o.list.map((x) => (x.id === m.id ? { ...x, poll } : x)) } : o));
       setActionError('');
       haptic('light');
     } catch (e) { setActionError(e instanceof Error ? e.message : String(e)); }
@@ -205,22 +244,26 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
       </div>
       {where === 'elsewhere' && focus ? (
         <p role="status" className="mx-3 mt-1 mb-0 rounded-xl border border-line px-3 py-2 text-[12.5px] text-muted">
-          #{focus} isn't among the latest {LIMIT} messages of Main. <a href={hubMessageHref(focus)} className="text-accent">Open #{focus} on the full hub →</a>
+          #{focus} isn't in Main here (it may be in another room). <a href={hubMessageHref(focus)} className="text-accent">Open #{focus} on the full hub →</a>
         </p>
       ) : null}
       <ol ref={listRef} onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < AT_END_PX; }}
         className="m-0 grid flex-1 list-none content-start gap-2 overflow-y-auto px-3 py-2">
         {loaded && !messages.length ? <li className="text-center text-[13px] text-muted">No messages yet. Say hello.</li> : null}
-        {messages.map((m) => {
+        {shown.list.map((m) => {
           const mine = m.sender === me;
           const full = expanded.has(m.id);
           const text = bubbleText(m, BUBBLE_MAX_CHARS, full);
           const cut = bubbleIsCut(m);
           const decisionId = m.decision?.id;
           return (
-            <li key={m.id} data-id={m.id} className={`grid max-w-[88%] gap-0.5 ${mine ? 'justify-self-end' : ''} ${focus === m.id ? 'rounded-2xl ring-2 ring-accent ring-offset-2 ring-offset-bg' : ''}`}>
+            <Fragment key={m.id}>
+            {shown.gapBefore === m.id ? <li role="separator" className="py-1 text-center text-[11.5px] text-muted">Newer messages</li> : null}
+            <li data-id={m.id} className={`grid max-w-[88%] gap-0.5 ${mine ? 'justify-self-end' : ''} ${focus === m.id ? 'rounded-2xl ring-2 ring-accent ring-offset-2 ring-offset-bg' : ''}`}>
               <span className={`text-[11px] text-muted ${mine ? 'text-right' : ''}`}>
-                {mine ? 'You' : label.get(m.sender) ?? m.sender}{m.recipient ? ` → ${m.recipient === me ? 'you' : label.get(m.recipient) ?? m.recipient}` : ''} · {time(m.created_at)} · #{m.id}
+                {mine ? 'You' : label.get(m.sender) ?? m.sender}{m.recipient ? ` → ${m.recipient === me ? 'you' : label.get(m.recipient) ?? m.recipient}` : ''} · {time(m.created_at)} · #{m.id} ·{' '}
+                <button type="button" onClick={() => void copyLink(m.id)} aria-label={linked?.id === m.id ? (linked.ok ? `Link to message #${m.id} copied` : `Could not copy the link to message #${m.id}`) : `Copy a link to message #${m.id}`}
+                  className="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-accent">{linked?.id === m.id ? (linked.ok ? 'Copied' : 'Not copied') : 'Link'}</button>
               </span>
               {text.trim() ? (
                 <div className={`whitespace-pre-wrap break-words rounded-2xl border px-3 py-2 text-[14px] ${mine ? 'border-accent bg-accent text-bg' : 'border-line bg-panel'}`}
@@ -260,6 +303,7 @@ export function Chat({ api, token, me, participants, focus, onUnauthorized, draf
               ) : null}
               {m.attachments.map((a, i) => <Img key={a.id} load={load} a={a} onLoad={pinToEnd} onOpen={() => void openImages(m, i)} />)}
             </li>
+            </Fragment>
           );
         })}
       </ol>
