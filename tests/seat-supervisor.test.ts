@@ -1,9 +1,10 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseConfig, seatEnvironment, type SupervisorConfig } from '../connectors/supervisor/config.ts';
 import { Ledger, take, today } from '../connectors/supervisor/ledger.ts';
+import { jobFromEvents } from '../connectors/supervisor/page.ts';
 import { Supervisor } from '../connectors/supervisor/supervisor.ts';
 
 const STANDIN = resolve('tests/fixtures/supervisor-seat-standin.mjs');
@@ -156,4 +157,46 @@ describe('the supervisor, with stand-in seats', () => {
     expect(sup.status()).toMatchObject({ used: 2, cap: 2, chf: 2 });
     expect(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).used).toEqual({ google: 1, 'google-desk-1': 1 });
   });
+
+  it('serves the page only with its key, shows the job, and stops and cancels from it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'supervisor-'));
+    sup = new Supervisor(config(dir, 5), { seatCommand: () => ({ command: process.execPath, args: [STANDIN] }) });
+    await sup.start();
+    const pageUrl = readFileSync(join(dir, 'page.url'), 'utf8').trim();
+    expect(pageUrl).toBe(sup.pageUrl);
+    const pageKey = new URL(pageUrl).searchParams.get('k')!;
+    const budgetKey = readFileSync(join(dir, 'budget.key'), 'utf8').trim();
+    const base = `http://127.0.0.1:${sup.port}`;
+    expect((await fetch(`${base}/`)).status).toBe(403);
+    const page = await fetch(pageUrl);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(await page.text()).toContain('Seats on this Mac');
+    expect((await fetch(`${base}/status`)).status).toBe(403);
+    // The seats' budget key does not open the page.
+    expect((await fetch(`${base}/status`, { headers: { 'X-Page-Key': budgetKey } })).status).toBe(403);
+    const status = async () => (await fetch(`${base}/status`, { headers: { 'X-Page-Key': pageKey } })).json();
+    const seat = async (name: string) => ((await status()).seats as { name: string; state: string; job: { ids: number[] | null; lastIds: number[] | null } }[]).find((s) => s.name === name)!;
+    await until(() => sup!.status().seats[0].consoleUrl !== null);
+    appendFileSync(join(dir, 'seats', 'google', 'events.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), kind: 'turn', ids: [2399] })}\n`);
+    expect((await seat('google')).job.ids).toEqual([2399]);
+    const post = (path: string) => fetch(`${base}${path}`, { method: 'POST', headers: { 'X-Page-Key': pageKey } });
+    expect(await (await post('/seats/google/cancel')).json()).toEqual({ ok: true });
+    expect((await seat('google')).job).toMatchObject({ ids: null, lastIds: [2399] });
+    expect((await post('/seats/nobody/stop')).status).toBe(404);
+    expect((await post('/seats/google/explode')).status).toBe(404);
+    expect(await (await post('/seats/google/stop')).json()).toEqual({ ok: true });
+    expect((await seat('google')).state).toBe('stopped');
+  });
 });
+
+describe('job now, from a seat log', () => {
+  it('shows the open turn, the last finished one, and forgets a turn cut by a restart', () => {
+    const line = (kind: string, ids?: number[], at = '2026-11-30T12:00:00Z') => JSON.stringify({ at, kind, ids });
+    expect(jobFromEvents('')).toEqual({ ids: null, since: null, lastIds: null, lastAt: null });
+    expect(jobFromEvents([line('turn', [1]), line('done', [1], '2026-11-30T12:01:00Z'), line('turn', [2, 3])].join('\n')))
+      .toEqual({ ids: [2, 3], since: '2026-11-30T12:00:00Z', lastIds: [1], lastAt: '2026-11-30T12:01:00Z' });
+    expect(jobFromEvents([line('turn', [4]), 'not json', line('up')].join('\n')).ids).toBeNull();
+  });
+});
+

@@ -13,7 +13,8 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
 - **Restarts.** A seat that exits is started again after 1 s, 2 s, 4 s … at most 30 s; one that stayed up a minute starts again from 1 s.
 - **Shared daily cap.** One ledger, `<stateDir>/ledger.json`, counts runs per seat for the local day. A restart keeps it. A seat asks `POST /budget` with the key from `<stateDir>/budget.key` (new each start, mode 600) before each run: `200` runs, `429` means the shared cap is reached. Each seat's own `runsPerDay` applies as well. With no answer a seat starts no run (`GROK_BUDGET_URL` in `connectors/grok/README.md`).
 - **Tokens.** The supervisor never reads a hub token; each seat reads its own file.
-- **Not in this step:** the page to follow along (next PR), the launchd plist and install steps, and streaming seat events to the hub (card rm_ac379545cfc4dc3f).
+- **Page.** `http://127.0.0.1:<port>/?k=<page key>`, written to `<stateDir>/page.url` (mode 600) at each start: all seats' runs today against the shared cap and ≈ CHF, and per seat its state, the turn it is on (from its `events.jsonl`), runs today, and Stop, Restart, Cancel turn, Open console. The page key is its own: the seats' budget key does not open it. It refreshes every 3 s. Reach it on the Mac itself, or through Screen Sharing; it does not listen on the network.
+- **Not in this step:** the launchd plist and install steps, and streaming seat events to the hub so everyone follows in Trialog (card rm_ac379545cfc4dc3f).
 
 ## Config
 

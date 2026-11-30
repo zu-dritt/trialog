@@ -1,0 +1,110 @@
+// The supervisor's page: one place to follow every seat (David, 12:5x: «a web server I can
+// connect to, to follow along»). 127.0.0.1 only, behind its own key (not the budget key the seats
+// hold, so a seat cannot stop another). The page shows each seat's state, the job it is on, its
+// runs today and ≈ CHF, and has Stop, Restart, Cancel turn and Open console.
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
+
+/** What a seat is doing, from the tail of its events.jsonl. */
+export interface JobNow {
+  /** Message ids of the running turn, or null when no turn runs. */
+  ids: number[] | null;
+  since: string | null;
+  /** The last finished turn, for «last: #n at hh:mm». */
+  lastIds: number[] | null;
+  lastAt: string | null;
+}
+
+/** Reads the last turn and whether it finished. Pure over the text of the log. */
+export function jobFromEvents(text: string): JobNow {
+  let open: { ids: number[]; at: string } | null = null;
+  let last: { ids: number[]; at: string } | null = null;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let e: { kind?: unknown; ids?: unknown; at?: unknown };
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const ids = Array.isArray(e.ids) ? e.ids.filter((n): n is number => Number.isInteger(n)) : [];
+    const at = typeof e.at === 'string' ? e.at : '';
+    if (e.kind === 'turn') open = { ids, at };
+    else if (e.kind === 'done' && open) {
+      last = { ids: open.ids, at };
+      open = null;
+    } else if (e.kind === 'up' || e.kind === 'agent') {
+      // A restart ends whatever turn was open in the log.
+      open = null;
+    }
+  }
+  return { ids: open?.ids ?? null, since: open?.at ?? null, lastIds: last?.ids ?? null, lastAt: last?.at ?? null };
+}
+
+/** The last `bytes` of a file, starting at a line. Empty when the file is missing. */
+export function tail(path: string, bytes = 64 * 1024): string {
+  let fd: number | null = null;
+  try {
+    const size = statSync(path).size;
+    const start = Math.max(0, size - bytes);
+    const buffer = Buffer.alloc(size - start);
+    fd = openSync(path, 'r');
+    readSync(fd, buffer, 0, buffer.length, start);
+    const text = buffer.toString('utf8');
+    return start > 0 ? text.slice(text.indexOf('\n') + 1) : text;
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+export const PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Seats</title>
+<style>
+body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:24px;color:#1f2937;background:#fbfaf7}
+h1{font-size:20px;font-weight:600;margin:0 0 4px}.sub{color:#6b7280;margin:0 0 16px}
+table{border-collapse:collapse;width:100%;max-width:980px;background:#fff;border:1px solid #e5e7eb;border-radius:10px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #f1f1ef;vertical-align:top}th{font-weight:600;color:#374151}
+.up{color:#15803d}.working{color:#c2410c}.restarting,.starting{color:#b45309}.stopped{color:#6b7280}
+button{font:inherit;font-size:13px;padding:3px 9px;margin:0 4px 4px 0;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer}
+button:hover{background:#f3f4f6}.bar{height:6px;background:#e5e7eb;border-radius:3px;max-width:980px;margin:6px 0 18px}
+.bar>div{height:6px;border-radius:3px;background:#0f766e}.err{color:#b91c1c}
+</style></head><body>
+<h1>Seats on this Mac</h1><p class="sub" id="sum">loading…</p><div class="bar"><div id="fill" style="width:0"></div></div>
+<table><thead><tr><th>Seat</th><th>State</th><th>Job now</th><th>Runs today</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+<p class="sub" id="msg"></p>
+<script>
+const key = new URLSearchParams(location.search).get('k') || '';
+history.replaceState(null, '', location.pathname);
+const H = { 'X-Page-Key': key };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const hm = (iso) => iso ? new Date(iso).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+async function act(name, what) {
+  const r = await fetch('/seats/' + encodeURIComponent(name) + '/' + what, { method: 'POST', headers: H });
+  document.getElementById('msg').textContent = r.ok ? name + ': ' + what + ' sent' : name + ': ' + what + ' refused (' + r.status + ')';
+  load();
+}
+async function load() {
+  const r = await fetch('/status', { headers: H });
+  if (!r.ok) { document.getElementById('sum').innerHTML = '<span class="err">The page key was refused. Open the address the supervisor wrote to page.url.</span>'; return; }
+  const s = await r.json();
+  document.getElementById('sum').textContent = 'All seats: ' + s.used + ' of ' + s.cap + ' runs today · ≈ CHF ' + s.chf.toFixed(2) + ' · day ' + s.day;
+  document.getElementById('fill').style.width = Math.min(100, s.cap ? 100 * s.used / s.cap : 0) + '%';
+  document.getElementById('rows').innerHTML = s.seats.map((x) => {
+    const state = x.job.ids ? 'working' : x.state;
+    const job = x.job.ids ? 'turn on #' + x.job.ids.join(', #') + ' since ' + hm(x.job.since)
+      : x.job.lastIds ? '<span class="stopped">last: #' + x.job.lastIds.join(', #') + ' at ' + hm(x.job.lastAt) + '</span>' : '–';
+    const name = esc(x.name);
+    return '<tr><td><b>' + name + '</b><br><span class="stopped">' + esc(x.model) + '</span></td>'
+      + '<td class="' + state + '">' + state + (x.restarts ? '<br><span class="stopped">' + x.restarts + ' restarts</span>' : '') + '</td>'
+      + '<td>' + job + '</td><td>' + x.runsToday + ' / ' + x.runsPerDay + '</td><td>'
+      + (x.state === 'stopped' ? '' : '<button onclick="act(\\'' + name + '\\',\\'stop\\')">Stop</button>')
+      + '<button onclick="act(\\'' + name + '\\',\\'restart\\')">Restart</button>'
+      + (x.job.ids ? '<button onclick="act(\\'' + name + '\\',\\'cancel\\')">Cancel turn</button>' : '')
+      + (x.consoleUrl ? '<button onclick="window.open(\\'' + esc(x.consoleUrl) + '\\',\\'_blank\\',\\'noopener\\')">Open console</button>' : '')
+      + '</td></tr>';
+  }).join('');
+}
+load(); setInterval(load, 3000);
+</script></body></html>`;
