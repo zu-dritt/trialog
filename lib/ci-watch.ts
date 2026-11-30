@@ -24,7 +24,7 @@ import type { Store } from './store';
 export const CI_WATCH_EVERY_MS = 5 * 60_000;
 /** At most this many open pull requests are looked at per round (the most recently updated). */
 export const CI_WATCH_MAX_PRS = 30;
-const FAILED = new Set(['failure', 'timed_out']);
+const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
 
 export interface CiWatchSettings { on: boolean; repo: string | null; base: string; room: string }
 
@@ -58,12 +58,14 @@ export async function openPulls(repo: string, base: string, fetchImpl: typeof fe
     .map((r) => ({ number: r.number as number, sha: r.head!.sha as string }));
 }
 
-/** A commit's check runs; null when some are still running. */
+/** A commit's check runs; null when some are still running, or none have started yet (a fresh push). */
 async function finishedRuns(repo: string, sha: string, fetchImpl: typeof fetch, headers: Record<string, string>): Promise<Run[] | null> {
   const body = (await getJson(`https://api.github.com/repos/${repo}/commits/${sha}/check-runs?per_page=100`, fetchImpl, headers)) as { check_runs?: unknown };
   const runs = (Array.isArray(body?.check_runs) ? body.check_runs : []) as Partial<Run>[];
   const clean = runs.filter((r): r is Run => typeof r.name === 'string' && typeof r.status === 'string' && typeof r.html_url === 'string');
-  return clean.some((r) => r.status !== 'completed') ? null : clean;
+  // No runs yet is not «all finished»: right after a push GitHub lists none, and remembering that
+  // would hide the checks that start a moment later.
+  return clean.length === 0 || clean.some((r) => r.status !== 'completed') ? null : clean;
 }
 
 /**
@@ -90,33 +92,41 @@ export async function findRedChecks(repo: string, base: string, fetchImpl: typeo
   return events;
 }
 
-/** One round: finds the red checks and posts a notice for each one not posted yet. The new notices. */
-export async function watchCi(store: Store, settings: CiWatchSettings = ciWatchSettings(), fetchImpl: typeof fetch = fetch): Promise<Message[]> {
-  if (!settings.on || !settings.repo) return [];
+/** Posts a notice for each red check not posted yet. The new notices. */
+export async function postRedChecks(store: Store, events: readonly CiFailedEvent[], room: string): Promise<Message[]> {
   const posted: Message[] = [];
-  for (const e of await findRedChecks(settings.repo, settings.base, fetchImpl)) {
-    const m = await postEvent(store, e, settings.room);
+  for (const e of events) {
+    const m = await postEvent(store, e, room);
     if (m) posted.push(m);
   }
   return posted;
+}
+
+/** One round: finds the red checks and posts a notice for each one not posted yet. The new notices. */
+export async function watchCi(store: Store, settings: CiWatchSettings = ciWatchSettings(), fetchImpl: typeof fetch = fetch): Promise<Message[]> {
+  if (!settings.on || !settings.repo) return [];
+  return postRedChecks(store, await findRedChecks(settings.repo, settings.base, fetchImpl), settings.room);
 }
 
 const instance = globalThis as unknown as { __trialogCiWatch?: { at: number; job: Promise<unknown> | null } };
 
 /**
  * On a participant's request (lib/http.ts): one round in the background (waitUntil) when the last
- * one is at least five minutes old. A failure (GitHub's limit, the database asleep) is logged and
- * waits for the next five minutes, so a GitHub outage doesn't turn into a request per call.
+ * one is at least five minutes old. GitHub is asked first, and the store is
+ * opened only when there is something red to post. A failure (GitHub's limit, the database asleep)
+ * is logged and waits for the next five minutes, so a GitHub outage doesn't turn into a request per call.
  */
 export function scheduleCiWatch(getStore: () => Promise<Store>, given?: CiWatchSettings, now = Date.now(), fetchImpl: typeof fetch = fetch): void {
   const last = instance.__trialogCiWatch;
   if (last && (last.job || now - last.at < CI_WATCH_EVERY_MS)) return;
   const settings = given ?? ciWatchSettings();
-  if (!settings.on) return;
+  const repo = settings.repo;
+  if (!settings.on || !repo) return;
   const state: { at: number; job: Promise<unknown> | null } = { at: now, job: null };
   instance.__trialogCiWatch = state;
-  state.job = getStore()
-    .then((store) => watchCi(store, settings, fetchImpl))
+  // GitHub first: a round with nothing red (most of them) never opens the database.
+  state.job = findRedChecks(repo, settings.base, fetchImpl)
+    .then(async (events) => (events.length ? postRedChecks(await getStore(), events, settings.room) : []))
     .catch((e: unknown) => console.error('[trialog] CI watch failed:', e instanceof Error ? e.message : String(e)))
     .finally(() => { state.job = null; });
   waitUntil(state.job);

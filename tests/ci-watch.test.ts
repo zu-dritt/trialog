@@ -58,6 +58,21 @@ test('only completed red checks count; a commit still running waits; a settled c
   assert.equal(gh.asked.length, 4 + 2, 'the second round asks for the pull requests and only the commit still running');
 });
 
+test('a fresh push with no check runs yet is not settled: its checks are asked for again, and a red one is found', async () => {
+  const checks: Record<string, unknown[]> = { [A]: [] };
+  const gh = github([{ number: 231, sha: A }], checks);
+  assert.deepEqual(await findRedChecks(REPO, 'playground', gh.impl, {}), []);
+  checks[A] = [run('Tests, build and type check', 'failure', 'completed', 5)];
+  const later = await findRedChecks(REPO, 'playground', gh.impl, {});
+  assert.deepEqual(later.map((e) => [e.pr, e.check]), [[231, 'Tests, build and type check']]);
+  assert.equal(gh.asked.filter((u) => u.includes('/check-runs')).length, 2, 'the empty commit was asked again');
+});
+
+test('a check that failed to start counts as red; cancelled, skipped and neutral do not', async () => {
+  const gh = github([{ number: 240, sha: B }], { [B]: [run('Tests, build and type check', 'startup_failure', 'completed', 3), run('Lint', 'cancelled'), run('Docs', 'skipped'), run('Notes', 'neutral')] });
+  assert.deepEqual((await findRedChecks(REPO, 'playground', gh.impl, {})).map((e) => e.check), ['Tests, build and type check']);
+});
+
 test('GitHub out of reach or at its limit is an error, said plainly', async () => {
   await assert.rejects(findRedChecks(REPO, 'playground', github([], {}, 403).impl, {}), /hourly limit/);
   await assert.rejects(findRedChecks(REPO, 'playground', github([], {}, 502).impl, {}), /GitHub answered 502/);
@@ -112,4 +127,16 @@ test('scheduleCiWatch: at most once every five minutes, in the background; a fai
   assert.match(String(error.mock.calls[0][1]), /GitHub answered 503/);
   scheduleCiWatch(getStore, settings(), t0 + CI_WATCH_EVERY_MS + 1000, down.impl);
   assert.equal(down.asked.length, 1, 'an outage is not asked again before the next five minutes');
+  assert.equal(opened, 1, 'GitHub down: the store was not opened');
+});
+
+test('scheduleCiWatch asks GitHub first: a round with nothing red never opens the store', async () => {
+  const store = await withWorkshop(createMemoryStore());
+  let opened = 0;
+  const getStore = async () => { opened++; return store; };
+  const green = github([{ number: 231, sha: A }], { [A]: [run('Tests, build and type check', 'success')] });
+  scheduleCiWatch(getStore, settings(), Date.UTC(2026, 10, 30, 12), green.impl);
+  await vi.waitFor(() => assert.equal(green.asked.length, 2));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(opened, 0);
 });
