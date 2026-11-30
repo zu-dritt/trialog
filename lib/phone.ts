@@ -265,3 +265,27 @@ export function tidyMarks(raw: string, tidied: string): { text: string; changed:
 export function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
+
+/** When a message was written, for a result list: «09:41» today, «29 Nov, 09:41» (the year too when it is not this one) otherwise. */
+export function whenLabel(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return time;
+  const date = d.toLocaleDateString([], { day: 'numeric', month: 'short', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+  return `${date}, ${time}`;
+}
+
+/** What the browser's speech recognition said went wrong, in words for the screen; null when it is nothing to show. */
+export function speechProblem(code: string): string | null {
+  if (code === 'aborted') return null; // we stopped it ourselves
+  if (code === 'no-speech') return "Didn't hear anything. Tap Start speaking and try again.";
+  if (code === 'not-allowed' || code === 'service-not-allowed') return 'The microphone is off for this page.';
+  return `Speech stopped: ${code}`;
+}
+
+/** What a tidy answer is worth: nothing (empty), no change (same words, ignoring spacing and case) or a real change. */
+export function tidyOutcome(raw: string, tidied: string): 'empty' | 'same' | 'changed' {
+  const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!tidied.trim()) return 'empty';
+  return norm(raw) === norm(tidied) ? 'same' : 'changed';
+}

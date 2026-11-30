@@ -6,7 +6,7 @@
 // when speaking stops (it is a small model and only reads), but sending always waits for you.
 import { useEffect, useRef, useState } from 'react';
 import type { Message } from '../../lib/core';
-import { clock, tidyMarks } from '../../lib/phone';
+import { clock, tidyMarks, tidyOutcome } from '../../lib/phone';
 import { useSpeech } from './speech';
 import { Btn, Card, Notice, Sheet, haptic, usePoll, type ApiFn } from './ui';
 
@@ -61,7 +61,10 @@ export function VoiceScreen({ api, to, toLabel, hints, onClose, onSent, onLeave,
       const res = await api('/api/tidy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
       const out = ((await res.json()) as { text: string }).text;
       // An answer for older text (you spoke on meanwhile) is dropped.
-      if (rawRef.current === text) setTidied(out);
+      if (rawRef.current !== text) return;
+      // Nothing came back: keep your words as they are, and say so.
+      if (tidyOutcome(text, out) === 'empty') setError('Tidy sent nothing back, so your words stay as you said them.');
+      else setTidied(out);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(''); }
   };
 
@@ -81,6 +84,7 @@ export function VoiceScreen({ api, to, toLabel, hints, onClose, onSent, onLeave,
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(''); }
   };
 
+  const same = tidied !== null && tidyOutcome(raw, tidied) === 'same';
   const bars = [8, 14, 22, 30, 18, 26, 34, 20, 12, 24, 32, 16, 28, 10, 20, 30, 14, 22, 8, 18];
   return (
     <Sheet title={`To ${toLabel}`} onClose={onClose} aside={speech.listening ? clock(seconds) : ''}>
@@ -105,9 +109,9 @@ export function VoiceScreen({ api, to, toLabel, hints, onClose, onSent, onLeave,
           <div className="flex gap-1.5">
             <Btn primary disabled={!!busy} onClick={() => void send(tidied)}>Send</Btn>
             <Btn onClick={() => { setEdit(tidied); setEditing(true); }}>Edit</Btn>
-            <Btn disabled={!!busy} onClick={() => void send(raw)}>Send as spoken</Btn>
+            {same ? null : <Btn disabled={!!busy} onClick={() => void send(raw)}>Send as spoken</Btn>}
           </div>
-          <p className="m-0 text-[11.5px] text-muted">Tidying fixes words and order, never the meaning. Highlights show what it made exact.</p>
+          <p className="m-0 text-[11.5px] text-muted">{same ? 'Nothing to tidy: this is what you said.' : 'Tidying fixes words and order, never the meaning. Highlights show what it made exact.'}</p>
         </div>
       ) : (
         <Card>
@@ -123,7 +127,7 @@ export function VoiceScreen({ api, to, toLabel, hints, onClose, onSent, onLeave,
           ) : (
             <div className="flex gap-1.5">
               {tidyInfo.data?.available ? <Btn primary disabled={!raw.trim() || !!busy} onClick={() => void tidy()}>{busy === 'tidy' ? 'Tidying…' : '✨ Tidy'}</Btn> : null}
-              <Btn disabled={!raw.trim() || !!busy} onClick={() => void send(raw)}>Send</Btn>
+              <Btn primary={!tidyInfo.data?.available} disabled={!raw.trim() || !!busy} onClick={() => void send(raw)}>Send</Btn>
             </div>
           )}
           {tidyInfo.data && !tidyInfo.data.available ? <p className="m-0 text-[11.5px] text-muted">Tidy is off on this hub (no model key), so this sends your words as they are.</p> : null}

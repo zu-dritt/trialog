@@ -8,8 +8,8 @@
 // PR 133, 09:48». The numbers come from GET /api/health (lib/health.ts); nothing is stored for them.
 import { useEffect, useId, useRef, useState } from 'react';
 import { FlightText, flightAge } from './flight';
-import { REPO, pullRequestUrl } from './links';
-import { heartbeatOf, type AgentHealth, type Heartbeat, type HealthReport } from '../lib/health';
+import { REPO, messageHref, pullRequestUrl } from './links';
+import { heartbeatOf, isStuck, type AgentHealth, type Heartbeat, type HealthReport } from '../lib/health';
 import { colorOf, labelOf, type Participant } from '../lib/shared';
 
 /** How often the chips ask GET /api/health (the flight strip asks every 15 s too). */
@@ -42,10 +42,16 @@ export function detailLine(agent: AgentHealth, label: string, format: (iso: stri
   return [label, doing, merge].join(' · ');
 }
 
-/** The chip's look: heartbeat colour, emoji and word, and whether it is red. */
-export function chipLook(agent: AgentHealth, ageMs: number | null): { heartbeat: Heartbeat; emoji: string; word: string; blocked: boolean } {
+/** «woken 10:04, nothing since»: a wake-up the agent let pass (lib/missed-wake.ts). */
+export function missedWakeLine(wake: NonNullable<AgentHealth['missed_wake']>, format: (iso: string) => string = timeOf): string {
+  return `woken ${format(wake.woken_at)}, nothing since`;
+}
+
+/** The chip's look: heartbeat colour, emoji and word, and whether it is red. Blocked on a human wins over stuck. */
+export function chipLook(agent: AgentHealth, ageMs: number | null): { heartbeat: Heartbeat; emoji: string; word: string; blocked: boolean; stuck: boolean } {
   const blocked = agent.blocked !== null;
-  return { heartbeat: heartbeatOf(ageMs), emoji: blocked ? '⛔' : agent.emoji, word: blocked ? 'blocked' : agent.word, blocked };
+  const stuck = isStuck(agent);
+  return { heartbeat: heartbeatOf(ageMs), emoji: blocked ? '⛔' : stuck ? '💤' : agent.emoji, word: blocked ? 'blocked' : stuck ? 'stuck' : agent.word, blocked, stuck };
 }
 
 export function HealthChip({ agent, ageMs, participants }: { agent: AgentHealth; ageMs: number | null; participants: readonly Participant[] }) {
@@ -64,7 +70,7 @@ export function HealthChip({ agent, ageMs, participants }: { agent: AgentHealth;
   }, [open]);
   const color = look.blocked ? BLOCKED_COLOR : colorOf(agent.participant, participants);
   return (
-    <span ref={ref} data-health={agent.participant} data-heartbeat={look.heartbeat} data-blocked={look.blocked ? '' : undefined} className="group relative inline-flex flex-none max-sm:static">
+    <span ref={ref} data-health={agent.participant} data-heartbeat={look.heartbeat} data-blocked={look.blocked ? '' : undefined} data-stuck={look.stuck ? '' : undefined} className="group relative inline-flex flex-none max-sm:static">
       <button
         type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-describedby={tipId}
         aria-label={`${label}: ${look.word}, ${heardText(ageMs)}`}
@@ -95,6 +101,11 @@ export function HealthChip({ agent, ageMs, participants }: { agent: AgentHealth;
               ? <>last merge: {REPO ? <a href={pullRequestUrl(REPO, agent.last_merge.pr)} target="_blank" rel="noopener noreferrer" className="underline decoration-dotted underline-offset-2">PR {agent.last_merge.pr}</a> : `PR ${agent.last_merge.pr}`}, {timeOf(agent.last_merge.merged_at)}</>
               : 'no merge of its own yet'}
           </p>
+          {agent.missed_wake && (
+            <p className="m-0 mt-1 font-semibold text-[#d29922]" data-missed-wake="">
+              💤 {missedWakeLine(agent.missed_wake)} · <a href={messageHref(agent.missed_wake.message_id)} className="underline decoration-dotted underline-offset-2">#{agent.missed_wake.message_id}</a>
+            </p>
+          )}
           {agent.blocked && <p className="m-0 mt-1 font-semibold text-[#ff7b72]" data-blocked-on="">Blocked on {agent.blocked.on}: <FlightText text={agent.blocked.text} /></p>}
         </div>
       </div>

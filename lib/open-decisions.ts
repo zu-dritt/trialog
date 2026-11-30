@@ -91,3 +91,59 @@ export function promptPreview(prompt: string, max = 80): string {
   const chars = [...line];
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : line;
 }
+
+/**
+ * Who a decision waits on (card rm_d36777da110d89b2, after decision #1839 read as «waiting for
+ * everyone» when only the orchestrator's answer counted). The same rule as the server
+ * (decisionShouldMarkAgreed, canRecordDecisionPosition): a card addressed to a human needs that
+ * one answer, and only they can answer; the others can weigh in in the thread. A card to an agent
+ * or to all needs everyone. Seen from `me`:
+ * - `you`: your answer is missing («Waiting on you only», or «Waiting on you, and Grok»);
+ * - `others`: only others' answers are missing («Waiting on Grok, Google — nothing for you yet»);
+ * - `objected`: every needed answer is in, and someone objected («All in · Grok objected», amber);
+ * - `all-in`: every needed answer is in, none objecting («All in»).
+ * The banner adds «· Grok objected» when anyone objected.
+ */
+export interface DecisionWaiting {
+  tone: 'you' | 'others' | 'objected' | 'all-in';
+  /** Whose answers count, in roster order. */
+  needed: string[];
+  /** Who isn't needed: on a card to a human, the others (they can weigh in in the thread). */
+  optional: string[];
+  /** Needed and not answered yet. */
+  missing: string[];
+  /** Anyone (needed or not) who objected. */
+  objected: string[];
+  banner: string;
+  footer: string;
+}
+
+const names = (list: readonly string[], me: Sender | null, participants: readonly Participant[]): string =>
+  list.map((n) => (n === me ? 'you' : labelOf(n, participants))).join(', ');
+
+export function decisionWaiting(
+  card: Pick<DecisionCard, 'positions'>,
+  recipient: Sender | null,
+  participants: readonly Participant[],
+  me: Sender | null,
+): DecisionWaiting {
+  const roster = participants.length ? participants.map((p) => p.name) : [...new Set(card.positions.map((p) => p.participant))];
+  // Only a human addressee narrows it: the server marks a card to an agent agreed only when everyone agrees.
+  const human = recipient && participants.some((p) => p.name === recipient && p.kind === 'human') ? recipient : null;
+  const needed = human ? [human] : roster;
+  const optional = roster.filter((n) => !needed.includes(n));
+  const answered = new Set(card.positions.map((p) => p.participant));
+  const missing = needed.filter((n) => !answered.has(n));
+  const objected = [...roster, ...card.positions.map((p) => p.participant)]
+    .filter((n, i, all) => all.indexOf(n) === i && card.positions.some((p) => p.participant === n && p.stance === 'object'));
+  const tone = me !== null && missing.includes(me) ? 'you' : missing.length ? 'others' : objected.length ? 'objected' : 'all-in';
+  const rest = missing.filter((n) => n !== me);
+  const head = tone === 'you' ? (rest.length ? `Waiting on you, and ${names(rest, me, participants)}` : 'Waiting on you only')
+    : tone === 'others' ? `Waiting on ${names(missing, me, participants)} — nothing for you yet`
+      : 'All in';
+  const banner = objected.length ? `${head} · ${names(objected, me, participants)} objected` : head;
+  const footer = !human ? "Everyone's answer counts."
+    : human === me ? 'Only your answer decides. Others can weigh in in the thread.'
+      : `Only ${labelOf(human, participants)}'s answer decides. Others can weigh in in the thread.`;
+  return { tone, needed, optional, missing, objected, banner, footer };
+}

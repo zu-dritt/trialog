@@ -11,6 +11,7 @@ import { labelOf } from '../../lib/shared';
 import { MAIN_ROOM } from '../../lib/core';
 import { isDecision } from '../../lib/decision';
 import { MAX_SEARCH_WORDS, SEARCH_LIMIT } from '../../lib/search';
+import { whenLabel } from '../../lib/phone';
 import { useSpeech } from './speech';
 import { Notice, Sheet, type ApiFn } from './ui';
 
@@ -45,14 +46,17 @@ export function SearchScreen({ api, participants, onClose, onOpenMessage }: {
   const speech = useSpeech(spoken, setSpoken);
   // Only a query that came from speech says «spoken»; typing in the box clears it.
   const [fromSpeech, setFromSpeech] = useState(false);
+  const [heard, setHeard] = useState('');
 
   // A spoken question becomes the words and the agent chip once speaking stops.
   useEffect(() => {
     if (speech.listening || !spoken) return;
     const parsed = spokenQuery(spoken, names);
+    // A new question replaces the last one's words and agent chip, so an old chip doesn't narrow it silently.
     setQ(parsed.words);
     setFromSpeech(true);
-    if (parsed.from) setFrom(parsed.from);
+    setFrom(parsed.from);
+    setHeard(parsed.words || parsed.from ? '' : "Didn't catch what to search for. Tap the mic and try again.");
   }, [speech.listening]);
 
   useEffect(() => {
@@ -88,7 +92,7 @@ export function SearchScreen({ api, participants, onClose, onOpenMessage }: {
     <Sheet title="Search" onClose={onClose} aside={fromSpeech ? '🎙 spoken' : ''}>
       <div className="flex items-center gap-2 rounded-xl border border-accent bg-panel px-2.5">
         <span aria-hidden="true">🔎</span>
-        <input aria-label="Search the messages" autoFocus value={speech.listening ? spoken : q} onChange={(e) => { setQ(e.target.value); setFromSpeech(false); }} placeholder="Words, or ask by voice"
+        <input aria-label="Search the messages" autoFocus value={speech.listening ? spoken : q} onChange={(e) => { setQ(e.target.value); setFromSpeech(false); setHeard(''); }} placeholder="Words, or ask by voice"
           className="min-h-11 flex-1 border-0 bg-transparent text-[16px] text-fg outline-none" />
         {speech.available ? <button type="button" aria-label={speech.listening ? 'Stop' : 'Ask by voice'} onClick={() => { if (!speech.listening) { setSpoken(''); setFromSpeech(false); } speech.toggle(); }} className="min-h-9 cursor-pointer border-0 bg-transparent text-[17px]">{speech.listening ? '■' : '🎙'}</button> : null}
       </div>
@@ -98,14 +102,15 @@ export function SearchScreen({ api, participants, onClose, onOpenMessage }: {
         <button type="button" aria-pressed={only === 'decisions'} className={chip(only === 'decisions')} onClick={() => setOnly(only === 'decisions' ? null : 'decisions')}>Decisions</button>
         <button type="button" aria-pressed={only === 'today'} className={chip(only === 'today')} onClick={() => setOnly(only === 'today' ? null : 'today')}>Today</button>
       </div>
-      <Notice text={error || speech.error} />
+      <Notice text={error || speech.error || heard} />
+      {!hits && !error && !speech.error && !heard ? <p className="m-0 text-[13px] text-muted">Type words, ask by voice, or tap an agent to see their latest messages.</p> : null}
       {hits && !shown.length ? <p className="m-0 text-[13px] text-muted">No message matches{from ? ` from ${names.find((n) => n.name === from)?.label}` : ''}{narrowed ? ` among the latest ${SEARCH_LIMIT}` : ''}.</p> : null}
       {hits && shown.length > 0 && narrowed ? <p className="m-0 text-[11.5px] text-muted">Showing these among the latest {SEARCH_LIMIT} {words.length ? 'matches' : 'messages'}; older ones are not searched.</p> : null}
       {shown.map((m) => (
         <button key={m.id} type="button" onClick={() => onOpenMessage(m.id)} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel px-3 py-2 text-left text-[13px] text-fg">
           <span className="flex justify-between text-[11px] text-muted">
             <span>#{m.id}{m.room !== MAIN_ROOM ? ` · ${m.room}` : ''} · {names.find((n) => n.name === m.sender)?.label ?? m.sender}{m.recipient ? ` → ${names.find((n) => n.name === m.recipient)?.label ?? m.recipient}` : ''}</span>
-            <span>{new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+            <span>{whenLabel(m.created_at)}</span>
           </span>
           <span className="line-clamp-3"><Highlight text={m.text} words={words} /></span>
         </button>

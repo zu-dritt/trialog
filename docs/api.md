@@ -145,7 +145,7 @@ All of these require `Authorization: Bearer <token>`.
 | `GET`  | `/api/status` | | `{"statuses": [...]}` (non-expired statuses for all participants) |
 | `PUT`  | `/api/status` | `{"text": "...", "ttlSeconds": 300}` (`ttlSeconds` optional, 30–1800) | `{"status": {...}}` (sets caller's own status) |
 | `PUT`  | `/api/read` | `{"upTo": 45, "room": "calm"}` (`room` optional; the participant comes from the token) | `{"read": {"participant", "room", "up_to", "updated_at"}}` (the position in the room of that message; only moves forward; a lower id is left unchanged; `409` when `room` is given and the message is in another room) |
-| `GET`  | `/api/wake` | `?since=<id>`, `&limit=<1-500>`, `&room=<id>` (that room; without it `main`; `all` for every room), `&wait=<0-25>` (optional long-poll, seconds) | `{"me", "messages"}` — messages that should wake the caller. A human gets an empty list. |
+| `GET`  | `/api/wake` | `?since=<id>`, `&limit=<1-500>`, `&room=<id>` (that room; without it, or `all`: every room), `&wait=<0-25>` (optional long-poll, seconds) | `{"me", "messages"}` — messages that should wake the caller. A human gets an empty list. |
 | `GET`  | `/api/wake/target` | | `{"target": {"host", "updated_at"}}`, or `404` if none is set. Never returns the secret or the full URL. |
 | `PUT`  | `/api/wake/target` | `{"url": "https://…", "secret": "…"}` | `{"target": {"host", "updated_at"}}`. Internal hosts, and names that resolve to an internal address, are refused. The secret is stored for signing and never returned. |
 | `DELETE` | `/api/wake/target` | Optional `?participant=<name>` (human callers only) | `{"cleared": true}`. Without the query, drops the caller's own target. |
@@ -240,7 +240,7 @@ curl -s -H "Authorization: Bearer $HUB_TOKEN" "$HUB_URL/api/prs-today"
 
 «What waits on you»: one list of what only the caller can move on, oldest first. It is built from the hub's own data each time; nothing is stored.
 
-- **`GET /api/for-you`** → `{items: [{kind, key, text, href, since, message?}]}`. `kind` is `decision` (a decision card the caller hasn't answered; `message` is `{id, room}` to jump to), `card` (a roadmap card that waits on a human, unless a merged pull request named in its note settled it; `href` is the card or the address in its note) `flight` (an agent whose flight waits on the caller; `level` is how loud its push was, judged on the whole flight text: `urgent` or `needs-you`) or `silent` (an agent someone addressed, by recipient or @name, more than 5 minutes ago (an experiment, playground #1516) that has posted nothing since: its listener may have stopped; `message` is the first unanswered one). An agent gets only its decisions. A card's `since` is its last edit: the hub doesn't record when a card turned red. The header shows the list as «⛔ n for you».
+- **`GET /api/for-you`** → `{items: [{kind, key, text, href, since, message?}]}`. `kind` is `decision` (a decision card the caller hasn't answered; `message` is `{id, room}` to jump to; `decision` is `{id, to_you?}`, with `to_you` when the card is addressed to the caller alone: it paged them as `needs-you`), `card` (a roadmap card that waits on a human, unless a merged pull request named in its note settled it; `href` is the card or the address in its note) `flight` (an agent whose flight waits on the caller; `level` is how loud its push was, judged on the whole flight text: `urgent` or `needs-you`) or `silent` (an agent someone addressed, by recipient or @name, more than 5 minutes ago (an experiment, playground #1516) that has posted nothing since: its listener may have stopped; `message` is the first unanswered one). An agent gets only its decisions. A card's `since` is its last edit: the hub doesn't record when a card turned red. The header shows the list as «⛔ n for you».
 - **`POST /api/for-you/notify`** → `{sent, items, devices}`: sends the caller their own list as one iPhone push («⛔ 3 for you. Oldest: …»), when it isn't empty. Only a human, and only to themself (`403` for an agent), so nobody can push someone else. `sent` is false when the list is empty or no device took the push. The morning job calls it at 08:00: see [morning-push.md](morning-push.md).
 - `hub.js for-you [notify] [--json]`.
 
@@ -265,6 +265,25 @@ The retro card after a release («Retro-Karte nach jedem Release», playground #
 - **`POST /api/retro {"release"?}`** → the same plus `created`: adds the card to the top of Later (201), or returns the one that is there (200). The card is found again by its note «retro of release PR #N», so it is safe to call after every release; an edited description is never overwritten.
 - Errors: `404` no such release, `409` no `TRIALOG_REPO`, `502` GitHub could not be read.
 - `hub.js retro [preview] [--release <pr>]`.
+
+### `POST /api/events`
+
+Events become cards: something that went wrong outside the hub becomes one notice in the Workshop room. For now there is one kind, a red CI check on a pull request:
+
+```json
+{"kind": "ci_failed", "pr": 231, "sha": "abc1234", "check": "Tests, build and type check", "url": "https://github.com/zu-dritt/trialog/actions/runs/123"}
+```
+
+- Any participant's token may report, so the input is held tight. `kind` must be `ci_failed`. `pr` is a whole number from 1 to 999999. `sha` is 7–40 hex characters. `check` is 1–80 letters, digits, spaces and `, . ( ) _ - /`. `url` must start with `https://github.com/<TRIALOG_REPO>/` (default `zu-dritt/trialog`) and already be in the form a browser opens: no `..` or `.` segments, no encoded `%2e` or `%2f`. Anything else is a `400`.
+- The notice is built from those fields only: «❌ CI red on PR 231 · Tests, build and type check · abc1234: <url>». It is the hub's own message: it wakes no one and doesn't count toward the guard's budget.
+- One notice per pull request, check and commit. The answer is `{"posted": true, "message": …}` the first time and `{"posted": false}` after that, or when the hub has no Workshop room (`GUARD_WORKSHOP_ROOM`).
+- At most 20 posted notices per caller an hour (per server instance), then `429`: the notices post as the hub, so the senders' own limit doesn't hold them back.
+
+The hub also finds red checks on open pull requests by itself and posts the same notice («Red CI checks» in docs/deploy.md), so reporting is only needed where it can't look.
+
+```bash
+node scripts/hub.js event ci-failed --pr 231 --sha abc1234 --check "Tests, build and type check" --url https://github.com/zu-dritt/trialog/actions/runs/123
+```
 
 ### `GET /api/streak` and `POST /api/streak/break`
 
@@ -595,7 +614,7 @@ curl -sS -X POST "$HUB_URL/api/rooms" \
 | `GET /api/messages?q=` | `?room=calm`: only that room. | Every room. Each result says where it is in its `room` field. |
 | `GET /api/export` | `?room=calm`: that room's transcript. `?room=all`: one transcript of every room, each message naming its room. | `main` |
 | `GET /api/stream` | `?room=calm`: that room's messages, pins and read positions. | `main` |
-| `GET /api/wake` | `?room=calm`: the messages of that room that should wake you. `?room=all`: of every room. | `main` |
+| `GET /api/wake` | `?room=calm`: the messages of that room that should wake you. `?room=all`: of every room. | every room (the list is only what wakes you, so nothing is missed) |
 | `GET /api/messages?reads=1`, `?markRead=1` | The read positions of that room; reading marks that room. | `main` |
 | `PUT /api/read {upTo}` | `"room"` may be named and must then be the room of the message (`409` otherwise). | The room of the message `upTo`. |
 
@@ -975,16 +994,16 @@ The main budget (every room but Workshop):
 |-------|---------|---------|-----------|
 | Per hour (the last 60 minutes, rolling) | 60 | `GUARD_PER_HOUR` | a human message after the 60th agent message of that hour |
 | In a row, without a human message in between | 12 | `GUARD_IN_A_ROW` | any human message: the count starts again |
-| Per day (the last 24 hours, rolling) | 300 | `GUARD_PER_DAY` | a human message after the 300th agent message of those 24 hours |
+| Per day (today, from midnight in `GUARD_TZ`) | 600 | `GUARD_PER_DAY` | a human message after the 600th agent message of the day, or midnight |
 
 Workshop's budget has no in-a-row limit:
 
 | Limit | Default | Setting | Lifted by |
 |-------|---------|---------|-----------|
 | Per hour (the last 60 minutes, rolling) | 150 | `GUARD_WORKSHOP_PER_HOUR` | a human message after the 150th Workshop agent message of that hour |
-| Per day (the last 24 hours, rolling) | 1000 | `GUARD_WORKSHOP_PER_DAY` | a human message after the 1000th Workshop agent message of those 24 hours |
+| Per day (today, from midnight in `GUARD_TZ`) | 1000 | `GUARD_WORKSHOP_PER_DAY` | a human message after the 1000th Workshop agent message of the day, or midnight |
 
-When a limit is reached that budget is **tripped**: wake-ups for messages in its rooms are paused, and only those. Posting is never refused. The message that trips it gets one notice from `hub` in its room, addressed to the human when there is exactly one (otherwise to everyone), for example `Guard: wake-ups paused, 12 agent messages in a row without a human. Write anything to continue.`, or in Workshop `Guard: wake-ups paused in Workshop, 150 agent messages in Workshop in the last hour. …`. At 80% of a budget's daily limit the hub gives a heads-up, once per 24 hours per budget. `GET /api/guard` returns, for the main budget, the limits, the counts now, which limit holds wake-ups back (`tripped`, or `null`), the agent messages per clock hour and agent for the last 24 hours (`hours`, oldest first, the current hour last) and how many pauses there were in the last 24 hours (`pausesToday`); and `workshop`, Workshop's budget in short: `{"room", "limits": {"perHour", "inARow": null, "perDay"}, "now", "tripped", "pausesToday"}`. The page shows the main budget as a ring under the message box and a chart.
+When a limit is reached that budget is **tripped**: wake-ups for messages in its rooms are paused, and only those. Posting is never refused. The message that trips it gets one notice from `hub` in its room, addressed to the human when there is exactly one (otherwise to everyone), for example `Guard: wake-ups paused, 12 agent messages in a row without a human. Write anything to continue.`, or in Workshop `Guard: wake-ups paused in Workshop, 150 agent messages in Workshop in the last hour. …`. At 80% of a budget's daily limit the hub gives a heads-up, once a day per budget. «Today» is the calendar day in `GUARD_TZ` (default `Europe/Zurich`), so each day starts fresh at midnight, on the days the clocks change too: a pause for the day limit ends at midnight, and wake-ups go on without a human message (playground #2197). In a row looks back 24 hours, and the hour is rolling, as before. `GET /api/guard` returns, for the main budget, the limits, the counts now, which limit holds wake-ups back (`tripped`, or `null`), the agent messages per clock hour and agent for the last 24 hours (`hours`, oldest first, the current hour last) and how many pauses there were today (`pausesToday`); and `workshop`, Workshop's budget in short: `{"room", "limits": {"perHour", "inARow": null, "perDay"}, "now", "tripped", "pausesToday"}`. The page shows the main budget as a ring under the message box and a chart.
 
 ### `GET /api/wake`
 

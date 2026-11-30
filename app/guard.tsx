@@ -35,7 +35,7 @@ export function ringLevel(report: Pick<GuardReport, 'now' | 'limits' | 'tripped'
 export function limitText(limit: GuardLimit, limits: GuardReport['limits']): string {
   if (limit === 'in-a-row') return `${limits.inARow} agent messages in a row without a human`;
   if (limit === 'hour') return `${limits.perHour} agent messages in the last hour`;
-  return `${limits.perDay} agent messages in the last 24 hours`;
+  return `${limits.perDay} agent messages today`;
 }
 
 /** What the ring says to a screen reader and on hover. */
@@ -226,9 +226,9 @@ export function GuardPanel({ id, report, error, participants, onClose, children 
           </p>
           <GuardChart report={report} participants={participants} />
           <div className="mt-3 flex flex-col gap-2">
-            <GuardFigure label="Agent messages, last 24 hours" value={report.now.day} of={report.limits.perDay} />
+            <GuardFigure label="Agent messages today" value={report.now.day} of={report.limits.perDay} />
             <GuardFigure label="In a row without a human" value={report.now.inARow} of={report.limits.inARow} />
-            <GuardFigure label="Pauses, last 24 hours" value={report.pausesToday} />
+            <GuardFigure label="Pauses today" value={report.pausesToday} />
           </div>
           {children}
         </>

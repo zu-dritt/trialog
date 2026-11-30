@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ForYouItem } from '../../lib/for-you';
-import type { HealthReport } from '../../lib/health';
+import { isStuck, type HealthReport } from '../../lib/health';
 import type { PrsTodayReport } from '../../lib/prs-today';
 import type { DecisionListing } from '../../lib/open-decisions';
 import type { Participant, Poll } from '../../lib/shared';
@@ -17,11 +17,14 @@ import type { RoadmapItem } from '../../lib/roadmap';
 import { castVote, objectReason } from '../for-you';
 import { pollsWaitingOn, settledBy, shortAgo, stillWaiting, type Answered } from '../../lib/phone';
 import { Btn, Card, Dot, Notice, Section, Title, haptic, usePoll, type ApiFn } from './ui';
+import { WAITING_TONE } from '../decisions';
 
 /** «Grok · working», «Claude · silent»: an agent's chip at the top. */
-export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'heartbeat'>, label?: string): string {
+export function agentChip(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'heartbeat'> & Partial<Pick<HealthReport['agents'][number], 'missed_wake' | 'blocked'>>, label?: string): string {
   const name = label || `${a.participant[0].toUpperCase()}${a.participant.slice(1)}`;
-  return `${name} · ${a.heartbeat === 'grey' ? 'silent' : a.word}`;
+  // Stuck (a wake-up let pass, lib/missed-wake.ts) says more than silent: the hub knows what it missed.
+  // Waiting on a human wins over stuck, as on the page's chip (isStuck).
+  return `${name} · ${isStuck({ blocked: a.blocked ?? null, missed_wake: a.missed_wake ?? null }) ? 'stuck' : a.heartbeat === 'grey' ? 'silent' : a.word}`;
 }
 
 const HEARTBEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
@@ -94,7 +97,7 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         {(health.data?.agents ?? []).map((a) => (
           <button key={a.participant} type="button" onClick={() => onOpenTab('activity')}
             className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 text-[11.5px] text-fg">
-            <Dot colour={HEARTBEAT[a.heartbeat]} />{agentChip(a, labelOf(a.participant, participants))}
+            <Dot colour={isStuck(a) ? 'var(--color-decision)' : HEARTBEAT[a.heartbeat]} />{agentChip(a, labelOf(a.participant, participants))}
           </button>
         ))}
       </div>
@@ -105,7 +108,7 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
       {blocking.map((item) => {
         const decision = item.decision ? listings.get(item.decision.id) : undefined;
         const pos = decision?.positions ?? [];
-        const from = item.kind === 'decision' ? 'Decision' : item.kind === 'card' ? 'Roadmap card' : 'Waiting';
+        const from = item.kind === 'card' ? 'Roadmap card' : 'Waiting';
         const title = item.text.replace(/^Agree or Object: /, '');
         // Where a tap leads: the decision, the message, the roadmap for a card, an agent's activity for its wait.
         const open = item.decision ? () => onOpenDecision(item.decision!.id)
@@ -116,7 +119,11 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         return (
           <Card key={item.key} tone="block">
             <div className="flex justify-between text-[11.5px] text-muted">
-              <span>{from}{item.message ? ` #${item.message.id}` : ''}</span><span>{shortAgo(now - Date.parse(item.since))}</span>
+              {item.kind === 'decision'
+                // The same red and words as the decision's own banner: only your answer moves it.
+                ? <span data-waiting="you" className={`rounded-full border px-1.5 font-semibold ${WAITING_TONE.you}`}>Your decision{item.message ? ` · #${item.message.id}` : ''}</span>
+                : <span>{from}{item.message ? ` #${item.message.id}` : ''}</span>}
+              <span>{shortAgo(now - Date.parse(item.since))}</span>
             </div>
             {open ? (
               <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] font-semibold text-fg" onClick={open}>{title}</button>

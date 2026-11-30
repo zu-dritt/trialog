@@ -4,18 +4,22 @@
 // target»): on top, today's merges as a line against the target; then one card per agent with what
 // it works on, its state, when it was last heard, and its last merge. GET /api/health and
 // /api/prs-today (which now also says when each merge happened).
-import type { HealthReport } from '../../lib/health';
+import { isStuck, type HealthReport } from '../../lib/health';
 import type { PrsTodayReport } from '../../lib/prs-today';
 import { dayStartIn, sparkPoints } from '../../lib/phone';
 import { Dot, Notice, Title, colourOf, usePoll, type ApiFn } from './ui';
 import { heardText } from '../health';
+import type { Participant } from '../../lib/shared';
+import type { BreaksByCause } from '../../lib/streak-causes';
+import { BreakCausesView } from '../streak-causes';
 
 const BEAT: Record<string, string> = { green: 'var(--color-ok)', amber: 'var(--color-decision)', grey: 'var(--color-muted)' };
 const WORD_COLOUR: Record<string, string> = { building: 'var(--color-accent)', reviewing: 'var(--color-accent)', waiting: 'var(--color-bad)', resting: 'var(--color-decision)' };
 
-export function ActivityTab({ api, repo, onPaging }: { api: ApiFn; repo: string | null; onPaging: () => void }) {
+export function ActivityTab({ api, repo, participants = [], onPaging, onOpenMessage }: { api: ApiFn; repo: string | null; participants?: readonly Participant[]; onPaging: () => void; onOpenMessage?: (id: number) => void }) {
   const health = usePoll<HealthReport>(api, '/api/health', 15_000);
   const prs = usePoll<PrsTodayReport>(api, '/api/prs-today', 60_000);
+  const causes = usePoll<BreaksByCause>(api, '/api/streak/breaks?days=7', 5 * 60_000);
   const now = health.data ? Date.parse(health.data.now) : Date.now();
   // «Today» is the hub's day: from midnight in Europe/Zurich, as /api/prs-today counts it, not the phone's.
   const dayStart = dayStartIn(now, undefined, prs.data?.day || undefined);
@@ -35,18 +39,27 @@ export function ActivityTab({ api, repo, onPaging }: { api: ApiFn; repo: string 
         <span className="text-[12px] text-muted">{count ?? '–'} of {goal || '–'} by {new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
         {prs.data?.problem ? <span className="text-[11.5px] text-muted">{prs.data.problem}</span> : null}
       </div>
+      {causes.data ? <div className="rounded-2xl border border-line bg-panel px-3 py-2.5"><BreakCausesView report={causes.data} participants={participants} /></div> : null}
       <Notice text={health.error || prs.error} />
       {(health.data?.agents ?? []).map((a) => (
         <div key={a.participant} className="grid gap-1.5 rounded-2xl border border-line bg-panel px-3 py-2.5 text-[13px]">
           <div className="flex items-center justify-between">
             <b className="inline-flex items-center gap-1.5 text-[14.5px]"><Dot colour={BEAT[a.heartbeat]} />{a.emoji} {a.participant[0].toUpperCase() + a.participant.slice(1)}</b>
             {/* A grey heartbeat means the agent has gone quiet: say so, muted, whatever its flight still claims. */}
-            {a.heartbeat === 'grey'
+            {isStuck(a)
+              ? <span className="rounded-full border px-2 text-[10.5px] font-semibold" data-stuck="" style={{ color: 'var(--color-decision)', borderColor: 'currentColor' }}>stuck</span>
+              : a.heartbeat === 'grey'
               ? <span className="rounded-full border px-2 text-[10.5px] font-semibold text-muted" style={{ borderColor: 'currentColor' }}>silent</span>
               : <span className="rounded-full border px-2 text-[10.5px] font-semibold" style={{ color: WORD_COLOUR[a.word], borderColor: 'currentColor' }}>{a.word}</span>}
           </div>
           <span>{a.text || 'Nothing in flight.'}</span>
           {a.blocked ? <span className="text-[12px] text-bad">Waits on {a.blocked.on}: {a.blocked.text}</span> : null}
+          {a.missed_wake ? (
+            <button type="button" onClick={() => onOpenMessage?.(a.missed_wake!.message_id)} data-missed-wake=""
+              className="cursor-pointer border-0 bg-transparent p-0 text-left text-[12px] text-[var(--color-decision)]">
+              💤 Woken {new Date(a.missed_wake.woken_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, nothing since · #{a.missed_wake.message_id} →
+            </button>
+          ) : null}
           <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px] text-muted tabular-nums">
             <span>{heardText(a.heard_ago_ms)}</span>
             {a.last_merge ? (repo ? <a className="text-accent" href={`https://github.com/${repo}/pull/${a.last_merge.pr}`}>last merge PR {a.last_merge.pr}</a> : <span>last merge PR {a.last_merge.pr}</span>) : <span>no merge yet</span>}
