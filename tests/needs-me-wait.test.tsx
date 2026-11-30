@@ -33,3 +33,10 @@ test('an agent chip on Needs me carries its whole flight in its title and for sc
   assert.equal(agentChipLabel({ participant: 'claude', word: 'building', text: 'Coordinator: routing reviews to Grok', since }, 'Claude', now), `Claude, building: Coordinator: routing reviews to Grok, since ${sinceLabel(since, new Date(now))}, 1 h 10 min`);
   assert.equal(agentChipLabel({ participant: 'grok', word: 'resting', text: '', since: null }, 'Grok', now), 'Grok, resting');
 });
+
+test('the chip\'s label says stuck or silent when the chip does', () => {
+  const base = { participant: 'claude', word: 'building', text: 'iPhone app', since: null } as const;
+  assert.equal(agentChipLabel({ ...base, heartbeat: 'grey' }, 'Claude'), 'Claude, silent: iPhone app');
+  assert.equal(agentChipLabel({ ...base, heartbeat: 'green', missed_wake: { message_id: 4, woken_at: '2026-11-30T09:00:00.000Z' } as never }, 'Claude'), 'Claude, stuck: iPhone app');
+  assert.equal(agentChipLabel({ ...base, heartbeat: 'green' }, 'Claude'), 'Claude, building: iPhone app');
+});

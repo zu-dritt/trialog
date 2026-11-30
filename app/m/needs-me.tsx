@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ForYouItem } from '../../lib/for-you';
 import { isStuck, type HealthReport } from '../../lib/health';
-import type { PrsTodayReport } from '../../lib/prs-today';
+import { prsTodayAsOf, type PrsTodayReport } from '../../lib/prs-today';
 import type { DecisionListing } from '../../lib/open-decisions';
 import type { Participant, Poll } from '../../lib/shared';
 import { colorOf, labelOf } from '../../lib/shared';
@@ -21,10 +21,15 @@ import { Btn, Card, Dot, Notice, Section, Title, haptic, usePoll, type ApiFn } f
 import { WAITING_TONE } from '../decisions';
 
 /** The whole flight in words, for a chip's title and screen readers: «Claude, waiting: David: token, since 10:31, 1 h 10 min». */
-export function agentChipLabel(a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'text'> & { since?: string | null }, label: string, now: number = Date.now()): string {
+export function agentChipLabel(
+  a: Pick<HealthReport['agents'][number], 'participant' | 'word' | 'text'> & Partial<Pick<HealthReport['agents'][number], 'heartbeat' | 'missed_wake' | 'blocked'>> & { since?: string | null },
+  label: string, now: number = Date.now(),
+): string {
+  // The same word as the chip shows (agentChip): stuck and silent win over the flight's word.
+  const word = isStuck({ blocked: a.blocked ?? null, missed_wake: a.missed_wake ?? null }) ? 'stuck' : a.heartbeat === 'grey' ? 'silent' : a.word;
   const text = a.text ? `: ${a.text}` : '';
   const since = a.since ? `, since ${sinceLabel(a.since, new Date(now))}, ${waitAge(a.since, now)}` : '';
-  return `${label}, ${a.word}${text}${since}`;
+  return `${label}, ${word}${text}${since}`;
 }
 
 /** «Grok · working», «Claude · silent»: an agent's chip at the top. */
@@ -198,6 +203,8 @@ export function NeedsMe({ api, me, participants, answered, onAnswered, paused = 
         <button type="button" onClick={() => onOpenTab('activity')} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel p-2 text-left text-fg">
           <b className="text-[18px] tabular-nums">{prs.data?.count ?? '–'} / {prs.data?.goal ?? '–'}</b>
           <span className="text-[10.5px] text-muted">PRs merged / target</span>
+          {/* The count is cached on the hub (up to five minutes): say when GitHub was read. */}
+          {prsTodayAsOf(prs.data?.fetched_at) ? <span className="text-[10px] text-muted" data-prs-today-as-of="">{prsTodayAsOf(prs.data?.fetched_at)}</span> : null}
           <span className="h-1 overflow-hidden rounded bg-line"><i className="block h-full bg-ok" style={{ width: `${Math.min(100, ((prs.data?.count ?? 0) / (prs.data?.goal || 1)) * 100)}%` }} /></span>
         </button>
         <button type="button" onClick={() => onOpenTab('roadmap')} className="grid cursor-pointer gap-0.5 rounded-xl border border-line bg-panel p-2 text-left text-fg">

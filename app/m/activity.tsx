@@ -5,7 +5,7 @@
 // it works on, its state, when it was last heard, and its last merge. GET /api/health and
 // /api/prs-today (which now also says when each merge happened).
 import { isStuck, type HealthReport } from '../../lib/health';
-import type { PrsTodayReport } from '../../lib/prs-today';
+import { prsTodayAsOf, type PrsTodayReport } from '../../lib/prs-today';
 import { dayStartIn, sparkPoints } from '../../lib/phone';
 import { Dot, Notice, Title, colourOf, usePoll, type ApiFn } from './ui';
 import { heardText } from '../health';
@@ -37,7 +37,8 @@ export function ActivityTab({ api, repo, participants = [], onPaging, onOpenMess
           <line x1="0" y1="2" x2="200" y2="2" stroke="var(--color-line)" strokeDasharray="3 3" />
           <polyline points={sparkPoints(prs.data?.merged_at ?? [], dayStart, now, goal)} fill="none" stroke="var(--color-ok)" strokeWidth="2" />
         </svg>
-        <span className="text-[12px] text-muted">{count ?? '–'} of {goal || '–'} by {new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+        {/* The count is cached on the hub (up to five minutes): say when GitHub was read, not the phone's clock. */}
+        <span className="text-[12px] text-muted" data-prs-today-as-of="">{count ?? '–'} of {goal || '–'}{prsTodayAsOf(prs.data?.fetched_at) ? `, ${prsTodayAsOf(prs.data?.fetched_at)}` : ''}</span>
         {prs.data?.problem ? <span className="text-[11.5px] text-muted">{prs.data.problem}</span> : null}
       </div>
       {causes.data ? <div className="rounded-2xl border border-line bg-panel px-3 py-2.5"><BreakCausesView report={causes.data} participants={participants} /></div> : null}
