@@ -43,6 +43,21 @@ test('pinned messages split into open decisions, decided ones and the rest, in t
   assert.deepEqual(split.pinned.map((m) => m.id), [2, 4]);
 });
 
+test('a pinned decision that is closed leaves «Decisions waiting for agreement» and folds with the decided ones (hub #2187)', () => {
+  const closed = (id: number, outcome: 'done' | 'dropped') => ({ ...card(id, `Closed ${id}?`), closed_at: '2026-11-30T06:00:00.000Z', closed_by: 'grok', close_outcome: outcome });
+  const list = [
+    message(1, 'DECISION: open one', card(1, 'Open one?')),
+    message(2, 'DECISION: closed, never agreed', closed(2, 'dropped')),
+    message(3, 'DECISION: closed after agreeing', { ...closed(3, 'done'), agreed_at: '2026-11-29T07:00:00.000Z' }),
+  ];
+  const split = splitPinned(list, THREE);
+  assert.deepEqual(split.open.map((m) => m.id), [1]);
+  assert.deepEqual(split.decided.map((m) => m.id), [2, 3]);
+  const html = renderToStaticMarkup(<FoldedList id="f" decided={split.decided} pinned={[]} names={THREE} color={() => '#fff'} shown={(n) => n} onJump={() => {}} />);
+  assert.match(html, /Closed 2\?<\/a><span[^>]*> · closed · dropped<\/span>/);
+  assert.match(html, /Closed 3\?<\/a><span[^>]*> · closed · done<\/span>/);
+});
+
 test('the fold button leaves out a count of zero, and there is none when both are zero', () => {
   assert.equal(foldLabel(3, 2), '📌 3 pinned · ✓ 2 decided');
   assert.equal(foldLabel(3, 0), '📌 3 pinned');

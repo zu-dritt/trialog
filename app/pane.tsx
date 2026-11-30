@@ -899,12 +899,15 @@ export function RoomPane({
     }
   };
 
+  // Bumped when this page closes a card, so the 🗳 chip drops it at once (a close posts no message).
+  const [decisionsClosed, setDecisionsClosed] = useState(0);
   const closeDecision = async (cardId: string, outcome: DecisionCloseOutcome, note: string | null) => {
     try {
       const data = (await (await api(`/api/decisions/${cardId}/close`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ outcome, note }),
       })).json()) as { decision: DecisionCard; message: Message };
       applyDecision(data.decision, data.message);
+      setDecisionsClosed((n) => n + 1);
     } catch (e) {
       if (errorMessage(e) !== 'unauthorized') setNotice(errorMessage(e));
     }
@@ -1173,6 +1176,7 @@ export function RoomPane({
                 participants={participants}
                 onJump={(id) => { if (onGoToMessage) onGoToMessage(id); else void goToMessage(id); }}
                 onAgree={async (cardId) => { await recordDecisionPosition(cardId, 'agree', null); }}
+                refresh={decisionsClosed}
               />
             ) : undefined}
             prsToday={lead && token ? <PrsTodayChips api={api} /> : undefined}

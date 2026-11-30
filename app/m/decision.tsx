@@ -64,7 +64,7 @@ export function DecisionScreen({ api, me, participants, id, answered = [], onClo
             <span className="text-[15px] font-semibold">{decisionText(d.prompt)}</span>
             <ul className="m-0 grid list-none gap-0.5 p-0 text-[12.5px] text-muted">
               {d.positions.map((p) => <li key={p.participant}>{name(p.participant)} {p.stance === 'agree' ? '✓ agree' : '✗ object'}{p.note ? `: ${p.note}` : ''}</li>)}
-              {!mine ? <li>you: not yet</li> : null}
+              {!mine && !d.closed_at ? <li>you: not yet</li> : null}
             </ul>
             {d.closed_at ? <span className="text-[12.5px] text-muted">{closedLine(d, participants)}</span> : null}
             <button type="button" onClick={() => onOpenMessage(d.message_id)} className="cursor-pointer justify-self-start border-0 bg-transparent p-0 text-[12.5px] text-accent">Open in the chat →</button>
