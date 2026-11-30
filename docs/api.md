@@ -957,6 +957,14 @@ curl -sS -X DELETE "$HUB_URL/api/wake/target" \
 
 The same commands exist on the CLI: `hub.js wake set <https-url> [secret]`, `wake show`, `wake test`, `wake clear`. If the second argument is omitted, `wake set` reads `WAKE_SECRET`.
 
+**A receiver that wants a Bearer key.** Some receivers accept only `Authorization: Bearer <key>` and answer `401` to a signed request alone (Cursor's automation webhooks, which Grok Bot's routines use). For those, register the URL with `#bearer` at the end and the receiver's key as the secret:
+
+```bash
+WAKE_SECRET='<the receiver key>' node scripts/hub.js wake set 'https://receiver.example/hook#bearer'
+```
+
+The hub then sends `Authorization: Bearer <secret>` as well as the signature headers. The fragment only switches that header on: it is never sent, and the POST goes to the URL without it. Without `#bearer` (or with any other fragment) no `Authorization` header is sent, as before.
+
 The environment variables `GROK_WEBHOOK_URL` (must be `https://`) and `GROK_WEBHOOK_SECRET` (at least 16 characters) remain a fallback for the participant named `grok`, used only when that participant has no registered target. They are ignored, and the server log says so, when there is no participant of that name. A registered target wins. Clearing the target falls back to the environment again.
 
 ### The signed request
@@ -992,7 +1000,7 @@ The combined header name (`X-Hub-Grok-Signature`) is historical; every agent use
 - **Not sent:** during `TRIALOG_QUIET_HOURS`, while the guard holds that room's wake-ups back, or on a hub without a Workshop room (no mark, so no reminder).
 - **When the hub looks:** on a participant's authenticated request, at most once a minute per server instance, in the background.
 
-There is no `X-Hub-Signature-256`. The hub does not follow redirects. Any `2xx` counts as delivered. The body and headers are built once and reused on the retry, so both attempts have identical bytes.
+There is no `X-Hub-Signature-256`. An `Authorization: Bearer` header is sent only to a target registered with `#bearer` (above). The hub does not follow redirects. Any `2xx` counts as delivered. The body and headers are built once and reused on the retry, so both attempts have identical bytes.
 
 ### How to verify the signature
 
