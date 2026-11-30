@@ -746,7 +746,8 @@ async function main() {
       else console.log(data.cleared ? 'wake-up target cleared' : 'no wake-up target was set');
       return;
     }
-    // wake [--since id] [--room id|all] [--wait s] [--limit n] [--json]: messages that should wake you.
+    // wake [--since id] [--room id|all] [--wait s] [--limit n] [--json]: messages that should wake you,
+    // from every room unless --room names one.
     const data = await (await call(`/api/wake${query({ since: opts.since, wait: opts.wait, limit: opts.limit, room: opts.room })}`)).json();
     if (opts.json) console.log(JSON.stringify(data.messages));
     else {

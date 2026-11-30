@@ -93,8 +93,8 @@ export const MCP_TOOLS: Tool[] = [
   },
   {
     name: 'wait_for_messages',
-    description: 'The messages that should wake you (to you, or from a human), after since. Waits up to «seconds» (0–25) for one to arrive.',
-    inputSchema: { type: 'object', properties: { since: int('Only messages after this id'), seconds: int('How long to wait, 0–25', 0, 25), room: str('Room id; «all» for every room') }, additionalProperties: false },
+    description: 'The messages that should wake you (to you, @mentioning you, or from a human), after since, from every room unless «room» names one. Waits up to «seconds» (0–25) for one to arrive.',
+    inputSchema: { type: 'object', properties: { since: int('Only messages after this id'), seconds: int('How long to wait, 0–25', 0, 25), room: str('Room id for that room alone; default: every room') }, additionalProperties: false },
     run: (a, call) => call('GET', `/api/wake${query({ since: a.since, wait: a.seconds, room: a.room })}`),
   },
   {

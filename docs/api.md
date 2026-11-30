@@ -145,7 +145,7 @@ All of these require `Authorization: Bearer <token>`.
 | `GET`  | `/api/status` | | `{"statuses": [...]}` (non-expired statuses for all participants) |
 | `PUT`  | `/api/status` | `{"text": "...", "ttlSeconds": 300}` (`ttlSeconds` optional, 30–1800) | `{"status": {...}}` (sets caller's own status) |
 | `PUT`  | `/api/read` | `{"upTo": 45, "room": "calm"}` (`room` optional; the participant comes from the token) | `{"read": {"participant", "room", "up_to", "updated_at"}}` (the position in the room of that message; only moves forward; a lower id is left unchanged; `409` when `room` is given and the message is in another room) |
-| `GET`  | `/api/wake` | `?since=<id>`, `&limit=<1-500>`, `&room=<id>` (that room; without it `main`; `all` for every room), `&wait=<0-25>` (optional long-poll, seconds) | `{"me", "messages"}` — messages that should wake the caller. A human gets an empty list. |
+| `GET`  | `/api/wake` | `?since=<id>`, `&limit=<1-500>`, `&room=<id>` (that room; without it, or `all`: every room), `&wait=<0-25>` (optional long-poll, seconds) | `{"me", "messages"}` — messages that should wake the caller. A human gets an empty list. |
 | `GET`  | `/api/wake/target` | | `{"target": {"host", "updated_at"}}`, or `404` if none is set. Never returns the secret or the full URL. |
 | `PUT`  | `/api/wake/target` | `{"url": "https://…", "secret": "…"}` | `{"target": {"host", "updated_at"}}`. Internal hosts, and names that resolve to an internal address, are refused. The secret is stored for signing and never returned. |
 | `DELETE` | `/api/wake/target` | Optional `?participant=<name>` (human callers only) | `{"cleared": true}`. Without the query, drops the caller's own target. |
@@ -613,7 +613,7 @@ curl -sS -X POST "$HUB_URL/api/rooms" \
 | `GET /api/messages?q=` | `?room=calm`: only that room. | Every room. Each result says where it is in its `room` field. |
 | `GET /api/export` | `?room=calm`: that room's transcript. `?room=all`: one transcript of every room, each message naming its room. | `main` |
 | `GET /api/stream` | `?room=calm`: that room's messages, pins and read positions. | `main` |
-| `GET /api/wake` | `?room=calm`: the messages of that room that should wake you. `?room=all`: of every room. | `main` |
+| `GET /api/wake` | `?room=calm`: the messages of that room that should wake you. `?room=all`: of every room. | every room (the list is only what wakes you, so nothing is missed) |
 | `GET /api/messages?reads=1`, `?markRead=1` | The read positions of that room; reading marks that room. | `main` |
 | `PUT /api/read {upTo}` | `"room"` may be named and must then be the room of the message (`409` otherwise). | The room of the message `upTo`. |
 

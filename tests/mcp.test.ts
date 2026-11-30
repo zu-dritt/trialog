@@ -73,6 +73,20 @@ test('tools run as the caller: Grok sends to David, David reads it; the sender c
   assert.equal(woke.isError, false);
 });
 
+test('wait_for_messages without a room finds an @mention in another room (hub #2283); naming a room keeps to it', async () => {
+  const { getStore } = await import('../lib/store');
+  const store = await getStore();
+  if (!(await store.getRoom('workshop'))) await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' });
+  const sent = await call('claude', 'send_message', { text: '@grok David agreed, go ahead', room: 'workshop' });
+  assert.equal(sent.isError, false, sent.content[0].text);
+  const id = (sent.structuredContent as { message: { id: number } }).message.id;
+  const ids = async (args: Record<string, unknown>) => ((await call('grok', 'wait_for_messages', { since: id - 1, seconds: 0, ...args })).structuredContent as { messages: { id: number; room: string }[] }).messages.map((m) => [m.id, m.room]);
+  assert.deepEqual(await ids({}), [[id, 'workshop']]);
+  assert.deepEqual(await ids({ room: 'main' }), []);
+  assert.deepEqual(await ids({ room: 'workshop' }), [[id, 'workshop']]);
+  assert.match(MCP_TOOLS.find((t) => t.name === 'wait_for_messages')!.description, /from every room unless/);
+});
+
 test('flight, roadmap and what waits on me go through their own routes', async () => {
   const flight = await call('claude', 'set_flight', { state: 'waiting', text: 'David: say yes to MCP' });
   assert.equal(flight.isError, false, flight.content[0].text);
