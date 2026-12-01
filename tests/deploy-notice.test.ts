@@ -19,8 +19,8 @@ const settings = (commit: string | null, over: Partial<DeployNoticeSettings> = {
 afterEach(() => { resetDeployNoticeForTests(); vi.restoreAllMocks(); });
 
 test('the settings: the commit from VERCEL_GIT_COMMIT_SHA, the room, off, the repository, and the build', () => {
-  assert.deepEqual(deployNoticeSettings({}), { commit: null, room: 'workshop', on: true, repo: null, version: '', build: '' }, 'in the tests nothing set the version and build');
-  assert.deepEqual(deployNoticeSettings({ VERCEL_GIT_COMMIT_SHA: ` ${A.toUpperCase()} `, TRIALOG_REPO: REPO }, { version: 'v0.3', build: '216' }), { commit: A, room: 'workshop', on: true, repo: REPO, version: 'v0.3', build: '216' });
+  assert.deepEqual(deployNoticeSettings({}), { commit: null, room: 'workshop', on: true, repo: null, version: '', build: '', pr: '' }, 'in the tests nothing set the version, build and PR');
+  assert.deepEqual(deployNoticeSettings({ VERCEL_GIT_COMMIT_SHA: ` ${A.toUpperCase()} `, TRIALOG_REPO: REPO }, { version: 'v0.3', build: '216' }), { commit: A, room: 'workshop', on: true, repo: REPO, version: 'v0.3', build: '216', pr: '' });
   assert.equal(deployNoticeSettings({}, { version: 'v0.3', build: 'abc' }).build, '', 'a build number is digits');
   assert.equal(deployNoticeSettings({ VERCEL_GIT_COMMIT_SHA: 'not a sha' }).commit, null);
   assert.equal(deployNoticeSettings({ GUARD_WORKSHOP_ROOM: 'shop' }).room, 'shop', 'the guard\'s Workshop room');

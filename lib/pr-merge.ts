@@ -22,8 +22,8 @@
 // - no changed file is one that stays with Grok and the human orchestrator (PROTECTED_PATHS);
 // - at most MERGES_PER_HOUR merges went through this route in the last hour.
 //
-// Then it squash-merges at that commit, with «<title> (#n)» as the title (the build number comes from
-// it), and posts one line to Workshop as the hub. A hub line counts toward no guard and wakes no one.
+// Then it squash-merges at that commit, with «<title> (#n)» as the title (the «PR n» shown beside the
+// build comes from it), and posts one line to Workshop as the hub. A hub line counts toward no guard and wakes no one.
 // That line is also what the hourly limit counts (Store.hubNoticesInLastHour): no table of its own.
 //
 // The token is TRIALOG_GITHUB_MERGE_TOKEN alone (a fine-grained token with Contents and Pull requests

@@ -53,7 +53,8 @@ export interface BoardReport {
   now: string;
   tiles: {
     merged_today: { count: number | null; date: string; fetched_at: string | null };
-    live: { version: string; build: string };
+    /** The build, and the pull request it came from («PR 190») when that isn't the build number. */
+    live: { version: string; build: string; pr?: string };
     now_cards: number;
     /** Only seats that report runs left; empty hides the tile. */
     runs_left: RunsLeft[];
@@ -200,7 +201,7 @@ export function boardReport(input: {
   decisions: readonly OpenDecision[];
   flights: readonly Flight[];
   statuses: readonly ParticipantStatus[];
-  build: { version: string; build: string };
+  build: { version: string; build: string; pr?: string };
   /** Merged PR numbers (from the streak's cached merges), which settle a card's «Ship it» wait. */
   merged?: readonly number[];
 }): BoardReport {
@@ -231,7 +232,7 @@ export function boardReport(input: {
     now: new Date(now).toISOString(),
     tiles: {
       merged_today: { count: prsDay.fetched_at === null ? null : prsDay.merged.length, date: prsDay.date, fetched_at: prsDay.fetched_at },
-      live: { version: build.version, build: build.build },
+      live: { version: build.version, build: build.build, ...(build.pr && build.pr !== build.build ? { pr: build.pr } : {}) },
       now_cards: nowCards.length,
       runs_left: runsLeftOf(roster, flights, statuses, now),
     },
