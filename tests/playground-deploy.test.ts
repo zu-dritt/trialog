@@ -17,7 +17,8 @@ const SUBJECT = 'Ship the badge (#2203)';
 const SECRET = 'SENTINEL-KEY-MATERIAL-0123456789';
 const PEM = '-----BEGIN PRIVATE KEY-----\nLINE-OF-KEY-MATERIAL\n-----END PRIVATE KEY-----';
 
-const SECRET_ENV = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'PLAYGROUND_AUTODEPLOY', 'INPUT_SHA', 'INPUT_ACTION', 'GITHUB_TOKEN'];
+const SEAT_TOKENS = ['GROK_TOKEN', 'CLAUDE_TOKEN', 'DAVID_TOKEN', 'GOOGLE_TOKEN', 'GROK_DESK_1_TOKEN', 'GROK_DESK_2_TOKEN', 'GOOGLE_DESK_1_TOKEN', 'GOOGLE_DESK_2_TOKEN'];
+const SECRET_ENV = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'PLAYGROUND_AUTODEPLOY', 'INPUT_SHA', 'INPUT_ACTION', 'GITHUB_TOKEN', ...SEAT_TOKENS];
 
 function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const base: NodeJS.ProcessEnv = { ...process.env };
@@ -707,4 +708,99 @@ test('the run uses the gate, and the workflow declares the input and passes it o
   const envBlock = step.slice(step.indexOf('\n        env:'), step.indexOf('\n        run:'));
   assert.match(envBlock, /INPUT_ACKNOWLEDGE_SCHEMA: \$\{\{ github\.event_name == 'workflow_dispatch' && github\.event\.inputs\.acknowledge_schema \|\| '' \}\}/, 'a push run gets an empty value');
   assert.equal(yaml.match(/acknowledge_schema/g)?.length, 2, 'declared once, read once');
+});
+
+// The hub's seat tokens from GitHub (1 Dec): passed by name when set, never a value on argv or in a log.
+interface DeployModule {
+  SEAT_TOKEN_NAMES: string[];
+  MIN_TOKEN_LENGTH: number;
+  tokenEnvName: (name: string) => string;
+  seatTokensToPass: (env: Record<string, string>) => string[];
+  deployArgs: (input: { sha: string; message: string; env?: Record<string, string> }) => string[];
+  assertPreviewDeployArgs: (args: string[], secrets?: string[]) => void;
+}
+/** The script itself (plain JS, no types), loaded by its path: importing it doesn't run it. */
+const deployModule = () => import(/* @vite-ignore */ script) as Promise<DeployModule>;
+const SEAT_A = 'SEAT-TOKEN-SENTINEL-grok-0123456789';
+const SEAT_B = 'SEAT-TOKEN-SENTINEL-gdesk2-012345678';
+
+test('the seat token names are the roster\'s, by the hub\'s own rule', async () => {
+  const deploy = await deployModule();
+  const participants = await import('../lib/participants');
+  assert.deepEqual(deploy.SEAT_TOKEN_NAMES, SEAT_TOKENS);
+  assert.deepEqual(deploy.SEAT_TOKEN_NAMES, ROSTER.split(',').map((e) => participants.tokenEnvName(e.split(':')[0])));
+  for (const name of ['grok', 'google-desk-2']) assert.equal(deploy.tokenEnvName(name), participants.tokenEnvName(name));
+  assert.equal(deploy.MIN_TOKEN_LENGTH, participants.MIN_TOKEN_LENGTH);
+});
+
+test('a seat token set in GitHub is passed by name; one not set (or blank) is not passed', async () => {
+  const { seatTokensToPass } = await deployModule();
+  assert.deepEqual(seatTokensToPass({ GROK_TOKEN: SEAT_A, GOOGLE_DESK_2_TOKEN: SEAT_B, CLAUDE_TOKEN: '', DAVID_TOKEN: '   ' }), ['GROK_TOKEN', 'GOOGLE_DESK_2_TOKEN']);
+  assert.deepEqual(seatTokensToPass({}), []);
+
+  const printed = run(['print-deploy-args'], {
+    input: JSON.stringify({ sha: SHA, message: SUBJECT }),
+    env: { PARTICIPANTS: ROSTER, GROK_TOKEN: SEAT_A, GOOGLE_DESK_2_TOKEN: SEAT_B, CLAUDE_TOKEN: '' },
+  });
+  assert.equal(printed.status, 0, printed.text);
+  const args = JSON.parse(printed.stdout) as string[];
+  const envNames = args.filter((_, i) => args[i - 1] === '--env');
+  assert.ok(envNames.includes('GROK_TOKEN') && envNames.includes('GOOGLE_DESK_2_TOKEN'), 'passed when set');
+  for (const name of SEAT_TOKENS.filter((n) => n !== 'GROK_TOKEN' && n !== 'GOOGLE_DESK_2_TOKEN')) assert.equal(args.includes(name), false, `${name}: not set, not passed`);
+  assert.equal(printed.text.includes(SEAT_A) || printed.text.includes(SEAT_B), false, 'never a value on argv or in the output');
+  assert.equal(args.some((a) => /_TOKEN=/.test(a)), false);
+
+  const none = JSON.parse(run(['print-deploy-args'], { input: JSON.stringify({ sha: SHA, message: SUBJECT }), env: { PARTICIPANTS: ROSTER } }).stdout) as string[];
+  assert.equal(none.some((a) => SEAT_TOKENS.includes(a)), false, 'none set: none passed, Vercel\'s project values apply');
+});
+
+test('a seat token value on argv is refused, and it is redacted from what the script prints', async () => {
+  const { assertPreviewDeployArgs, deployArgs } = await deployModule();
+  const args = deployArgs({ sha: SHA, message: SUBJECT, env: { GROK_TOKEN: SEAT_A } });
+  assert.throws(() => assertPreviewDeployArgs([...args, '--env', `GROK_TOKEN=${SEAT_A}`]), /GROK_TOKEN value on argv/);
+  // A commit subject that carries a seat token: refused as a secret on argv, and the error doesn't show it.
+  const leaked = run(['print-deploy-args'], { input: JSON.stringify({ sha: SHA, message: `note ${SEAT_A}` }), env: { GROK_TOKEN: SEAT_A } });
+  assert.equal(leaked.status, 1, leaked.text);
+  assert.equal(leaked.text.includes(SEAT_A), false);
+});
+
+test('seat tokens are masked in the Action log, like the other secrets', () => {
+  const masked = run(['mask'], { env: { VERCEL_TOKEN: SECRET, PARTICIPANTS: ROSTER, GROK_TOKEN: SEAT_A, GOOGLE_DESK_2_TOKEN: SEAT_B } });
+  assert.equal(masked.status, 0, masked.text);
+  assert.match(masked.stdout, new RegExp(`::add-mask::${SEAT_A}\n`));
+  assert.match(masked.stdout, new RegExp(`::add-mask::${SEAT_B}\n`));
+});
+
+test('before deploy: the names passed are listed (no values); a seat token too short for the hub is refused', () => {
+  const actionEnv = { APNS_KEY_ID: 'KEYIDVALUE1', APNS_TEAM_ID: 'TEAMIDVALUE', APNS_KEY_P8: PEM, PARTICIPANTS: ROSTER };
+  const beforeDeploy = (extra: Record<string, string>) => run(['before-deploy-verdict'], { input: JSON.stringify({ env: { ...actionEnv, ...extra }, sha: SHA, message: SUBJECT }) });
+  const none = beforeDeploy({});
+  assert.equal(none.status, 0, none.text);
+  assert.match(none.stdout, /seat tokens: none from GitHub; the rest from the Vercel project/);
+  const some = beforeDeploy({ GROK_TOKEN: SEAT_A });
+  assert.equal(some.status, 0, some.text);
+  assert.match(some.stdout, /seat tokens: GROK_TOKEN from GitHub; the rest from the Vercel project/);
+  assert.equal(some.text.includes(SEAT_A), false);
+  const short = beforeDeploy({ GROK_TOKEN: 'too-short-1' });
+  assert.equal(short.status, 1, short.text);
+  assert.match(short.text, /GROK_TOKEN is shorter than 16 characters/);
+  assert.equal(short.text.includes('too-short-1'), false);
+});
+
+test('pre-alias: a seat token passed must be in the deployment\'s runtime env', () => {
+  const missing = preAlias({ deployment: deployment(), sha: SHA, seatTokens: ['GROK_TOKEN'] });
+  assert.equal(missing.status, 1, missing.text);
+  assert.match(missing.stdout, /runtime env is missing GROK_TOKEN/);
+  const there = preAlias({ deployment: deployment({ env: [...(deployment().env as string[]), 'GROK_TOKEN'] }), sha: SHA, seatTokens: ['GROK_TOKEN'] });
+  assert.equal(there.status, 0, there.text);
+  assert.equal(preAlias({ deployment: deployment(), sha: SHA }).status, 0, 'none passed: nothing more required');
+});
+
+test('the workflow hands each seat token secret to the mask and deploy steps, and nowhere else', () => {
+  const workflow = readFileSync(path.resolve(root, '.github/workflows/playground-deploy.yml'), 'utf8');
+  for (const name of SEAT_TOKENS) {
+    const lines = workflow.split('\n').filter((l) => l.includes(`secrets.${name} `) || l.includes(`secrets.${name}}`));
+    assert.equal(lines.length, 2, `${name}: in the mask and the deploy step`);
+    for (const l of lines) assert.equal(l.trim(), `${name}: \${{ secrets.${name} }}`);
+  }
 });
