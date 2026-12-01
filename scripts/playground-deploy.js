@@ -21,6 +21,10 @@
 // one not set is not passed, so the project value applies. Vercel's docs and `vercel deploy --help`
 // (CLI 68) don't say whether a deployment's `--env` wins over a project variable of the same name.
 //
+// TRIALOG_GITHUB_MERGE_TOKEN (merge_pr, lib/pr-merge.ts: an approver merges what it approved) is
+// passed the same way when the «playground» environment has it, and only then; its value is never
+// printed, only «merge token: from GitHub» or «merge token: none» (roadmap card rm_f899adb0e13a7798).
+//
 // Vercel CLI 68: `--env NAME` with no equals sign reads the value from the process environment,
 // so the PEM and the token are not command-line arguments. `--environment preview` only.
 //
@@ -64,7 +68,10 @@ export const tokenEnvName = (name) => `${name.toUpperCase().replace(/-/g, '_')}_
  */
 export const SEAT_TOKEN_NAMES = EXPECTED_PARTICIPANTS.split(',').map((entry) => tokenEnvName(entry.split(':')[0]));
 
-const SECRET_NAMES = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', ...SEAT_TOKEN_NAMES];
+/** The GitHub token merge_pr uses on the hub (lib/pr-merge.ts). Optional: passed only when set. */
+export const MERGE_TOKEN_NAME = 'TRIALOG_GITHUB_MERGE_TOKEN';
+
+const SECRET_NAMES = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', ...SEAT_TOKEN_NAMES, MERGE_TOKEN_NAME];
 const RUNTIME_NAMES = ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS'];
 
 /** The shortest token the hub accepts (MIN_TOKEN_LENGTH in lib/participants.ts; a test keeps the two equal). */
@@ -73,6 +80,17 @@ export const MIN_TOKEN_LENGTH = 16;
 /** The seat tokens set (non-empty) in `env`, in roster order: the ones this deploy passes. Names only. */
 export function seatTokensToPass(env = process.env) {
   return SEAT_TOKEN_NAMES.filter((name) => typeof env[name] === 'string' && env[name].trim() !== '');
+}
+
+/** [MERGE_TOKEN_NAME] when `env` has it (non-empty), else []. Names only. */
+export function mergeTokenToPass(env = process.env) {
+  const value = env[MERGE_TOKEN_NAME];
+  return typeof value === 'string' && value.trim() !== '' ? [MERGE_TOKEN_NAME] : [];
+}
+
+/** Every optional secret this deploy passes by name: the seat tokens set, then the merge token if set. */
+export function optionalSecretsToPass(env = process.env) {
+  return [...seatTokensToPass(env), ...mergeTokenToPass(env)];
 }
 const GIT_NAMES = ['VERCEL_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_MESSAGE'];
 const PUBLIC_ENV = {
@@ -264,7 +282,7 @@ export function deployArgs({ sha, message, env = process.env }) {
   for (const name of RUNTIME_NAMES) args.push('--env', name);
   // A seat token is passed only when GitHub has it, by name: `--env NAME` reads the value from this
   // process, so it is never an argument.
-  for (const name of seatTokensToPass(env)) args.push('--env', name);
+  for (const name of optionalSecretsToPass(env)) args.push('--env', name);
   return args;
 }
 
@@ -275,7 +293,7 @@ export function assertPreviewDeployArgs(args, secrets = []) {
   if (args[environmentAt + 1] !== 'preview') problems.push('environment');
   if (args.includes('--token')) problems.push('token flag');
   if (args.some((arg) => arg.includes('REFEREE'))) problems.push('referee');
-  for (const name of [...RUNTIME_NAMES, ...SEAT_TOKEN_NAMES, 'VERCEL_TOKEN']) {
+  for (const name of [...RUNTIME_NAMES, ...SEAT_TOKEN_NAMES, MERGE_TOKEN_NAME, 'VERCEL_TOKEN']) {
     if (args.some((arg) => arg.startsWith(`${name}=`))) problems.push(`${name} value on argv`);
   }
   for (const key of ['githubCommitRef=playground', 'githubCommitOrg=zu-dritt', 'githubCommitRepo=trialog']) {
@@ -441,6 +459,7 @@ export function actionEnvVerdict(env) {
   // here, before a deploy that would answer 500 for every request.
   const passed = seatTokensToPass(source);
   lines.push(`seat tokens: ${passed.length ? `${passed.join(', ')} from GitHub` : 'none from GitHub'}; the rest from the Vercel project`);
+  lines.push(`merge token: ${mergeTokenToPass(source).length ? 'from GitHub' : 'none'}`);
   const short = passed.find((name) => source[name].length < MIN_TOKEN_LENGTH);
   if (short) return fail(`${short} is shorter than ${MIN_TOKEN_LENGTH} characters`);
   return { ok: true, reason: 'action env', lines };
@@ -759,7 +778,7 @@ async function run() {
   if (!deploymentUrl) refuse('vercel: deployment URL is not a preview host; not moving the alias');
   console.log(`vercel: deployment ${deployment.id} is Ready`);
 
-  const verdict = preAliasVerdict({ deployment, sha, seatTokens: seatTokensToPass() });
+  const verdict = preAliasVerdict({ deployment, sha, seatTokens: optionalSecretsToPass() });
   for (const line of verdict.lines) console.log(line);
   if (!verdict.ok) refuse('pre-alias checks failed; the Playground alias was not moved');
   const hubConfig = await probeHubConfig(deploymentUrl);
@@ -914,7 +933,7 @@ async function command(name) {
   }
   if (name === 'pre-alias-verdict') {
     const input = parseJson(await readStdin());
-    const seatTokens = Array.isArray(input.seatTokens) ? input.seatTokens.filter((name) => SEAT_TOKEN_NAMES.includes(name)) : [];
+    const seatTokens = Array.isArray(input.seatTokens) ? input.seatTokens.filter((name) => SEAT_TOKEN_NAMES.includes(name) || name === MERGE_TOKEN_NAME) : [];
     const verdict = preAliasVerdict({ deployment: input.deployment, sha: normalizeSha(input.sha), seatTokens });
     for (const line of verdict.lines) console.log(line);
     return verdict.ok ? 0 : 1;
