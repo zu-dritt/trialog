@@ -7,6 +7,9 @@ import * as messagesRoute from '../messages/route';
 import * as mergeRoute from '../pr/[n]/merge/route';
 import * as prReviewRoute from '../pr/[n]/review/route';
 import * as roadmapRoute from '../roadmap/route';
+import * as roadmapCardRoute from '../roadmap/[id]/route';
+import * as roadmapClaimRoute from '../roadmap/[id]/claim/route';
+import * as roadmapProgressRoute from '../roadmap/[id]/progress/route';
 import * as wakeRoute from '../wake/route';
 import { authenticate, error, json, readJson, safe } from '../../../lib/http';
 import { imageForModel } from '../../../lib/images';
@@ -36,6 +39,15 @@ function routeFor(method: string, path: string): { handler: Handler; params?: Re
   if (attachment && method === 'GET') return { handler: attachmentRoute.GET as unknown as Handler, params: { id: decodeURIComponent(attachment[1]) } };
   const pr = /^\/api\/pr\/(\d{1,6})\/review$/.exec(pathname);
   if (pr && method === 'GET') return { handler: prReviewRoute.GET as unknown as Handler, params: { n: pr[1] } };
+  // The roadmap's card routes, only for the methods the roadmap_* tools use (no DELETE of a card).
+  const card = /^\/api\/roadmap\/([^/]+)(\/claim|\/progress)?$/.exec(pathname);
+  if (card) {
+    const params = { id: decodeURIComponent(card[1]) };
+    const handler = card[2] === '/claim' ? (method === 'POST' ? roadmapClaimRoute.POST : method === 'DELETE' ? roadmapClaimRoute.DELETE : undefined)
+      : card[2] === '/progress' ? (method === 'PUT' ? roadmapProgressRoute.PUT : undefined)
+      : method === 'PATCH' ? roadmapCardRoute.PATCH : undefined;
+    return handler ? { handler: handler as unknown as Handler, params } : null;
+  }
   const decision = /^\/api\/decisions\/([^/]+)$/.exec(pathname);
   if (decision && method === 'PUT') return { handler: decisionRoute.PUT as unknown as Handler, params: { id: decodeURIComponent(decision[1]) } };
   const merge = /^\/api\/pr\/(\d{1,6})\/merge$/.exec(pathname);

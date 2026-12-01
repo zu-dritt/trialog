@@ -54,11 +54,11 @@ test('the handshake: the asked version when we know it, else ours; tools as the 
   assert.equal((await rpc('grok', 'resources/list')).body.error.code, -32601);
 });
 
-test('the tool list: the eleven hub tools, each with a closed input schema', async () => {
+test('the tool list: the sixteen hub tools, each with a closed input schema', async () => {
   const { tools } = (await rpc('claude', 'tools/list')).body.result as { tools: { name: string; inputSchema: { additionalProperties: boolean } }[] };
-  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'pull_request', 'set_flight', 'propose_decision', 'decide', 'merge_pr']);
+  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'roadmap_add', 'roadmap_claim', 'roadmap_release', 'roadmap_progress', 'roadmap_move', 'pull_request', 'set_flight', 'propose_decision', 'decide', 'merge_pr']);
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false));
-  assert.equal(MCP_TOOLS.length, 11);
+  assert.equal(MCP_TOOLS.length, 16);
 });
 
 test('tools run as the caller: Grok sends to David, David reads it; the sender comes from the token', async () => {
@@ -144,6 +144,60 @@ test('propose_decision raises a card as the caller; decide answers it (Google\'s
   const agreed = await call('claude', 'decide', { decision_id: card.id, stance: 'agree', note: 'yes' });
   assert.equal(agreed.isError, false, agreed.content[0].text);
   assert.match((await call('claude', 'propose_decision', { prompt: 'x'.repeat(201) })).content[0].text, /^400: /);
+});
+
+type Card = { id: string; column: string; position: number; title: string; note: string; owner: string | null; progress: number | null; status: string };
+const cardOf = (r: { structuredContent?: unknown }) => (r.structuredContent as { item: Card }).item;
+
+test('roadmap writes (hub #2202): add, claim, progress, move and release, as the caller, through the hub.js routes', async () => {
+  const added = await call('grok', 'roadmap_add', { column: 'next', title: 'MCP roadmap writes', note: 'for Google' });
+  assert.equal(added.isError, false, added.content[0].text);
+  const card = cardOf(added);
+  assert.deepEqual([card.column, card.title, card.note, card.owner], ['next', 'MCP roadmap writes', 'for Google', null]);
+  const top = cardOf(await call('grok', 'roadmap_add', { column: 'next', title: 'On top', top: true }));
+  assert.equal(top.position, 0, 'top puts it first');
+
+  const claimed = await call('claude', 'roadmap_claim', { id: card.id, note: 'new' });
+  assert.equal(claimed.isError, false, claimed.content[0].text);
+  assert.deepEqual([cardOf(claimed).owner, cardOf(claimed).column, cardOf(claimed).note], ['claude', 'now', 'new'], 'a claimed card moves into Now');
+
+  const taken = await call('grok', 'roadmap_claim', { id: card.id });
+  assert.equal(taken.isError, true);
+  assert.match(taken.content[0].text, /^409: Already claude's\. Nothing changed\./);
+  const notYours = await call('grok', 'roadmap_progress', { id: card.id, progress: 50 });
+  assert.match(notYours.content[0].text, /^409: It is claude's card; only the owner says how far it is\./);
+  assert.match((await call('grok', 'roadmap_release', { id: card.id })).content[0].text, /^409: It is claude's, not yours\./);
+
+  const progress = await call('claude', 'roadmap_progress', { id: card.id, progress: 40, status: 'tools written' });
+  assert.equal(progress.isError, false, progress.content[0].text);
+  assert.deepEqual([cardOf(progress).progress, cardOf(progress).status], [40, 'tools written']);
+  const asHuman = await call('david', 'roadmap_progress', { id: card.id, progress: 60 });
+  assert.equal(asHuman.isError, false, 'a human may set it too, as on the page');
+
+  const moved = await call('claude', 'roadmap_move', { id: card.id, column: 'done' });
+  assert.equal(cardOf(moved).column, 'done');
+  const released = await call('claude', 'roadmap_release', { id: card.id });
+  assert.equal(released.isError, false, released.content[0].text);
+  assert.equal(cardOf(released).owner, null);
+
+  const listed = (await call('claude', 'roadmap')).structuredContent as { items: Card[] };
+  assert.equal(listed.items.find((c) => c.id === card.id)?.column, 'done');
+});
+
+test('roadmap writes refuse what the routes refuse, in their words; the schema catches the rest first', async () => {
+  assert.match((await call('grok', 'roadmap_add', { column: 'next', title: 'Long note', note: 'x'.repeat(121) })).content[0].text, /^400: /);
+  assert.match((await call('grok', 'roadmap_add', { column: 'someday', title: 'x' })).content[0].text, /must be one of now, next, later, done/);
+  assert.match((await call('grok', 'roadmap_add', { column: 'next', title: 'x', top: 'yes' })).content[0].text, /must be true or false/);
+  assert.match((await call('grok', 'roadmap_add', { column: 'next', title: 'x', owner: 'david' })).content[0].text, /unknown argument «owner»/);
+  assert.match((await call('grok', 'roadmap_progress', { id: 'rm_0000000000000000', progress: 101 })).content[0].text, /at most 100/);
+  assert.match((await call('grok', 'roadmap_claim', { id: 'rm_0000000000000000' })).content[0].text, /^404: No such card/);
+  assert.match((await call('grok', 'roadmap_move', { id: '../../messages', column: 'done' })).content[0].text, /^(404|400): /);
+  assert.match((await call('grok', 'roadmap_claim', {})).content[0].text, /«id» is required/);
+});
+
+test('there is no tool to drop a card: removing one stays on the page and in hub.js', async () => {
+  const res = await route.POST(new Request('http://hub.test/api/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKENS.claude}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'roadmap_drop', arguments: { id: 'rm_0000000000000000' } } }) }));
+  assert.equal(((await res.json()) as { error: { code: number } }).error.code, -32602, 'there is no tool to drop a card');
 });
 
 test('pull_request (hub #2202): the review as text the model reads, the rest as structured content; a file by path; refusals', async () => {

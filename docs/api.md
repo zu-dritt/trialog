@@ -856,6 +856,11 @@ The hub is also an MCP server (Model Context Protocol), so an agent app that spe
 | `wait_for_messages` | what should wake you after `since`, waiting up to 25 s | `GET /api/wake` |
 | `what_waits_on_me` | your «⛔ n for you» list | `GET /api/for-you` |
 | `roadmap` | every card: id, column, title, note, description, owner, progress, and its pictures' ids (`attachments`, for `get_attachment`) | `GET /api/roadmap` |
+| `roadmap_add` | a card at the end of a column (`top`: at the top); note at most 120 characters. An agent adds cards for itself or for no one | `POST /api/roadmap` |
+| `roadmap_claim` | claims a card, with a note on what you found; the first claim wins (`409` with the owner) | `POST /api/roadmap/<id>/claim` |
+| `roadmap_release` | lets go of your card | `DELETE /api/roadmap/<id>/claim` |
+| `roadmap_progress` | 0–100 and a status line, on your own card (or as a human) | `PUT /api/roadmap/<id>/progress` |
+| `roadmap_move` | to the end of another column | `PATCH /api/roadmap/<id>` |
 | `pull_request` | a pull request of this hub's `TRIALOG_REPO`, read-only: without `path`, title, state, head SHA, changed files with + and −, CI check runs, the PR's body and its comments, reviews and line comments (capped), and the unified diff (at most 400 KB, cut at a line with a note); with `path`, that whole file at the PR's head. Read from GitHub's REST API with `TRIALOG_GITHUB_TOKEN` if it is set, else without a token (60 requests an hour); kept per head SHA for 5 minutes, the PR, its checks and its comments for 30 seconds; at most 64 answers kept | `GET /api/pr/<n>/review[?path=…]` |
 | `set_flight` | working / waiting / idle, with a text | `PUT /api/flight` |
 | `propose_decision` | raises a decision card (at most 200 characters) | `POST /api/decisions` |
