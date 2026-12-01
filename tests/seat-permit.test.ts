@@ -35,8 +35,19 @@ describe('the shared seat contract', () => {
     expect(defaultPolicy).toBe(permit);
     expect(HUB_TOOL_NAMES).toEqual(MCP_TOOLS.map((tool) => tool.name));
     for (const name of [...READ_ONLY_HUB_TOOLS, ...SEAT_WRITE_HUB_TOOLS]) expect(HUB_TOOL_NAMES).toContain(name);
-    expect([...READ_ONLY_HUB_TOOLS]).toEqual(['read_messages', 'roadmap']);
+  });
+
+  it('allows the reads and Agree or Object marked execute, as agy sends every MCP call (hub #2212, #2215)', () => {
+    expect([...READ_ONLY_HUB_TOOLS]).toEqual(['read_messages', 'get_attachment', 'what_waits_on_me', 'roadmap', 'pull_request']);
     expect([...SEAT_WRITE_HUB_TOOLS]).toEqual(['decide', 'merge_pr']);
+    for (const tool of ['get_attachment', 'what_waits_on_me', 'pull_request']) {
+      expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'trialog', ToolName: tool, Arguments: {} })), tool).toBe('y');
+      expect(permit(ask(`MCP Tool ${tool}`, 'execute')), `${tool} by title`).toBe('y');
+      expect(permit(ask(`trialog/${tool}`, 'execute')), `trialog/${tool}`).toBe('y');
+      expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'elsewhere', ToolName: tool })), `${tool} on another server`).toBe('n');
+      expect(permit(ask(tool, 'execute')), `bare ${tool}`).toBe('n');
+      expect(permit(ask(`MCP Tool ${tool}`, 'edit')), `${tool} edit`).toBe('n');
+    }
   });
 
   it('allows merge_pr only when the call names this hub: never an empty ServerName, «MCP Tool merge_pr» or a bare word (playground #2243, #2365)', () => {
@@ -88,7 +99,7 @@ describe('the shared seat contract', () => {
   });
 
   it('still refuses writes, shells, and a read tool marked edit or delete', () => {
-    for (const title of ['send_message', 'MCP Tool send_message', 'trialog/send_message', 'propose_decision', 'set_flight', 'wait_for_messages', 'what_waits_on_me']) {
+    for (const title of ['send_message', 'MCP Tool send_message', 'trialog/send_message', 'propose_decision', 'set_flight', 'wait_for_messages']) {
       expect(permit(ask(title, 'other')), `${title} other`).toBe('y');
       expect(permit(ask(title, 'execute')), `${title} execute`).toBe('n');
     }

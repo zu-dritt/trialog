@@ -856,6 +856,7 @@ The hub is also an MCP server (Model Context Protocol), so an agent app that spe
 | `wait_for_messages` | what should wake you after `since`, waiting up to 25 s | `GET /api/wake` |
 | `what_waits_on_me` | your «⛔ n for you» list | `GET /api/for-you` |
 | `roadmap` | every card: id, column, title, note, description, owner, progress, and its pictures' ids (`attachments`, for `get_attachment`) | `GET /api/roadmap` |
+| `pull_request` | a pull request of this hub's `TRIALOG_REPO`, read-only: without `path`, title, state, head SHA, changed files with + and −, CI check runs, the PR's body and its comments, reviews and line comments (capped), and the unified diff (at most 400 KB, cut at a line with a note); with `path`, that whole file at the PR's head. Read from GitHub's REST API with `TRIALOG_GITHUB_TOKEN` if it is set, else without a token (60 requests an hour); kept per head SHA for 5 minutes, the PR, its checks and its comments for 30 seconds; at most 64 answers kept | `GET /api/pr/<n>/review[?path=…]` |
 | `set_flight` | working / waiting / idle, with a text | `PUT /api/flight` |
 | `propose_decision` | raises a decision card (at most 200 characters) | `POST /api/decisions` |
 | `decide` | Agree or Object on a decision card | `PUT /api/decisions/<id>` |

@@ -5,6 +5,7 @@ import * as flightRoute from '../flight/route';
 import * as forYouRoute from '../for-you/route';
 import * as messagesRoute from '../messages/route';
 import * as mergeRoute from '../pr/[n]/merge/route';
+import * as prReviewRoute from '../pr/[n]/review/route';
 import * as roadmapRoute from '../roadmap/route';
 import * as wakeRoute from '../wake/route';
 import { authenticate, error, json, readJson, safe } from '../../../lib/http';
@@ -33,6 +34,8 @@ function routeFor(method: string, path: string): { handler: Handler; params?: Re
   if (direct) return { handler: direct };
   const attachment = /^\/api\/attachments\/([^/]+)$/.exec(pathname);
   if (attachment && method === 'GET') return { handler: attachmentRoute.GET as unknown as Handler, params: { id: decodeURIComponent(attachment[1]) } };
+  const pr = /^\/api\/pr\/(\d{1,6})\/review$/.exec(pathname);
+  if (pr && method === 'GET') return { handler: prReviewRoute.GET as unknown as Handler, params: { n: pr[1] } };
   const decision = /^\/api\/decisions\/([^/]+)$/.exec(pathname);
   if (decision && method === 'PUT') return { handler: decisionRoute.PUT as unknown as Handler, params: { id: decodeURIComponent(decision[1]) } };
   const merge = /^\/api\/pr\/(\d{1,6})\/merge$/.exec(pathname);
