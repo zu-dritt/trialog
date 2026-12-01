@@ -52,6 +52,11 @@ export interface NewMessage {
    * when it answers none. A reply can't go to another room than the message it answers.
    */
   room?: string | null;
+  /**
+   * Where the message goes when `room` is left out and it answers no message, if that room exists;
+   * otherwise `main`. The routes set it to Workshop for an agent writing to an agent (1 Dec).
+   */
+  defaultRoom?: string | null;
 }
 /** An image that has already been checked and re-encoded (lib/images.ts). */
 export interface NewAttachment {
@@ -152,8 +157,10 @@ export interface NewPoll {
   question: string;
   options: string[];
   recipient?: Sender | null;
-  /** The room the poll goes to. Left out or null: `main`. */
+  /** The room the poll goes to. Left out or null: `defaultRoom` if it exists, else `main`. */
   room?: string | null;
+  /** As NewMessage.defaultRoom. */
+  defaultRoom?: string | null;
 }
 export interface NewDecision {
   creator: Sender;
@@ -162,6 +169,8 @@ export interface NewDecision {
   reply_to?: number | null;
   /** The room the card goes to, by the same rule as NewMessage.room. */
   room?: string | null;
+  /** As NewMessage.defaultRoom. */
+  defaultRoom?: string | null;
 }
 export interface NewRoom {
   id: string;
@@ -1318,10 +1327,10 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
   }
   /**
    * The room a new message goes to: the one asked for; without one, the room of the message it
-   * answers, and `main` when it answers none. Throws when the answered message or the room does
-   * not exist, or when the two are different rooms.
+   * answers, and when it answers none, `fallback` if that room exists, else `main`. Throws when the
+   * answered message or the room asked for does not exist, or when the two are different rooms.
    */
-  async function roomFor(tx: Queryable, room: string | null, replyTo: number | null): Promise<string> {
+  async function roomFor(tx: Queryable, room: string | null, replyTo: number | null, fallback: string | null = null): Promise<string> {
     let answered: string | null = null;
     if (replyTo !== null) {
       // A reply must answer a message that exists. The foreign key would refuse it too; asking
@@ -1330,7 +1339,11 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       if (!parent) throw new ReplyTargetError(replyTo);
       answered = parent.room as string;
     }
-    if (room === null) return answered ?? MAIN_ROOM;
+    if (room === null && answered !== null) return answered;
+    if (room === null) {
+      if (fallback === null || fallback === MAIN_ROOM) return MAIN_ROOM;
+      return (await tx.query(`SELECT 1 FROM rooms WHERE id = $1::text`, [fallback])).length ? fallback : MAIN_ROOM;
+    }
     if (answered !== null && answered !== room) throw new RoomError('other room', room, { id: replyTo as number, room: answered });
     if (room !== MAIN_ROOM && !(await tx.query(`SELECT 1 FROM rooms WHERE id = $1::text`, [room])).length) throw new RoomError('not found', room);
     return room;
@@ -1338,7 +1351,7 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
 
   return {
     ensure,
-    async add({ sender, recipient, text, pinned, attachments = [], reply_to = null, room = null, replyOnce = false }, limitPerMin = RATE_LIMIT_PER_MIN) {
+    async add({ sender, recipient, text, pinned, attachments = [], reply_to = null, room = null, defaultRoom = null, replyOnce = false }, limitPerMin = RATE_LIMIT_PER_MIN) {
       await ensure();
       recipient = notToSelf(sender, recipient);
       return db.transaction(async (tx) => {
@@ -1349,7 +1362,7 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
           [sender],
         );
         if ((n as number) >= limitPerMin) return null;
-        const inRoom = await roomFor(tx, room, reply_to);
+        const inRoom = await roomFor(tx, room, reply_to, defaultRoom);
         // After the lock, so two replies at once are one after the other here and the second sees the
         // first; after the room, so a reply into the wrong room is told that first.
         if (replyOnce && reply_to !== null) {
@@ -2083,7 +2096,7 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       );
       return rows.map(toStatus);
     },
-    async createPoll({ creator, question, options, recipient = null, room = null }, limitPerMin = RATE_LIMIT_PER_MIN) {
+    async createPoll({ creator, question, options, recipient = null, room = null, defaultRoom = null }, limitPerMin = RATE_LIMIT_PER_MIN) {
       await ensure();
       recipient = notToSelf(creator, recipient);
       const id = newPollId();
@@ -2098,7 +2111,7 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
           `INSERT INTO messages (sender, recipient, text, room)
            VALUES ($1::text, $2::text, $3::text, $4::text)
            RETURNING ${BASE_COLS}`,
-          [creator, recipient, question, await roomFor(tx, room, null)],
+          [creator, recipient, question, await roomFor(tx, room, null, defaultRoom)],
         );
         await tx.query(
           `INSERT INTO polls (id, message_id, creator, question, options)
@@ -2278,13 +2291,13 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       return rows.map(toMessageReactions);
     },
 
-    async createDecision({ creator, prompt, recipient = null, reply_to = null, room = null }, roster = [], limitPerMin = RATE_LIMIT_PER_MIN, participants = []) {
+    async createDecision({ creator, prompt, recipient = null, reply_to = null, room = null, defaultRoom = null }, roster = [], limitPerMin = RATE_LIMIT_PER_MIN, participants = []) {
       await ensure();
       recipient = notToSelf(creator, recipient);
       const id = newDecisionId();
       return db.transaction(async (tx) => {
         await tx.query(`SELECT pg_advisory_xact_lock(${LOCK_ID})`, []);
-        const inRoom = await roomFor(tx, room, reply_to);
+        const inRoom = await roomFor(tx, room, reply_to, defaultRoom);
         const [{ n }] = await tx.query(
           `SELECT count(*)::int AS n FROM messages WHERE sender = $1::text AND created_at > now() - interval '60 seconds'`,
           [creator],
@@ -2518,10 +2531,11 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
     return room;
   };
   /** The same rule as the SQL store's roomFor. */
-  const roomFor = (room: string | null, replyTo: number | null): string => {
+  const roomFor = (room: string | null, replyTo: number | null, fallback: string | null = null): string => {
     const parent = replyTo === null ? undefined : rows.find((m) => m.id === replyTo);
     if (replyTo !== null && !parent) throw new ReplyTargetError(replyTo);
-    if (room === null) return parent?.room ?? MAIN_ROOM;
+    if (room === null && parent) return parent.room;
+    if (room === null) return fallback !== null && roomRows.some((r) => r.id === fallback) ? fallback : MAIN_ROOM;
     if (parent && parent.room !== room) throw new RoomError('other room', room, { id: parent.id, room: parent.room });
     if (!roomRows.some((r) => r.id === room)) throw new RoomError('not found', room);
     return room;
@@ -2687,12 +2701,12 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
   const noDb = { query: async () => [] }; // the memory blobs don't use a database
   return {
     async ensure() {},
-    async add({ sender, recipient, text, pinned, attachments = [], reply_to = null, room = null, replyOnce = false }, limitPerMin = RATE_LIMIT_PER_MIN) {
+    async add({ sender, recipient, text, pinned, attachments = [], reply_to = null, room = null, defaultRoom = null, replyOnce = false }, limitPerMin = RATE_LIMIT_PER_MIN) {
       const cutoff = now() - 60_000;
       recipient = notToSelf(sender, recipient);
       const recent = rows.filter((m) => m.sender === sender && Date.parse(m.created_at) > cutoff).length;
       if (recent >= limitPerMin) return null;
-      const target = roomFor(room, reply_to);
+      const target = roomFor(room, reply_to, defaultRoom);
       // No await before push: in one process that is the lock. After the room, as in the SQL store.
       if (replyOnce && reply_to !== null) {
         const earlier = rows.find((m) => m.reply_to === reply_to && m.sender === sender);
@@ -3128,12 +3142,12 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
         .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || a.participant.localeCompare(b.participant))
         .map((s) => ({ ...s }));
     },
-    async createPoll({ creator, question, options, recipient = null, room = null }, limitPerMin = RATE_LIMIT_PER_MIN) {
+    async createPoll({ creator, question, options, recipient = null, room = null, defaultRoom = null }, limitPerMin = RATE_LIMIT_PER_MIN) {
       const cutoff = now() - 60_000;
       recipient = notToSelf(creator, recipient);
       const recent = rows.filter((m) => m.sender === creator && Date.parse(m.created_at) > cutoff).length;
       if (recent >= limitPerMin) return null;
-      const m = push({ sender: shaped(creator), recipient: recipient ? shaped(recipient) : null, text: question, room: roomFor(room, null) });
+      const m = push({ sender: shaped(creator), recipient: recipient ? shaped(recipient) : null, text: question, room: roomFor(room, null, defaultRoom) });
       const row: PollRow = {
         id: newPollId(),
         message_id: m.id,
@@ -3229,9 +3243,9 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       const ids = [...new Set(reactionRows.map((r) => r.message_id))].filter((id) => messageInRoom(id, room)).sort((a, b) => a - b);
       return ids.map((message_id) => ({ message_id, reactions: reactionsOn(message_id) }));
     },
-    async createDecision({ creator, prompt, recipient = null, reply_to = null, room = null }, roster = [], limitPerMin = RATE_LIMIT_PER_MIN, participants = []) {
+    async createDecision({ creator, prompt, recipient = null, reply_to = null, room = null, defaultRoom = null }, roster = [], limitPerMin = RATE_LIMIT_PER_MIN, participants = []) {
       shaped(creator);
-      const target = roomFor(room, reply_to);
+      const target = roomFor(room, reply_to, defaultRoom);
       const cutoff = now() - 60_000;
       const recent = rows.filter((m) => m.sender === creator && Date.parse(m.created_at) > cutoff).length;
       if (recent >= limitPerMin) return null;

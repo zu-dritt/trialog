@@ -48,6 +48,32 @@ test('send --attach refuses files that are not images, missing files and more th
   assert.equal((await hub('send', '--attach')).code, 64, '--attach needs a file');
 });
 
+test('send refuses a JSON request body as its text, from stdin or the command line, before sending anything', async () => {
+  const piped = (input: string, ...args: string[]): Promise<{ code: number; stderr: string }> => new Promise((resolve) => {
+    const child = execFile(process.execPath, [HUB, 'send', ...args], {
+      env: { ...process.env, HUB_URL: 'http://127.0.0.1:9', HUB_TOKEN: 'cli-test-token-0123456789abcdef' },
+    }, (error, _stdout, stderr) => resolve({ code: error ? Number(error.code ?? 1) : 0, stderr }));
+    child.stdin?.end(input);
+  });
+  // 1 Dec: `{"room":"workshop","text":…}` piped into `send -` posted 17 raw bodies to Main.
+  for (const [input, args] of [
+    ['{"room":"workshop","text":"PR 12 is green."}\n', ['-']],
+    ['  {"text": "only text"} ', ['-']],
+    ['', ['{"room":"workshop"}']],
+  ] as const) {
+    const { code, stderr } = await piped(input, ...args);
+    assert.equal(code, 64, input || args[0]);
+    assert.match(stderr, /a request body, not a message\. Send the words as the text and the room with --room/);
+    assert.doesNotMatch(stderr, /fetch failed|ECONNREFUSED/, 'no request was attempted');
+  }
+  // Other text that looks like JSON is a message like any other: it gets as far as the request.
+  for (const text of ['{"verdict":"ok"}', '{ not json, room: x }', '["room","text"]']) {
+    const { code, stderr } = await piped('', text);
+    assert.notEqual(code, 64, text);
+    assert.doesNotMatch(stderr, /request body/, text);
+  }
+});
+
 test('get needs an attachment id', async () => {
   const { code, stderr } = await hub('get', '42');
   assert.equal(code, 64);
