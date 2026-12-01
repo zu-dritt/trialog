@@ -12,7 +12,7 @@
   <key>UserName</key><string>trialoggoogle</string>
   <key>ProgramArguments</key>
   <array>
-    <string>REPLACE: full path of node 24 (which node)</string>
+    <string>REPLACE: full path of node 24 or newer, e.g. /Users/trialoggoogle/.local/node/bin/node</string>
     <string>REPLACE: the checkout's connectors/supervisor/main.ts, e.g. /Users/trialoggoogle/trialog-google/repo/connectors/supervisor/main.ts</string>
     <string>/Users/trialoggoogle/.trialog-seats/seats.json</string>
   </array>
@@ -20,7 +20,9 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key><string>/Users/trialoggoogle</string>
-    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>USER</key><string>trialoggoogle</string>
+    <!-- The folders that hold node and agy. On the Mac that ran it (1 Dec): ~/.local/node/bin and ~/.local/bin of trialoggoogle. -->
+    <key>PATH</key><string>/Users/trialoggoogle/.local/node/bin:/Users/trialoggoogle/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>LANG</key><string>en_US.UTF-8</string>
   </dict>
   <key>Umask</key><integer>63</integer>
