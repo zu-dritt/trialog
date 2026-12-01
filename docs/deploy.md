@@ -224,6 +224,7 @@ This section is about Trialog's own Playground, not your fork. The GitHub Action
 - **Before the alias moves**, the script refuses unless:
   - `ci.yml` succeeded on that exact SHA (it waits up to 20 minutes);
   - the new deployment is Ready, a preview of this project, with the SHA and its commit subject in its metadata, and the runtime settings it needs.
+  - the new deployment's hub can run with its participants and tokens: asked `GET /api/participants` without a token, it answers 401 (fine). Its 500 «Configuration error…» (two seats with the same token, or a seat without one) leaves the alias where it is. Any other answer, such as a Vercel login page in front of the preview or a timeout, is logged as «hub-config: not checked» and does not stop the deploy, so **the first deploy's log should say «hub-config: ok»**: «not checked» there means the probe can't reach the hub (Deployment Protection, say) and checks nothing.
 - **The schema brake:** it compares the commit the alias runs now with the target. It stops, and leaves the alias where it is, when anything about the database differs:
   - `migrations/`, `schema.sql`, any `.sql` file, drizzle files;
   - the schema statements in `lib/store.ts`, or `NAME_PATTERN`, `MAIN_ROOM` and `MAX_ATTACHMENT_BYTES` in `lib/shared.ts`;

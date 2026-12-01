@@ -804,3 +804,67 @@ test('the workflow hands each seat token secret to the mask and deploy steps, an
     for (const l of lines) assert.equal(l.trim(), `${name}: \${{ secrets.${name} }}`);
   }
 });
+// Tokens unique before the alias (1 Dec): the new deployment's hub is asked without a token.
+test('hub-config: the hub\'s configuration error refuses the alias; its 401 passes; anything else is logged as not checked', async () => {
+  const { HUB_MISCONFIGURED, hubConfigVerdict } = (await import(/* @vite-ignore */ script)) as { HUB_MISCONFIGURED: string; hubConfigVerdict: (r: { status: number | null; body: unknown }) => { ok: boolean; line: string } };
+  const { MISCONFIGURED } = await import('../lib/http');
+  assert.equal(HUB_MISCONFIGURED, MISCONFIGURED, 'the same words the hub answers with');
+
+  const clash = hubConfigVerdict({ status: 500, body: { error: MISCONFIGURED } });
+  assert.equal(clash.ok, false);
+  assert.match(clash.line, /^hub-config: fail: the new deployment reports a configuration error \(two seats with the same token/);
+  assert.deepEqual(hubConfigVerdict({ status: 401, body: { error: 'Missing or wrong token. Send "Authorization: Bearer <your token>".' } }), { ok: true, line: 'hub-config: ok' });
+  for (const [status, body, line] of [
+    [500, { error: 'Server error. Check the Vercel function logs.' }, 'hub-config: not checked (the deployment answered 500)'],
+    [401, null, 'hub-config: not checked (the deployment answered 401, not the hub)'],
+    [302, null, 'hub-config: not checked (the deployment answered 302, not the hub)'],
+    [null, null, 'hub-config: not checked (the deployment answered nothing, not the hub)'],
+  ] as const) {
+    assert.deepEqual(hubConfigVerdict({ status, body }), { ok: true, line }, String(status));
+  }
+
+  const cli = run(['hub-config-verdict'], { input: JSON.stringify({ status: 500, body: { error: MISCONFIGURED } }) });
+  assert.equal(cli.status, 1, cli.text);
+  assert.match(cli.stdout, /hub-config: fail/);
+});
+
+test('hub-config: a real hub with two seats sharing a token answers the configuration error to a request without a token', async () => {
+  const keep = { ...process.env };
+  try {
+    for (const name of ['GROK_TOKEN', 'CLAUDE_TOKEN', 'DAVID_TOKEN']) delete process.env[name];
+    process.env.PARTICIPANTS = 'grok:agent,claude:agent,david:human:Orchestrator';
+    process.env.GROK_TOKEN = 'shared-token-0123456789abcdef';
+    process.env.CLAUDE_TOKEN = 'shared-token-0123456789abcdef';
+    process.env.DAVID_TOKEN = 'david-token-0123456789abcdefgh';
+    const route = (await import('../app/api/participants/route')) as unknown as { GET: (r: Request) => Promise<Response> };
+    // The hub logs the configuration error; quiet here, and put back even when the request throws.
+    const error = console.error;
+    console.error = () => {};
+    let res: Response;
+    try {
+      res = await route.GET(new Request('https://collab-hub-abc.vercel.app/api/participants'));
+    } finally {
+      console.error = error;
+    }
+    const { hubConfigVerdict } = (await import(/* @vite-ignore */ script)) as { hubConfigVerdict: (r: { status: number | null; body: unknown }) => { ok: boolean; line: string } };
+    const verdict = hubConfigVerdict({ status: res.status, body: await res.json() });
+    assert.equal(verdict.ok, false, verdict.line);
+    process.env.CLAUDE_TOKEN = 'claude-token-0123456789abcdefg';
+    const fine = await route.GET(new Request('https://collab-hub-abc.vercel.app/api/participants'));
+    assert.deepEqual(hubConfigVerdict({ status: fine.status, body: await fine.json() }), { ok: true, line: 'hub-config: ok' });
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k];
+    Object.assign(process.env, keep);
+  }
+});
+
+test('run asks the new deployment after the pre-alias checks and before the alias moves', () => {
+  const source = readFileSync(script, 'utf8');
+  const runBody = source.slice(source.indexOf('async function run()'));
+  const pre = runBody.indexOf("refuse('pre-alias checks failed");
+  const probe = runBody.indexOf('await probeHubConfig(deploymentUrl)');
+  const alias = runBody.indexOf('runVercel(aliasArgs(deploymentUrl))');
+  assert.ok(pre > 0 && probe > pre && alias > probe, 'pre-alias, then the hub, then the alias');
+  assert.match(runBody, /if \(!hubConfig\.ok\) refuse\(/);
+  assert.match(source, /fetch\(new URL\('\/api\/participants', deploymentUrl\), \{ cache: 'no-store', redirect: 'manual', signal: AbortSignal\.timeout\(HUB_PROBE_MS\) \}\)/, 'no token, no redirect followed, a timeout');
+});

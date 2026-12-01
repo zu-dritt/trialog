@@ -29,7 +29,9 @@
 // VERCEL_GIT_COMMIT_MESSAGE from the deploy, so those names are not read from the Action
 // environment. The SHA and the commit subject passed as meta are checked instead.
 // After the deployment is Ready, the deployment object is inspected (state, target,
-// project, team, git meta, runtime env names). The env-pull API is not called.
+// project, team, git meta, runtime env names). The env-pull API is not called. Then the new
+// deployment's hub is asked, without a token, whether its participants and tokens are usable
+// (hubConfigVerdict); two seats sharing a token refuse the alias.
 //
 // `vercel link` is skipped when VERCEL_ORG_ID and VERCEL_PROJECT_ID are already the
 // amberleaf collab-hub ids. The link command asks the CLI to load the user before it
@@ -85,6 +87,10 @@ const READY_STATES = new Set(['BLOCKED', 'BUILDING', 'CANCELED', 'ERROR', 'INITI
 const CI_WAIT_MS = 20 * 60 * 1000;
 const CI_POLL_MS = 15 * 1000;
 const READY_WAIT_MS = 15 * 60 * 1000;
+/** The hub's own answer when its participants setting can't be used (MISCONFIGURED in lib/http.ts; a test keeps the two equal). */
+export const HUB_MISCONFIGURED = 'Configuration error. The details are in the server log.';
+/** How long the new deployment may take to answer the config probe (a cold start included). */
+const HUB_PROBE_MS = 30 * 1000;
 const READY_POLL_MS = 10 * 1000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -484,6 +490,34 @@ export function preAliasVerdict({ deployment, sha, seatTokens = [] }) {
   return { ok: true, lines };
 }
 
+/**
+ * What the new deployment's hub says about its own setting, asked without a token before the alias
+ * moves (1 Dec: a deploy went green although two seats shared a token, and the hub then answered 500
+ * «… hold the same token» for every request). The hub reads its participants and tokens before it
+ * looks at the request, so a request without a token answers 401 when the setting is usable and 500
+ * with its configuration error when it isn't. Only that error refuses the alias; an answer that isn't
+ * the hub's (a Vercel login in front of the preview, a timeout) is logged as not checked.
+ */
+export function hubConfigVerdict({ status, body }) {
+  const error = body && typeof body === 'object' && typeof body.error === 'string' ? body.error : null;
+  if (status === 401 && error !== null) return { ok: true, line: 'hub-config: ok' };
+  if (status === 500 && error === HUB_MISCONFIGURED) {
+    return { ok: false, line: 'hub-config: fail: the new deployment reports a configuration error (two seats with the same token, or a seat without one); see its function log' };
+  }
+  return { ok: true, line: `hub-config: not checked (the deployment answered ${Number.isInteger(status) ? status : 'nothing'}${error === null ? ', not the hub' : ''})` };
+}
+
+/** Asks the new deployment, without a token, so it answers with its setting's state (hubConfigVerdict). */
+async function probeHubConfig(deploymentUrl) {
+  try {
+    const response = await fetch(new URL('/api/participants', deploymentUrl), { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(HUB_PROBE_MS) });
+    const body = await response.json().catch(() => null);
+    return hubConfigVerdict({ status: response.status, body });
+  } catch {
+    return hubConfigVerdict({ status: null, body: null });
+  }
+}
+
 function commitSubject(sha) {
   const result = git(['log', '-1', '--format=%s', sha]);
   if (result.status !== 0) return '';
@@ -728,6 +762,9 @@ async function run() {
   const verdict = preAliasVerdict({ deployment, sha, seatTokens: seatTokensToPass() });
   for (const line of verdict.lines) console.log(line);
   if (!verdict.ok) refuse('pre-alias checks failed; the Playground alias was not moved');
+  const hubConfig = await probeHubConfig(deploymentUrl);
+  console.log(hubConfig.line);
+  if (!hubConfig.ok) refuse('the new deployment\'s hub cannot run with its tokens; the Playground alias was not moved');
 
   const assigned = await runVercel(aliasArgs(deploymentUrl));
   printCommandOutput(assigned, subject);
@@ -869,6 +906,11 @@ async function command(name) {
     console.log('git-names: ok');
     console.log('before-deploy: ok');
     return 0;
+  }
+  if (name === 'hub-config-verdict') {
+    const verdict = hubConfigVerdict(parseJson(await readStdin()));
+    console.log(verdict.line);
+    return verdict.ok ? 0 : 1;
   }
   if (name === 'pre-alias-verdict') {
     const input = parseJson(await readStdin());
