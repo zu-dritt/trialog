@@ -26,7 +26,16 @@ export interface Participant {
    * the sender of a message, "@name", the API, the database).
    */
   label?: string;
+  /**
+   * false when DECISION_VOTERS is set and leaves this participant out: their answer isn't needed on a
+   * decision to everyone or to an agent, and they can't record one there (lib/open-decisions.ts).
+   * Left out (or true) for a voter, which everyone is while DECISION_VOTERS is unset.
+   */
+  voter?: boolean;
 }
+
+/** Whether a participant's answer counts on decisions to everyone or to an agent (DECISION_VOTERS). */
+export const isVoter = (p: Pick<Participant, 'voter'> | undefined): boolean => p?.voter !== false;
 
 /** A label has 1 to 24 characters: letters, digits, spaces and "-", and starts and ends with a letter or digit. */
 export const LABEL_MAX_LENGTH = 24;

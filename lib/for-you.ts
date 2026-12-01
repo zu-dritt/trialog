@@ -54,7 +54,7 @@ export function forYou(input: {
   // Only a human gives goes; an agent's list is the decisions addressed to it, nothing more.
   const human = person?.kind === 'human';
   const items: ForYouItem[] = [];
-  for (const d of openDecisionsFor(decisions, me)) {
+  for (const d of openDecisionsFor(decisions, me, participants)) {
     items.push({ kind: 'decision', key: `decision-${d.decision.id}`, text: `Agree or Object: ${promptPreview(d.decision.prompt.replace(/^@\w+\s+/, ''), 90)}`, href: null, since: d.decision.created_at, message: { id: d.decision.message_id, room: d.room }, decision: { id: d.decision.id, ...(d.recipient === me ? { to_you: true } : {}) } });
   }
   if (human) {

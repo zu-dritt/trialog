@@ -44,7 +44,7 @@ export const POST = safe(async (request: Request) => {
   if (denied) return denied;
   const [body, bad] = await readJson(request, MAX_BODY_BYTES);
   if (bad) return bad;
-  const { names } = loadRoster();
+  const { names, participants } = loadRoster();
   const input = parseDecisionInput(body, names);
   if (!input.ok) return error(input.status, input.error);
   const store = await getStore();
@@ -56,7 +56,10 @@ export const POST = safe(async (request: Request) => {
       recipient: input.recipient,
       reply_to: input.replyTo,
       room: input.room,
-    }, names);
+    // Agreed as decisionShouldMarkAgreed says: on a card to everyone or to an agent, when every voter
+    // has (DECISION_VOTERS; everyone while unset), so the creator's own Agree may be enough; on a card
+    // to a human, only when that human has, so never at creation.
+    }, names, undefined, participants);
   } catch (e) {
     if (e instanceof ReplyTargetError) return error(400, e.message);
     if (e instanceof RoomError) return roomError(e);

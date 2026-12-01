@@ -83,5 +83,5 @@ test('the phone: «stuck» on the Needs me chip, and on the Activity card a line
   const activity = readFileSync(new URL('../app/m/activity.tsx', import.meta.url), 'utf8');
   assert.match(activity, /onClick=\{\(\) => onOpenMessage\?\.\(a\.missed_wake!\.message_id\)\} data-missed-wake=""/);
   assert.match(activity, />stuck</);
-  assert.match(readFileSync(new URL('../app/m/page.tsx', import.meta.url), 'utf8'), /<ActivityTab .*onOpenMessage=\{openMessage\} \/>/);
+  assert.match(readFileSync(new URL('../app/m/page.tsx', import.meta.url), 'utf8'), /<ActivityTab .*onOpenMessage=\{openMessage\}[ />]/);
 });

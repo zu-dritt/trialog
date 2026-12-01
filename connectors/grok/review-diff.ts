@@ -2,6 +2,7 @@
 // repository and fetch that, with no token and no cookies. Nothing here calls a model.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
+import { mentions } from '../../lib/shared.ts';
 import type { HubMessage } from './decide.ts';
 
 /** A diff larger than this is not saved. Two mebibytes covers a review and keeps a turn short. */
@@ -70,21 +71,25 @@ export function reviewLinksIn(text: string): ReviewTarget[] {
 
 export interface ReviewDiffOptions {
   cwd: string;
+  /** The seat's own hub name (google, google-desk-1, …). Default google. */
+  me?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   maxBytes?: number;
 }
 
 /**
- * For messages whose recipient is Google, fetch this repository's public diff and write it
+ * For messages to this seat (or naming it with @), fetch this repository's public diff and write it
  * under `reviews/` in `cwd`. Returns the note for that turn (empty when there is nothing to fetch).
  * A failure, a timeout, or a body over the cap is a line in the note. The bytes are not.
  */
 export async function reviewDiffNote(messages: readonly HubMessage[], opts: ReviewDiffOptions): Promise<string> {
   const jobs: { id: number; target: ReviewTarget; name: string }[] = [];
   let skippedForCap = 0;
+  const me = (opts.me ?? 'google').toLowerCase();
   for (const message of [...messages].sort((a, b) => a.id - b.id)) {
-    if (message.recipient?.toLowerCase() !== 'google') continue;
+    // A desk seat gets its diffs too (Google, hub #2447): to it, or naming it with @.
+    if (message.recipient?.toLowerCase() !== me && !mentions(message.text, me)) continue;
     if (!Number.isSafeInteger(message.id) || message.id < 0) continue;
     const links = reviewLinksIn(message.text);
     links.forEach((target, index) => {

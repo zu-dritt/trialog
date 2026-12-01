@@ -59,6 +59,28 @@ struct HubView: UIViewRepresentable {
         return path == "/\(phonePath)" || path == "/\(phonePath)/"
     }
 
+    /// What to hand off to a Mac for the page now showing (card «iPhone Handoff»): the desktop page that
+    /// matches the phone page, on this hub. The phone page is the wrong target on a Mac, so: a message
+    /// (/m?msg=42) goes to /?msg=42, the roadmap tab to /roadmap, and anything else (a decision's own
+    /// screen too: its message isn't in the address) to /. Nil, so nothing is offered, when the page is
+    /// not the phone page of this hub. Never the token, which lives in the page's storage, not in its address.
+    static func handoffURL(_ url: URL?, hub: URL) -> URL? {
+        guard let url, isPhonePage(url), url.host == hub.host, url.scheme == hub.scheme, url.port == hub.port else { return nil }
+        let query = url.query.map { "?\($0)" } ?? ""
+        // The same allowlist a tapped push uses: a plain query, so nothing odd is handed to another device.
+        guard let phone = Push.openURL(userInfo: ["open": "/\(phonePath)\(query)"], hub: hub) else { return nil }
+        let items = URLComponents(url: phone, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        var desktop = URLComponents(url: hub, resolvingAgainstBaseURL: false)
+        desktop?.path = "/"
+        if let msg = value("msg"), !msg.isEmpty, msg.count <= 12, msg.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            desktop?.queryItems = [URLQueryItem(name: "msg", value: msg)]
+        } else if value("screen") == nil, value("tab") == "roadmap" {
+            desktop?.path = "/roadmap"
+        }
+        return desktop?.url
+    }
+
     /// Where to go instead when the hub answers the phone page with `status`: its own page at / when
     /// it has no phone page (404, a hub older than v0.4); nil to keep what came.
     static func fallback(for url: URL?, status: Int, hub: URL) -> URL? {
@@ -101,7 +123,15 @@ struct HubView: UIViewRepresentable {
         let onPhonePage: (Bool) -> Void
         private lazy var dictation = Dictation()
         /// The page, for a tapped push that arrives while it shows.
-        weak var webView: WKWebView?
+        weak var webView: WKWebView? {
+            didSet {
+                // The phone page changes screens with pushState, which no navigation callback reports: watch the address.
+                watching = webView?.observe(\.url, options: [.initial, .new]) { [weak self] view, _ in
+                    MainActor.assumeIsolated { self?.offerHandoff(view.url) }
+                }
+            }
+        }
+        private var watching: NSKeyValueObservation?
         private var opening: NSObjectProtocol?
         /// Set once the phone page was missing, so the hub's own page is never answered with another fallback.
         private var fellBack = false
@@ -116,6 +146,20 @@ struct HubView: UIViewRepresentable {
 
         deinit {
             if let opening { NotificationCenter.default.removeObserver(opening) }
+        }
+
+        /// Tell the system which page is open, so a Mac on the same iCloud account can pick it up in its browser.
+        func offerHandoff(_ url: URL?) {
+            guard let page = HubView.handoffURL(url, hub: account.hubURL) else {
+                webView?.userActivity?.invalidate()
+                webView?.userActivity = nil
+                return
+            }
+            let activity = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+            activity.webpageURL = page
+            activity.isEligibleForHandoff = true
+            webView?.userActivity = activity
+            activity.becomeCurrent()
         }
 
         /// A push was tapped while the page shows: go there. Without a page, it waits for the next one.

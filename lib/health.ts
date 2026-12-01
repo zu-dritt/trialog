@@ -60,6 +60,8 @@ export interface AgentHealth {
   state: FlightState;
   /** The flight's text, empty while resting. */
   text: string;
+  /** When the flight was set, null while resting (for «since 10:31» on the phone). */
+  since?: string | null;
   /** Set while a «waiting» flight has a step for a human: who, what, since when. */
   blocked: HealthBlocked | null;
   /** The agent's own last pull request that was merged (its branch starts «name/»). */
@@ -124,6 +126,7 @@ export function healthReport(input: {
       word: wordOf(flight),
       state: flight?.state ?? 'idle',
       text: flight && flight.state !== 'idle' ? flight.text : '',
+      since: flight && flight.state !== 'idle' ? flight.since : null,
       blocked: blockedOf(flight, humans, mergedNumbers, repo),
       last_merge: lastMergeOf(p.name, merges),
       missed_wake: missedWakeOf({ agent: p.name, wakes, messages, reads, heardAt: heard, now }),

@@ -56,6 +56,10 @@ export interface DayPr {
   opened_at: string;
   merged_at: string | null;
   review_events: PrReviewEvent[];
+  /** The head commit, for telling a review of an older head from the current round; null when unknown. */
+  head_sha?: string | null;
+  /** The head commit's checks, all together (GitHub's status rollup): null when unknown (no token, or none yet). */
+  ci?: 'success' | 'failure' | 'pending' | null;
   hub: {
     review_asked: HubReviewStep | null;
     review_answered: (HubReviewStep & { outcome: 'approved' | 'changes_requested' }) | null;
@@ -123,9 +127,10 @@ const excerpt = (text: string | null | undefined): string => {
 
 type GitHubPr = Omit<DayPr, 'hub'>;
 
-const PR_FIELDS = `number title url body createdAt mergedAt isDraft additions deletions baseRefName
+const PR_FIELDS = `number title url body createdAt mergedAt isDraft additions deletions baseRefName headRefOid
   author { login } mergedBy { login }
   reviews(first: 30) { nodes { state submittedAt body author { login } } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   comments(first: 50) { nodes { createdAt body author { login } } }`;
 
 /** The GraphQL request: the day's merges into `base`, and what is open against it. */
@@ -143,11 +148,20 @@ export function prsDayQuery(repo: string, base: string, from: number, to: number
   };
 }
 
+/** GitHub's rollup state of a commit's checks, in three words: SUCCESS; FAILURE or ERROR; PENDING or EXPECTED. */
+export function ciOf(state: unknown): 'success' | 'failure' | 'pending' | null {
+  if (state === 'SUCCESS') return 'success';
+  if (state === 'FAILURE' || state === 'ERROR') return 'failure';
+  if (state === 'PENDING' || state === 'EXPECTED') return 'pending';
+  return null;
+}
+
 interface GqlPr {
-  number?: unknown; title?: unknown; url?: unknown; body?: unknown; createdAt?: unknown; mergedAt?: unknown; isDraft?: unknown;
+  number?: unknown; title?: unknown; url?: unknown; body?: unknown; createdAt?: unknown; mergedAt?: unknown; isDraft?: unknown; headRefOid?: unknown;
   additions?: unknown; deletions?: unknown; author?: { login?: unknown } | null; mergedBy?: { login?: unknown } | null;
   reviews?: { nodes?: { state?: unknown; submittedAt?: unknown; body?: unknown; author?: { login?: unknown } | null }[] } | null;
   comments?: { nodes?: { createdAt?: unknown; body?: unknown; author?: { login?: unknown } | null }[] } | null;
+  commits?: { nodes?: { commit?: { statusCheckRollup?: { state?: unknown } | null } | null }[] } | null;
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
@@ -174,10 +188,12 @@ export function fromGraphql(node: GqlPr | null | undefined): GitHubPr | null {
     opened_at: node.createdAt as string,
     merged_at: str(node.mergedAt),
     review_events: events,
+    ci: ciOf(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
+    head_sha: str(node.headRefOid),
   };
 }
 
-interface RestPr { number?: unknown; title?: unknown; html_url?: unknown; body?: unknown; created_at?: unknown; merged_at?: unknown; updated_at?: unknown; draft?: unknown; base?: { ref?: unknown } | null }
+interface RestPr { number?: unknown; title?: unknown; html_url?: unknown; body?: unknown; created_at?: unknown; merged_at?: unknown; updated_at?: unknown; draft?: unknown; base?: { ref?: unknown } | null; head?: { sha?: unknown } | null }
 
 /** One pull request from the REST list: no size, merger or reviews there. */
 export function fromRest(row: RestPr): GitHubPr | null {
@@ -185,7 +201,7 @@ export function fromRest(row: RestPr): GitHubPr | null {
   const { agent, line, source } = authorAgent(str(row.body));
   return {
     number: row.number, title: str(row.title) ?? '', url: str(row.html_url) ?? '', author_agent: agent, author_line: line, author_source: source,
-    merged_by: null, additions: null, deletions: null, opened_at: row.created_at as string, merged_at: str(row.merged_at), review_events: [],
+    merged_by: null, additions: null, deletions: null, opened_at: row.created_at as string, merged_at: str(row.merged_at), review_events: [], ci: null, head_sha: str(row.head?.sha),
   };
 }
 
@@ -243,19 +259,53 @@ export function reviewOutcome(text: string): 'approved' | 'changes_requested' | 
 
 const step = (m: Pick<Message, 'id' | 'sender' | 'created_at' | 'text'>): HubReviewStep => ({ message_id: m.id, sender: m.sender, at: m.created_at, excerpt: excerpt(m.text) });
 
+/** A commit named in a text («Approved PR 242 @ 4f3c…»): hex of 7 to 40, with a letter and a digit (so «#12345678» isn't one). */
+const NAMED_SHA = /\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/gi;
+
+/** An answer that names a commit other than the PR's current head is about an older round. */
+function aboutOlderHead(text: string, headSha: string | null | undefined): boolean {
+  if (!headSha) return false;
+  const named = text.match(NAMED_SHA) ?? [];
+  return named.length > 0 && !named.some((sha) => headSha.toLowerCase().startsWith(sha.toLowerCase()));
+}
+
 /**
- * From the hub's messages about one PR (in any order): the first that asked for its review, and the
- * first later one, by someone else, that approved it or asked for changes. The hub's own notices
- * (CI, deploys) are left out.
+ * The current review round of one PR, from the hub's messages about it (in any order); the hub's own
+ * notices (CI, deploys) are left out (Google's reviews of PR 272 and PR 274, #2508 and #2519).
+ * - The first ask opens the first round. Later asks count only from the one who asked first, and
+ *   only before the merge: someone else's message that says «review» («Squashed PR 274 (Google
+ *   review #2515)») neither reopens an approved PR nor wipes its answer.
+ * - An answer is a message by someone else, after the first ask, that approves or asks for changes.
+ *   Every answer bounds a round, also one about an older head.
+ * - An ask after the last answer opens a new round (a re-review, or «please review again» after a
+ *   rebase): it waits for review from that ask.
+ * - Otherwise the round is the last answer, and the first ask after the answer before it, so a nudge
+ *   doesn't restart the clock. If that last answer names a commit other than `headSha`, it was for
+ *   an older head: the round is still open, from its ask.
  */
-export function hubReview(messages: readonly Pick<Message, 'id' | 'sender' | 'created_at' | 'text'>[]): DayPr['hub'] {
+export function hubReview(
+  messages: readonly Pick<Message, 'id' | 'sender' | 'created_at' | 'text'>[],
+  headSha: string | null = null,
+  mergedAt: string | null = null,
+): DayPr['hub'] {
   const about = [...messages].filter((m) => m.sender !== 'hub').sort((a, b) => a.id - b.id);
-  const ask = about.find((m) => ASKS_REVIEW.test(m.text) && reviewOutcome(m.text) === null) ?? null;
-  const reply = ask ? about.find((m) => m.id > ask.id && m.sender !== ask.sender && reviewOutcome(m.text) !== null) ?? null : null;
+  const isAsk = (m: Pick<Message, 'text'>) => ASKS_REVIEW.test(m.text) && reviewOutcome(m.text) === null;
+  const first = about.find(isAsk);
+  if (!first) return { review_asked: null, review_answered: null, review_ms: null };
+  const merged = mergedAt ? Date.parse(mergedAt) : Number.POSITIVE_INFINITY;
+  const asks = about.filter((m) => m === first || (m.id > first.id && m.sender === first.sender && isAsk(m) && Date.parse(m.created_at) < merged));
+  const answers = about.filter((m) => m.id > first.id && m.sender !== first.sender && reviewOutcome(m.text) !== null);
+  const last = answers.at(-1);
+  const reopened = last ? asks.find((a) => a.id > last.id) : undefined;
+  if (!last || reopened) return { review_asked: step(reopened ?? first), review_answered: null, review_ms: null };
+  const before = answers.filter((a) => a.id < last.id).at(-1);
+  const ask = asks.find((a) => a.id < last.id && (!before || a.id > before.id)) ?? asks.filter((a) => a.id < last.id).at(-1)!;
+  // The last answer was for an older head (it names another commit): this round has no answer yet.
+  if (aboutOlderHead(last.text, headSha)) return { review_asked: step(ask), review_answered: null, review_ms: null };
   return {
-    review_asked: ask ? step(ask) : null,
-    review_answered: reply ? { ...step(reply), outcome: reviewOutcome(reply.text) as 'approved' | 'changes_requested' } : null,
-    review_ms: ask && reply ? Math.max(0, Date.parse(reply.created_at) - Date.parse(ask.created_at)) : null,
+    review_asked: step(ask),
+    review_answered: { ...step(last), outcome: reviewOutcome(last.text) as 'approved' | 'changes_requested' },
+    review_ms: Math.max(0, Date.parse(last.created_at) - Date.parse(ask.created_at)),
   };
 }
 
@@ -298,7 +348,7 @@ export async function loadPrsDay(
     }
   }
   if (!data) return { ...empty, problem };
-  const withHub = async (p: GitHubPr): Promise<DayPr> => ({ ...p, hub: hubReview(await messagesAbout(store, p.number, repo)) });
+  const withHub = async (p: GitHubPr): Promise<DayPr> => ({ ...p, hub: hubReview(await messagesAbout(store, p.number, repo), p.head_sha ?? null, p.merged_at) });
   const merged = await Promise.all([...data.merged].sort((a, b) => Date.parse(a.merged_at ?? '') - Date.parse(b.merged_at ?? '')).map(withHub));
   const open = await Promise.all([...data.open].sort((a, b) => Date.parse(a.opened_at) - Date.parse(b.opened_at)).map(withHub));
   const per_agent: PrsDayReport['per_agent'] = {};
