@@ -894,7 +894,7 @@ Then the hub squash-merges at that commit (GitHub's `sha` check too), with the t
 
 A seat (`lib/hub-permit.ts`) runs `merge_pr` only when the call names this hub: `rawInput.ServerName` is the hub's, or the title starts with `trialog` (`trialog/merge_pr`). An empty `ServerName`, `MCP Tool merge_pr` or a bare `merge_pr` could be another server's tool and is refused.
 
-The GitHub token is `TRIALOG_GITHUB_MERGE_TOKEN` alone: a fine-grained token with Contents and Pull requests write on this repository only. Without it the route answers `503` «Merging is not set up on this hub» and never falls back to another token. The token is never logged and never in an answer. `TRIALOG_REPO` names the repository.
+The GitHub token is `TRIALOG_GITHUB_MERGE_TOKEN` alone: a fine-grained token with Contents and Pull requests write on this repository only. Without it the route answers `503` «Merging is not set up on this hub» and never falls back to another token. The token is never logged and never in an answer. `TRIALOG_REPO` names the repository. On the Playground it comes from the GitHub `playground` environment, and the playground deploy passes it to the deployment (since PR 280); each deploy logs «merge token: from GitHub» or «merge token: none».
 
 ## Live stream
 
