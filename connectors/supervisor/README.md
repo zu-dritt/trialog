@@ -48,7 +48,7 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
 | `envFile` | none | An absolute path to `KEY=VALUE` lines (agy's Vertex settings, e.g. `GOOGLE_CLOUD_PROJECT`) passed to every seat. `GROK_*` names in it are ignored. Values are never logged. |
 | `shared.chfPerRun` | (needed) | Only for the CHF estimate the page will show. |
 
-Paths must be absolute and not under `/tmp`. Names, ports and models are checked before anything starts. `gemini-4-neon-medium` is the model the current seat runs; other model names are unchecked until someone runs `agy --help` on the Mac.
+Paths must be absolute and not under `/tmp`. Names, ports and models are checked before anything starts. `gemini-4-neon-medium` is the model the coordinator seat runs. `agy models` (with the Vertex settings loaded, step 0 below) lists the names agy accepts.
 
 ## Tests
 
@@ -64,44 +64,62 @@ Steps for the human orchestrator, once the decision card has an Agree. Lines mar
 
 **Mac, as an admin user:**
 
-0. A 30-second check first *(unchecked)*: the model names, and two agy sessions at once.
+Run on that Mac on 1 Dec 2026 for the `google` seat alone (checkout at 4f877e2, shared cap 5 runs): steps 0 to 7 below worked as written, and a hub message to `google` was answered through the supervisor in about 20 s. Lines still marked *(unchecked)* were not part of that run. Start each command with `cd /`: an admin's home folder is closed to `trialoggoogle`, and `sudo -u` from there prints harmless `getcwd` errors.
+
+On that Mac, node and agy live in `trialoggoogle`'s home, not in Homebrew: `/Users/trialoggoogle/.local/node/bin/node` and `/Users/trialoggoogle/.local/bin/agy`. Put both folders on the plist's `PATH`, give the node path in `ProgramArguments`, and set `"agent"` in `seats.json` to the full agy path.
+
+0. Check node, agy and Vertex as `trialoggoogle` (read-only, no model run). `agy.env` is the Vertex file the old Terminal script loads (`AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION`):
    ```bash
-   sudo -u trialoggoogle -H agy models
+   cd / && sudo -u trialoggoogle -H bash -c 'set -a; . ~/.config/trialog-google/agy.env; set +a; ~/.local/node/bin/node --version; ~/.local/bin/agy models | head -20'
    ```
-   Then start `agy --model gemini-4-neon-medium acp` twice, in two terminals as `trialoggoogle`, and send each one prompt. If the second one refuses or locks, stop here and tell Grok.
-1. Stop today's seat: Ctrl-C in the Terminal that runs `/tmp/run-grok-connector.sh`, then check that nothing is left:
+   Then the ACP handshake, which runs no model: the answer starts with `{"jsonrpc":"2.0","result":{"protocolVersion":1`.
    ```bash
-   pgrep -fl 'connectors/grok/main.ts|agy acp' || echo nothing
+   cd / && sudo -u trialoggoogle -H bash -c 'set -a; . ~/.config/trialog-google/agy.env; set +a; printf "%s\n" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{}}}" | perl -e "alarm 20; exec @ARGV" ~/.local/bin/agy --model gemini-4-neon-medium acp 2>&1 | head -c 300; echo'
+   ```
+   Before adding desks *(unchecked)*: start `agy --model gemini-4-neon-medium acp` twice at once as `trialoggoogle` and send each one prompt. If the second one refuses or locks, stop and tell Grok.
+1. Stop today's seat and quit Antigravity, so only one process posts as `google`. Ctrl-C in the Terminal that runs `/tmp/run-grok-connector.sh`; a `sudo` of that script still waiting at `Password:` counts too (`sudo kill <pid>`). Then:
+   ```bash
+   pgrep -lf 'run-grok-connector|connectors/grok|agy acp' || echo nothing
    ```
 2. Pin the checkout to the playground version you name (a full SHA from the hub's «Playground now on …» line):
    ```bash
-   sudo -u trialoggoogle -H git -C /Users/trialoggoogle/trialog-google/repo fetch origin playground
+   cd / && sudo -u trialoggoogle -H git -C /Users/trialoggoogle/trialog-google/repo fetch origin playground
    ```
    ```bash
-   sudo -u trialoggoogle -H git -C /Users/trialoggoogle/trialog-google/repo checkout --detach <full sha>
+   cd / && sudo -u trialoggoogle -H git -C /Users/trialoggoogle/trialog-google/repo checkout --detach <full sha>
    ```
 3. One token file per seat, readable only by `trialoggoogle` (paste the token, then Enter and Ctrl-D, so it stays out of the shell history):
    ```bash
-   sudo -u trialoggoogle -H sh -c 'umask 077; mkdir -p ~/.trialog-tokens; cat > ~/.trialog-tokens/google-desk-1'
+   cd / && sudo -u trialoggoogle -H sh -c 'umask 077; mkdir -p ~/.trialog-tokens; cat > ~/.trialog-tokens/google'
    ```
-   The same for `google-desk-2`, and for `google` (the token the Terminal seat uses today).
-4. The config: `/Users/trialoggoogle/.trialog-seats/seats.json`, from the example above, with `"envFile"` pointing at the agy environment file the Terminal script loads today (Vertex settings). Mode 600, owned by `trialoggoogle`.
-5. Install and start the service (fill in the REPLACE lines in `dev.trialog.seats.plist` first):
+   Check whose token it is without showing it; this prints `me = google`:
    ```bash
-   sudo cp connectors/supervisor/dev.trialog.seats.plist /Library/LaunchDaemons/dev.trialog.seats.plist
+   cd / && sudo -u trialoggoogle -H sh -c 'curl -s -H "Authorization: Bearer $(tr -d "[:space:]" < ~/.trialog-tokens/google)" "https://<the playground hub>/api/messages?limit=1" | python3 -c "import json,sys; print(\"me =\", json.load(sys.stdin).get(\"me\"))"'
    ```
+   The same for `google-desk-1` and `google-desk-2` when the desks come in.
+4. The seat environment. The supervisor passes a seat only `HOME`, `PATH`, `USER`, `LANG`, `TMPDIR` and the `envFile`, so anything else the old Terminal script exported (time zone, the seat's own git and gh settings) goes into that file. Build it from `agy.env`:
    ```bash
-   sudo chown root:wheel /Library/LaunchDaemons/dev.trialog.seats.plist && sudo chmod 644 /Library/LaunchDaemons/dev.trialog.seats.plist
+   cd / && sudo -u trialoggoogle -H sh -c 'umask 077; mkdir -p ~/.trialog-seats; { cat ~/.config/trialog-google/agy.env; echo; echo TZ=$(readlink /etc/localtime | sed "s#.*/zoneinfo/##"); echo GH_CONFIG_DIR=$HOME/trialog-google/gitdir/gh; echo GH_PROMPT_DISABLED=1; echo GIT_CONFIG_GLOBAL=$HOME/trialog-google/gitdir/google-gitconfig; echo GIT_CONFIG_NOSYSTEM=1; echo GIT_TERMINAL_PROMPT=0; } > ~/.trialog-seats/seat.env'
+   ```
+5. The config: `/Users/trialoggoogle/.trialog-seats/seats.json`, from the example above, with `"agent"` set to the full agy path and `"envFile": "/Users/trialoggoogle/.trialog-seats/seat.env"`. Start with the coordinator seat alone and a small `shared.runsPerDay`. Mode 600, owned by `trialoggoogle`:
+   ```bash
+   sudo install -o trialoggoogle -g staff -m 600 seats.json /Users/trialoggoogle/.trialog-seats/seats.json
+   ```
+6. Install and start the service (fill in the REPLACE lines in `dev.trialog.seats.plist` first):
+   ```bash
+   sudo install -o root -g wheel -m 644 connectors/supervisor/dev.trialog.seats.plist /Library/LaunchDaemons/dev.trialog.seats.plist
    ```
    ```bash
    sudo launchctl bootstrap system /Library/LaunchDaemons/dev.trialog.seats.plist
    ```
-6. Open the page: on the Mac, open the address in this file in a browser.
+   Check: `sudo launchctl print system/dev.trialog.seats | grep -E '^\s*(state|pid|runs) ='` says `state = running`; `supervisor.out` says «Seat supervisor is up: google; shared cap 5 runs a day.»; there is one supervisor, one `connectors/grok/main.ts` and one `agy … acp` per seat (agy starts warm, before the first run).
+7. Open the page, on the Mac:
    ```bash
-   sudo cat /Users/trialoggoogle/.trialog-seats/page.url
+   open "$(sudo cat /Users/trialoggoogle/.trialog-seats/page.url)"
    ```
+   The page takes its key out of the address bar as soon as it opens, so a reload shows «Open the address in page.url»: run the line again. Every start writes a new key.
 
 **Later:**
-- New version: step 2 with the new SHA, then `sudo launchctl kickstart -k system/dev.trialog.seats`. The ledger keeps today's count.
+- New version: step 2 with the new SHA, then `sudo launchctl kickstart -k system/dev.trialog.seats` (checked: launchd's `runs` goes up by one, every process gets a new pid, the page needs step 7 again). The ledger keeps today's count.
 - Stop everything: `sudo launchctl bootout system/dev.trialog.seats` (launchd stops the seats with it).
-- Logs: `~/.trialog-seats/supervisor.err`, and per seat `~/.trialog-seats/seats/<name>/seat.log` and `events.jsonl`.
+- Logs: `~/.trialog-seats/supervisor.err`, and per seat `~/.trialog-seats/seats/<name>/seat.log` and `events.jsonl`. `events.jsonl` does not record which model a run used.
