@@ -5,7 +5,8 @@
 import { apnsForLevel, levelFor, pageLevel, type PageLevel } from './paging';
 import { waitUntil } from '@vercel/functions';
 import type { Flight, Message, Participant, Sender } from './core';
-import { labelOf } from './shared';
+import { labelOf, type DecisionCard } from './shared';
+import { phoneHref } from './phone';
 import { unquoted, type RoadmapItem } from './roadmap';
 import { loadRoster } from './participants';
 import { messagePreview } from './webhook';
@@ -119,6 +120,13 @@ export function pushAlertForMessage(message: Pick<Message, 'id' | 'sender' | 'te
   return `${who}: ${snippet} (#${message.id})`;
 }
 
+/** «Grok asks you to decide: Ship v0.3 build 228 to Test? (#1839)». */
+export function pushAlertForDecision(message: Pick<Message, 'id' | 'sender' | 'text'>, roster: readonly Participant[]): string {
+  const who = labelOf(message.sender, roster);
+  const snippet = messagePreview(message.text.replace(/^@[\w-]+\s+/, ''), ALERT_SNIPPET);
+  return `${who} asks you to decide: ${snippet} (#${message.id})`;
+}
+
 export function pushAlertForFlight(flight: Pick<Flight, 'participant' | 'text'>, roster: readonly Participant[]): string {
   const who = labelOf(flight.participant, roster);
   const snippet = messagePreview(flight.text, ALERT_SNIPPET);
@@ -149,6 +157,20 @@ export function schedulePush(job: Promise<unknown>): void {
   }));
 }
 
+/**
+ * Where a tap on the push opens the phone app (card rm_64834d23d06f4952): the decision, the
+ * message in the chat, the roadmap for a card, else «Needs me» (a wait, the morning list). A path
+ * on this hub, never an address: the app adds its own hub (ios/Trialog/Push.swift, openURL).
+ */
+export function openPath(payload: Record<string, unknown> | undefined): string {
+  const decision = payload?.decision_id;
+  if (typeof decision === 'string') return phoneHref('needs', { kind: 'decision', id: decision }, null);
+  const message = payload?.message_id;
+  if (typeof message === 'number' && Number.isInteger(message) && message > 0) return phoneHref('chat', null, message);
+  if (typeof payload?.roadmap_item_id === 'string') return phoneHref('roadmap', null, null);
+  return phoneHref('needs', null, null);
+}
+
 /** Who caused a push and how loud it asks to be (lib/paging.ts); the hub may turn it down. */
 interface PageCause { level: PageLevel; agent: string }
 
@@ -169,9 +191,10 @@ async function deliverTo(store: Store, humans: readonly Sender[], alert: string,
         env: device.env,
         bundleId: device.bundle_id,
         alert,
-        payload: { ...payload, level },
+        payload: { ...payload, level, open: openPath(payload) },
         interruptionLevel,
         sound,
+        threadId: level,
       });
       if (result.ok) delivered += 1;
       if (!result.ok) console.warn(`[trialog] push to ${name} not delivered: ${pushOutcome(result)} (${device.env}, ${device.bundle_id})`);
@@ -183,14 +206,20 @@ async function deliverTo(store: Store, humans: readonly Sender[], alert: string,
   return delivered;
 }
 
-export async function notifyPushForMessage(store: Store, message: Message): Promise<void> {
+/**
+ * A message to a human. When it carries a decision card (POST /api/decisions passes it), it is a
+ * blocker only that human can move, so it pages as needs-you: time-sensitive, through Focus.
+ */
+export async function notifyPushForMessage(store: Store, message: Message, decision: Pick<DecisionCard, 'id'> | null = message.decision ?? null): Promise<void> {
   const roster = loadRoster().participants;
   const humans = humansForMessage(message, roster);
   if (!humans.length) return;
-  await deliverTo(store, humans, pushAlertForMessage(message, roster), {
+  const toHuman = !!message.recipient && humans.includes(message.recipient);
+  await deliverTo(store, humans, decision ? pushAlertForDecision(message, roster) : pushAlertForMessage(message, roster), {
     message_id: message.id,
     room: message.room,
-  }, { level: levelFor({ kind: 'message', toHuman: !!message.recipient && humans.includes(message.recipient) }), agent: message.sender });
+    ...(decision ? { decision_id: decision.id } : {}),
+  }, { level: levelFor({ kind: decision ? 'decision' : 'message', toHuman }), agent: message.sender });
 }
 
 /** Only when the wait is new or the text changed (`since` moves). An identical PUT does not notify again. */

@@ -6,6 +6,7 @@ import { permit as grokPermit, promptFor as grokPrompt, type HubMessage } from '
 import { MCP_SERVER, MCP_TOOLS } from '../lib/mcp.ts';
 import {
   HUB_TOOL_NAMES,
+  NAMED_HUB_ONLY_TOOLS,
   READ_ONLY_HUB_TOOLS,
   SEAT_WRITE_HUB_TOOLS,
   hubToolName,
@@ -38,7 +39,7 @@ describe('the shared seat contract', () => {
 
   it('allows the reads and Agree or Object marked execute, as agy sends every MCP call (hub #2212, #2215)', () => {
     expect([...READ_ONLY_HUB_TOOLS]).toEqual(['read_messages', 'get_attachment', 'what_waits_on_me', 'roadmap', 'pull_request']);
-    expect([...SEAT_WRITE_HUB_TOOLS]).toEqual(['decide']);
+    expect([...SEAT_WRITE_HUB_TOOLS]).toEqual(['decide', 'merge_pr']);
     for (const tool of ['get_attachment', 'what_waits_on_me', 'pull_request']) {
       expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'trialog', ToolName: tool, Arguments: {} })), tool).toBe('y');
       expect(permit(ask(`MCP Tool ${tool}`, 'execute')), `${tool} by title`).toBe('y');
@@ -47,6 +48,33 @@ describe('the shared seat contract', () => {
       expect(permit(ask(tool, 'execute')), `bare ${tool}`).toBe('n');
       expect(permit(ask(`MCP Tool ${tool}`, 'edit')), `${tool} edit`).toBe('n');
     }
+  });
+
+  it('allows merge_pr only when the call names this hub: never an empty ServerName, «MCP Tool merge_pr» or a bare word (playground #2243, #2365)', () => {
+    for (const title of ['trialog/merge_pr', 'trialog: merge_pr', 'trialog/merge_pr (215)']) {
+      expect(permit(ask(title, 'other')), `${title} other`).toBe('y');
+      expect(permit(ask(title, 'execute')), `${title} execute`).toBe('y');
+    }
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'trialog-hub', ToolName: 'merge_pr', Arguments: { number: 215, sha: 'a'.repeat(40) } }))).toBe('y');
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'Trialog', ToolName: 'merge_pr' }))).toBe('y');
+    expect(permit(ask('MCP Tool merge_pr', 'other', { ServerName: 'trialog', ToolName: 'merge_pr' }))).toBe('y');
+    // No server named: any MCP server's merge_pr could wear the name.
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: '', ToolName: 'merge_pr' })), 'empty ServerName').toBe('n');
+    expect(permit(ask('trialog/merge_pr', 'execute', { ServerName: '  ', ToolName: 'merge_pr' })), 'blank ServerName, even under a trialog title').toBe('n');
+    expect(permit(ask('MCP Tool ', 'execute', { ToolName: 'merge_pr' })), 'no ServerName at all').toBe('n');
+    expect(permit(ask('MCP Tool merge_pr', 'execute')), '«MCP Tool» names no server').toBe('n');
+    expect(permit(ask('MCP Tool merge_pr', 'other')), '«MCP Tool», kind other').toBe('n');
+    expect(permit(ask('merge_pr', 'other')), 'a bare word').toBe('n');
+    expect(permit(ask('merge_pr', ''))).toBe('n');
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'github', ToolName: 'merge_pr' })), 'another server\'s merge tool').toBe('n');
+    expect(permit(ask('merge_pr', 'execute'))).toBe('n');
+    expect(permit(ask('trialog/merge_pr; git push origin main', 'execute'))).toBe('n');
+    expect(permit(ask('gh pr merge 215', 'execute'))).toBe('n');
+    expect(permit(ask('trialog/merge_pr', 'edit'))).toBe('n');
+    expect(permit(ask('trialog/merge_pr', 'delete'))).toBe('n');
+    // The other tools keep their rule: an empty ServerName still counts for decide.
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: '', ToolName: 'decide' }))).toBe('y');
+    expect([...NAMED_HUB_ONLY_TOOLS]).toEqual(['merge_pr']);
   });
 
   it('allows read_messages, roadmap and decide on a title, including kind execute and trialog/roadmap', () => {

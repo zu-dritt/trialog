@@ -145,6 +145,8 @@ export interface SendAlertInput {
   interruptionLevel?: 'active' | 'time-sensitive' | 'passive';
   /** The chime: a sound file in the app («alarm.caf»), 'default', or null for none (a quiet fyi). */
   sound?: string | null;
+  /** Groups the pushes on the lock screen: one stack per level (lib/push.ts passes the level). */
+  threadId?: string;
   payload?: Record<string, unknown>;
 }
 
@@ -164,7 +166,12 @@ export async function sendApnsAlert(input: SendAlertInput, env: Env = process.en
   if (!config) return { ok: false, skipped: 'not configured' };
   const host = APNS_HOST[input.env];
   const body = JSON.stringify({
-    aps: { alert: input.alert, ...(input.sound === null ? {} : { sound: input.sound ?? 'default' }), ...(input.interruptionLevel ? { 'interruption-level': input.interruptionLevel } : {}) },
+    aps: {
+      alert: input.alert,
+      ...(input.sound === null ? {} : { sound: input.sound ?? 'default' }),
+      ...(input.interruptionLevel ? { 'interruption-level': input.interruptionLevel } : {}),
+      ...(input.threadId ? { 'thread-id': input.threadId } : {}),
+    },
     ...input.payload,
   });
   let res: ApnsResponse;
@@ -176,7 +183,8 @@ export async function sendApnsAlert(input: SendAlertInput, env: Env = process.en
         authorization: `bearer ${jwtFor(config)}`,
         'apns-topic': input.bundleId,
         'apns-push-type': 'alert',
-        'apns-priority': '10',
+        // A quiet (passive) push need not wake the phone: Apple's «conserve power» priority 5.
+        'apns-priority': input.interruptionLevel === 'passive' ? '5' : '10',
       },
       body,
     });

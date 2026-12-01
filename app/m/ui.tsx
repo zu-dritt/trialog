@@ -48,9 +48,50 @@ export function usePoll<T>(api: ApiFn, path: string | null, everyMs = 15_000): {
   return { data, error, reload };
 }
 
-/** A light tap of the phone (ios/Trialog/HubView.swift, «haptic»). Nothing happens in a browser. */
-export function haptic(style: 'success' | 'light' | 'warning' = 'light'): void {
-  nativeBridge()?.postMessage({ type: 'haptic', style });
+export type HapticStyle = 'success' | 'light' | 'warning';
+
+/** In a browser that can vibrate (Android Chrome; Safari cannot): a short buzz per kind, in ms on and off. */
+export const VIBRATION: Readonly<Record<HapticStyle, number | number[]>> = { light: 10, success: [12, 60, 12], warning: [30, 80, 30] };
+
+/**
+ * A tap of the phone on a send, an Agree or Object, a vote or a move (card rm_15ec51f758f911b4,
+ * slice 2). In the iPhone app through its bridge (ios/Trialog/HubView.swift, «haptic»), which plays
+ * the system's success, warning or light feedback; in a browser that can vibrate, a short buzz; else
+ * nothing. Says which it used, for tests.
+ */
+export function haptic(style: HapticStyle = 'light', where: { bridge?: { postMessage: (m: unknown) => void } | null; vibrate?: ((pattern: number | number[]) => boolean) | null } = {
+  bridge: nativeBridge(),
+  vibrate: typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function' ? navigator.vibrate.bind(navigator) : null,
+}): 'app' | 'vibrate' | 'none' {
+  if (where.bridge) { where.bridge.postMessage({ type: 'haptic', style }); return 'app'; }
+  // A browser may refuse (no tap yet on the page, or vibration turned off); that is no error.
+  if (where.vibrate) { try { if (where.vibrate(VIBRATION[style])) return 'vibrate'; } catch { /* no buzz */ } }
+  return 'none';
+}
+
+/**
+ * Copies text: the clipboard, or, where a browser or the app's web view refuses it, a hidden field
+ * selected and copied. False when both say no.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch { /* try the older way */ }
+  try {
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.style.position = 'fixed';
+    field.style.opacity = '0';
+    document.body.appendChild(field);
+    field.select();
+    const copied = document.execCommand('copy');
+    field.remove();
+    return copied;
+  } catch {
+    return false;
+  }
 }
 
 export const AGENT_COLOUR: Record<string, string> = { claude: '#e59266', grok: '#c4c9d1', google: '#5fc394' };

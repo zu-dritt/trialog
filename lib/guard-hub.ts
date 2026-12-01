@@ -1,7 +1,7 @@
 // The server side of the loop and cost guard (the rules are in lib/guard.ts): what the guard says
 // right now, and the hub's notice after a message that trips it or nears the daily limit.
 import type { Message } from './core';
-import { activitySince, budgetOf, guardLimits, guardState, headsUpGiven, noticeFor, noticeRecipient, rowsForBudget, workshopLimits, workshopRoom, type GuardBudget, type GuardLimits, type GuardState } from './guard';
+import { activitySince, budgetOf, guardLimits, guardState, guardTimeZone, headsUpGiven, noticeFor, noticeRecipient, rowsForBudget, workshopLimits, workshopRoom, type GuardBudget, type GuardLimits, type GuardState } from './guard';
 import { loadRoster } from './participants';
 import type { Participant } from './shared';
 import type { Store } from './store';
@@ -15,6 +15,8 @@ export interface GuardContext {
   workshop?: { room?: string; limits?: GuardLimits };
   /** Milliseconds. Left out: now. */
   now?: number;
+  /** Whose midnight starts the day. Left out: GUARD_TZ, else Europe/Zurich. */
+  timeZone?: string;
 }
 
 const resolve = (ctx: GuardContext) => ({
@@ -23,6 +25,7 @@ const resolve = (ctx: GuardContext) => ({
   shop: ctx.workshop?.limits ?? workshopLimits(),
   workshop: ctx.workshop?.room ?? workshopRoom(),
   now: ctx.now ?? Date.now(),
+  timeZone: ctx.timeZone ?? guardTimeZone(),
 });
 
 /** The budget a room's messages count toward, by the settings (or `ctx`). */
@@ -32,9 +35,9 @@ export function budgetForRoom(room: string, ctx: GuardContext = {}): GuardBudget
 
 /** The guard of one budget as it stands now (left out: the main one): the counts and the limit that holds wake-ups back, if any. */
 export async function currentGuard(store: Store, ctx: GuardContext = {}, budget: GuardBudget = 'main'): Promise<GuardState> {
-  const { roster, main, shop, workshop, now } = resolve(ctx);
-  const rows = rowsForBudget(await store.recentActivity(activitySince(now)), budget, roster, workshop);
-  return guardState(rows, roster, budget === 'workshop' ? shop : main, now);
+  const { roster, main, shop, workshop, now, timeZone } = resolve(ctx);
+  const rows = rowsForBudget(await store.recentActivity(activitySince(now, timeZone)), budget, roster, workshop);
+  return guardState(rows, roster, budget === 'workshop' ? shop : main, now, timeZone);
 }
 
 /**
@@ -48,16 +51,16 @@ export async function currentGuard(store: Store, ctx: GuardContext = {}, budget:
  */
 export async function postGuardNotice(store: Store, message: Pick<Message, 'id' | 'sender' | 'room'>, ctx: GuardContext = {}): Promise<Message | null> {
   try {
-    const { roster, main, shop, workshop, now } = resolve(ctx);
+    const { roster, main, shop, workshop, now, timeZone } = resolve(ctx);
     // Only an agent message can trip the guard or bring the day nearer its limit.
     if (!roster.some((p) => p.name === message.sender && p.kind === 'agent')) return null;
     // Only the budget of the message's room: a Workshop message never counts toward the main one.
     const budget = budgetOf(message.room, workshop);
     const limits = budget === 'workshop' ? shop : main;
-    const rows = rowsForBudget(await store.recentActivity(activitySince(now)), budget, roster, workshop);
-    const before = guardState(rows.filter((r) => r.id < message.id), roster, limits, now);
-    const after = guardState(rows.filter((r) => r.id <= message.id), roster, limits, now);
-    const notice = noticeFor(before, after, limits, headsUpGiven(rows, now), budget);
+    const rows = rowsForBudget(await store.recentActivity(activitySince(now, timeZone)), budget, roster, workshop);
+    const before = guardState(rows.filter((r) => r.id < message.id), roster, limits, now, timeZone);
+    const after = guardState(rows.filter((r) => r.id <= message.id), roster, limits, now, timeZone);
+    const notice = noticeFor(before, after, limits, headsUpGiven(rows, now, timeZone), budget);
     if (!notice) return null;
     return await store.add({ sender: 'hub', recipient: noticeRecipient(roster), text: notice.text, room: message.room });
   } catch (e) {

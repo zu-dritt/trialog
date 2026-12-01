@@ -1,6 +1,7 @@
 // Paging (roadmap card «iPhone paging»): the hub, not the agent, sets how loud a push is.
 // - urgent: something is down. Breaks through Focus, chime «alarm».
-// - needs-you: a decision or a wait is blocked on a human. Time-sensitive, chime «knock».
+// - needs-you: a decision or a wait is blocked on a human. Time-sensitive, chime «knock». A decision
+//   card addressed to a human is one (card rm_64834d23d06f4952): only their answer moves it.
 // - normal: a message addressed to a human, the morning list. An ordinary push with the default chime.
 // - fyi: a page the hub turned down. Quiet (passive), collected in «Needs me».
 // Each agent may cause at most URGENT_PER_HOUR urgent pages and PAGES_PER_HOUR needs-you pages an
@@ -28,7 +29,8 @@ export function apnsForLevel(level: PageLevel): { interruptionLevel: 'active' | 
 const OUTAGE = /\boutage\b|\b(?:is|are|was|were|went|goes|gone)\s+down\b/i;
 
 /** The level for what caused the push. A wait whose text says something is down is urgent. */
-export function levelFor(cause: { kind: 'message' | 'flight' | 'card' | 'for-you'; text?: string; toHuman?: boolean }): PageLevel {
+export function levelFor(cause: { kind: 'message' | 'decision' | 'flight' | 'card' | 'for-you'; text?: string; toHuman?: boolean }): PageLevel {
+  if (cause.kind === 'decision') return cause.toHuman ? 'needs-you' : 'fyi';
   if (cause.kind === 'flight') return OUTAGE.test(cause.text ?? '') ? 'urgent' : 'needs-you';
   if (cause.kind === 'card') return 'needs-you';
   if (cause.kind === 'message') return cause.toHuman ? 'normal' : 'fyi';
@@ -96,9 +98,11 @@ export function pagingSettings(now: number = Date.now(), range: string | undefin
  * (POST /api/decisions) and a silent agent send no push (null). In quiet hours needs-you is fyi.
  * The hourly budget isn't known here.
  */
-export function levelForItem(item: { kind: 'decision' | 'card' | 'flight' | 'silent'; text: string; level?: PageLevel }, quietNow: boolean): PageLevel | null {
+export function levelForItem(item: { kind: 'decision' | 'card' | 'flight' | 'silent'; text: string; level?: PageLevel; decision?: { to_you?: boolean } }, quietNow: boolean): PageLevel | null {
   const level = item.kind === 'flight' ? (item.level ?? levelFor({ kind: 'flight', text: item.text }))
     : item.kind === 'card' ? 'needs-you'
+    // Only a card addressed to you pushed; one to everyone sends no push (a message to all pages no one).
+    : item.kind === 'decision' && item.decision?.to_you ? 'needs-you'
     : null;
   return level === 'needs-you' && quietNow ? 'fyi' : level;
 }

@@ -4,6 +4,7 @@ import * as decisionsRoute from '../decisions/route';
 import * as flightRoute from '../flight/route';
 import * as forYouRoute from '../for-you/route';
 import * as messagesRoute from '../messages/route';
+import * as mergeRoute from '../pr/[n]/merge/route';
 import * as prReviewRoute from '../pr/[n]/review/route';
 import * as roadmapRoute from '../roadmap/route';
 import * as wakeRoute from '../wake/route';
@@ -37,6 +38,8 @@ function routeFor(method: string, path: string): { handler: Handler; params?: Re
   if (pr && method === 'GET') return { handler: prReviewRoute.GET as unknown as Handler, params: { n: pr[1] } };
   const decision = /^\/api\/decisions\/([^/]+)$/.exec(pathname);
   if (decision && method === 'PUT') return { handler: decisionRoute.PUT as unknown as Handler, params: { id: decodeURIComponent(decision[1]) } };
+  const merge = /^\/api\/pr\/(\d{1,6})\/merge$/.exec(pathname);
+  if (merge && method === 'POST') return { handler: mergeRoute.POST as unknown as Handler, params: { n: merge[1] } };
   return null;
 }
 

@@ -6,6 +6,28 @@ import { replySuffix, type ReplyParent } from '../../lib/hub-permit.ts';
 import { mentions } from '../../lib/shared.ts';
 
 export { hubToolName, permit, type PermissionRequest } from '../../lib/hub-permit.ts';
+import { hubToolName, permit, type PermissionRequest } from '../../lib/hub-permit.ts';
+
+/**
+ * The permit for a seat. With hub tools off (a desk), every MCP call is refused, whatever its
+ * name or server, and so is any call titled as a hub tool: all seats on one Mac share one agy MCP
+ * config, which holds the coordinator's hub token, so a desk's MCP call would act as google
+ * (Google, hub #2447). The desk answers in text; the connector posts it with the desk's own token.
+ */
+export function seatPermit(req: PermissionRequest, hubTools: boolean): string | null {
+  if (hubTools) return permit(req);
+  const raw = req.toolCall?.rawInput as { ToolName?: unknown; ServerName?: unknown } | undefined;
+  const isMcp = !!raw && typeof raw === 'object' && (typeof raw.ToolName === 'string' || typeof raw.ServerName === 'string');
+  const kind = (req.toolCall?.kind ?? '').trim().toLowerCase();
+  const title = req.toolCall?.title ?? '';
+  if (isMcp || hubToolName(title) !== null || /\bmcp\b/i.test(title) || kind === '' || kind === 'other') {
+    const options = req.options ?? [];
+    return options.find((o) => (o.kind ?? '').toLowerCase() === 'reject_once')?.optionId
+      ?? options.find((o) => (o.kind ?? '').toLowerCase() === 'reject_always')?.optionId
+      ?? null;
+  }
+  return permit(req);
+}
 
 export interface HubMessage {
   id: number;
@@ -44,13 +66,23 @@ export const NO_REPLY = 'NO_REPLY';
 const PROBE = /^probe ([A-Za-z0-9_-]{1,40})$/;
 
 /**
- * A turn costs a run. Reading does not. Wake when the message is to me or mentions me, or is to
- * everyone from a human. Another agent's note to everyone waits for a later turn. My own messages never wake me.
+ * Which messages start a run. `all` (the default): to me, naming me, or a human's message to
+ * everyone. `addressed`: only to me or naming me, for a desk seat, so one human line to everyone
+ * does not start a run on every desk (hub #2431).
  */
-export function shouldWake(m: HubMessage, me: string, humans: ReadonlySet<string>): boolean {
+export type WakeMode = 'all' | 'addressed';
+export const WAKE_MODES: readonly WakeMode[] = ['all', 'addressed'];
+
+/**
+ * A turn costs a run. Reading does not. Wake when the message is to me or mentions me, or is to
+ * everyone from a human (not with `addressed`). Another agent's note to everyone waits for a later
+ * turn. My own messages never wake me.
+ */
+export function shouldWake(m: HubMessage, me: string, humans: ReadonlySet<string>, mode: WakeMode = 'all'): boolean {
   if (m.sender === me || m.sender === 'hub') return false;
   // Also when the text names me with «@me» and the message is to someone else (hub #2205).
   if (m.recipient === me || mentions(m.text, me)) return true;
+  if (mode === 'addressed') return false;
   return m.recipient === null && humans.has(m.sender);
 }
 
