@@ -618,6 +618,35 @@ test('brain and costs (migration 024): set, replaced, removed, listed, gone with
   await assert.rejects(pg.query(`UPDATE roadmap_items SET brain = $1 WHERE id = $2`, ['x'.repeat(41), card.id]), 'a brain of more than 40 characters');
 });
 
+test('costs by the desk seats, whose names have hyphens: «grok-desk-1» and «google-desk-2» fit the participant check (memory and PGlite)', async () => {
+  // hub #2715: the CHECK is ^[a-z][a-z0-9-]{0,23}$, NAME_PATTERN's shape. Proven by inserting, not by reading.
+  const deskCosts = async (store: Store) => {
+    const card = (await store.addRoadmapItem({ column: 'now', title: 'Desk costs', note: '', owner: null, by: 'david' }))!;
+    await store.setRoadmapCost(card.id, 'grok-desk-1', 'estimate', 'runs', 4);
+    const after = await store.setRoadmapCost(card.id, 'google-desk-2', 'actual', 'pct_week', 1.5);
+    assert.deepEqual(after?.costs.map((c) => `${c.participant} ${c.kind} ${c.amount} ${c.unit}`), ['google-desk-2 actual 1.5 pct_week', 'grok-desk-1 estimate 4 runs']);
+    return card.id;
+  };
+  await deskCosts(createMemoryStore());
+  const pg = new PGlite();
+  const store = createSqlStore(pgliteDb(pg));
+  await store.ensure();
+  const id = await deskCosts(store);
+  // Straight into the table too, as a real row: the CHECK takes both names.
+  await pg.query(`INSERT INTO roadmap_costs (item_id, participant, kind, unit, amount) VALUES ($1, 'grok-desk-1', 'actual', 'usd', 0.42), ($1, 'google-desk-2', 'estimate', 'min', 30)`, [id]);
+  const rows = (await pg.query<{ participant: string; kind: string; unit: string; amount: string }>(`SELECT participant, kind, unit, amount::text AS amount FROM roadmap_costs WHERE item_id = $1 ORDER BY participant, kind, unit`, [id])).rows;
+  assert.deepEqual(rows, [
+    { participant: 'google-desk-2', kind: 'actual', unit: 'pct_week', amount: '1.500' },
+    { participant: 'google-desk-2', kind: 'estimate', unit: 'min', amount: '30.000' },
+    { participant: 'grok-desk-1', kind: 'actual', unit: 'usd', amount: '0.420' },
+    { participant: 'grok-desk-1', kind: 'estimate', unit: 'runs', amount: '4.000' },
+  ]);
+  // And the check still refuses what isn't a name of that shape.
+  for (const bad of ['Grok-Desk-1', '-desk', '1desk', 'grok_desk_1', 'a'.repeat(25)]) {
+    await assert.rejects(pg.query(`INSERT INTO roadmap_costs (item_id, participant, kind, unit, amount) VALUES ($1, $2, 'actual', 'usd', 1)`, [id, bad]), bad);
+  }
+});
+
 test('a pick goes when its card leaves Next; an edit keeps it (memory and PGlite)', async () => {
   await picksLeaveRules(createMemoryStore());
   const store = createSqlStore(pgliteDb(new PGlite()));
