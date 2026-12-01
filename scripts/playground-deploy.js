@@ -36,7 +36,9 @@ import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const EXPECTED_PARTICIPANTS = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent';
+// The Playground's roster, exactly (#2379, #2458, #2525): the four seats, then the four desks. The order
+// is the colour order, so it must not be reshuffled.
+export const EXPECTED_PARTICIPANTS = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent,grok-desk-1:agent,grok-desk-2:agent,google-desk-1:agent,google-desk-2:agent';
 export const ALIAS = 'collab-hub-git-playground-amberleaf.vercel.app';
 export const ORG_ID = 'team_F63KdIdIzcZd7AGn8hTQtxJi';
 export const PROJECT_ID = 'prj_OaADmuvCS4WS2bwxWbPipBtVHGRJ';
@@ -114,13 +116,13 @@ function writeOutput(key, value) {
 
 export function participantsVerdict(value) {
   if (typeof value !== 'string' || value.length === 0) {
-    return { ok: false, reason: 'PARTICIPANTS is missing or not the four-name roster' };
+    return { ok: false, reason: 'PARTICIPANTS is missing or not the Playground roster' };
   }
   if (value.toLowerCase().includes('referee')) return { ok: false, reason: 'PARTICIPANTS contains referee' };
   const actual = createHash('sha256').update(value, 'utf8').digest();
   const expected = createHash('sha256').update(EXPECTED_PARTICIPANTS, 'utf8').digest();
-  if (!timingSafeEqual(actual, expected)) return { ok: false, reason: 'PARTICIPANTS is missing or not the four-name roster' };
-  return { ok: true, reason: 'four-name roster' };
+  if (!timingSafeEqual(actual, expected)) return { ok: false, reason: 'PARTICIPANTS is missing or not the Playground roster' };
+  return { ok: true, reason: 'the Playground roster' };
 }
 
 export function normalizeSha(raw) {
@@ -455,6 +457,23 @@ function commitSubject(sha) {
   return result.stdout.replace(/\r?\n$/, '');
 }
 
+/**
+ * The schema brake, with its one way past (cards #2386, #2390; Grok, #2476). Without drift between
+ * the aliased commit and the target it passes, and `acknowledge` is ignored. With drift it passes
+ * only on a hand run (workflow_dispatch) whose acknowledge_schema is the full 40-character SHA being
+ * deployed: the orchestrator names that exact commit in Main, and the dispatch carries it. A short
+ * SHA, another SHA, a branch name, «true» or an empty value keep the brake on, and so does a push.
+ */
+export function schemaGate({ drift, event, acknowledge, sha }) {
+  if (!drift || !drift.changed) return { ok: true, acknowledged: false };
+  const reasons = (drift.reasons || []).join(', ');
+  const named = normalizeSha(acknowledge);
+  if (event === 'workflow_dispatch' && !shaError(sha) && !shaError(named) && named === sha) {
+    return { ok: true, acknowledged: true, line: `schema: acknowledged by dispatch for ${sha}: ${reasons}` };
+  }
+  return { ok: false, acknowledged: false, message: `${reasons}.` };
+}
+
 function brake(message) {
   console.error(`schema brake: ${message} ${BRAKE}`);
   process.exit(1);
@@ -637,8 +656,9 @@ async function run() {
     brake(`the aliased Playground commit ${live} is not in this checkout, so the schema cannot be compared.`);
   }
   const drift = driftBetween(live, sha);
-  if (drift.changed) brake(`${drift.reasons.join(', ')}.`);
-  console.log(`schema: no schema change versus ${live}`);
+  const schema = schemaGate({ drift, event: process.env.EVENT_NAME, acknowledge: process.env.INPUT_ACKNOWLEDGE_SCHEMA, sha });
+  if (!schema.ok) brake(schema.message);
+  console.log(schema.acknowledged ? schema.line : `schema: no schema change versus ${live}`);
 
   await waitForCi(sha);
 
@@ -745,6 +765,16 @@ async function command(name) {
     const drift = schemaDrift(parseJson(await readStdin()));
     console.log(JSON.stringify(drift));
     return drift.changed ? 1 : 0;
+  }
+  if (name === 'schema-gate') {
+    const input = parseJson(await readStdin());
+    const gate = schemaGate({ drift: input.drift, event: input.event, acknowledge: input.acknowledge, sha: normalizeSha(input.sha) });
+    if (!gate.ok) {
+      console.error(`schema brake: ${gate.message} ${BRAKE}`);
+      return 1;
+    }
+    console.log(gate.acknowledged ? gate.line : 'schema: unchanged');
+    return 0;
   }
   if (name === 'schema-drift') {
     const live = normalizeSha(process.argv[3] || '');

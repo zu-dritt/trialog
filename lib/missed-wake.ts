@@ -24,14 +24,21 @@ export interface MissedWake { message_id: number; room: string; woken_at: string
  * (and within the last six hours), the agent's read position in that room is still before the
  * message, and the hub hasn't heard from the agent since the delivery. Null when there is none.
  */
-export function missedWakeOf(input: {
+export function missedWakeOf(input: MissedWakeInput): MissedWake | null {
+  return missedWakesOf(input)[0] ?? null;
+}
+
+interface MissedWakeInput {
   agent: string;
   wakes: readonly WakeDelivery[];
   messages: readonly Pick<Message, 'id' | 'room'>[];
   reads: readonly ReadPosition[];
   heardAt: string | null;
   now: number;
-}): MissedWake | null {
+}
+
+/** Every delivered wake-up `agent` has let pass (the rule of missedWakeOf), oldest first; for the reminder (lib/re-wake.ts). */
+export function missedWakesOf(input: MissedWakeInput): MissedWake[] {
   const { agent, wakes, messages, reads, heardAt, now } = input;
   const heard = heardAt ? Date.parse(heardAt) : Number.NEGATIVE_INFINITY;
   const roomOf = new Map(messages.map((m) => [m.id, m.room]));
@@ -43,6 +50,5 @@ export function missedWakeOf(input: {
       && now - at >= MISSED_WAKE_MINUTES * MINUTE && now - at <= MISSED_WAKE_LOOKBACK_HOURS * 60 * MINUTE
       && heard < at && readUpTo(room) < w.message_id)
     .sort((a, b) => a.at - b.at || a.w.message_id - b.w.message_id);
-  const first = missed[0];
-  return first ? { message_id: first.w.message_id, room: first.room!, woken_at: first.w.updated_at } : null;
+  return missed.map(({ w, room }) => ({ message_id: w.message_id, room: room!, woken_at: w.updated_at }));
 }

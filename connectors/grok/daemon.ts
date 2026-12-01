@@ -60,6 +60,8 @@ export interface GrokConfig {
   wake?: WakeMode;
   /** The supervisor's shared daily cap (GROK_BUDGET_URL), with its key. Absent: only runsPerDay applies. */
   budget?: { url: string; key: string };
+  /** GROK_HUB_TOOLS. false: the agent may call no MCP tool at all (a desk seat). Absent means true. */
+  hubTools?: boolean;
 }
 
 interface Saved {
@@ -357,7 +359,7 @@ export class GrokConnector {
       const parents = batch ? await loadReplyParents(batch, (id, room) => this.hub.messageById(id, room)) : undefined;
       if (batch) {
         try {
-          this.reviewNote = await reviewDiffNote(batch, { cwd: this.cfg.agentCwd });
+          this.reviewNote = await reviewDiffNote(batch, { cwd: this.cfg.agentCwd, me: this.me });
         } catch {
           this.reviewNote = '\n\nA public diff was not saved: the fetch failed.';
         }
@@ -635,6 +637,7 @@ export class GrokConnector {
         cwd: this.cfg.agentCwd,
         env: agentEnvironment(process.env, this.cfg.hubToken),
         killAfterMs: this.cfg.stopGraceMs,
+        hubTools: this.cfg.hubTools ?? true,
         onEvent: (event) => this.onWorkerEvent(event),
         onStderr: (line) => this.journal.write({ kind: 'agent', text: line }),
         onExit: () => {

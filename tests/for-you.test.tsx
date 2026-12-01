@@ -221,3 +221,14 @@ test('a wait that may be over is marked stale and goes below live items', () => 
   assert.deepEqual(items.map((i) => [i.key, i.stale ?? false]), [['flight-claude', false], ['flight-grok', true]], 'the older wait comes last: it may be over');
   assert.equal(blockingRank(items[1]), 3);
 });
+
+test('the hub\'s own list tags a wait that may be over', () => {
+  const items = [
+    { kind: 'flight', key: 'flight-grok', text: 'Grok waits: token', href: null, since: '2026-11-28T09:00:00.000Z', by: 'grok', stale: true },
+    { kind: 'flight', key: 'flight-claude', text: 'Claude waits: colour', href: null, since: '2026-11-28T11:00:00.000Z', by: 'claude' },
+  ] as never;
+  const html = renderToStaticMarkup(<ForYouList items={items} onMessage={() => {}} />);
+  assert.equal(html.match(/data-stale=""/g)?.length, 1);
+  assert.match(html, /Grok waits: token<\/span><span data-stale="" class="[^"]*">· maybe stale<\/span>/);
+});
+

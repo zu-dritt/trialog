@@ -2,7 +2,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { WaitHead, waitTitle } from '../app/m/needs-me';
+import { WaitHead, agentChipLabel, waitTitle } from '../app/m/needs-me';
 import { sinceLabel } from '../app/waits';
 
 const P = [{ name: 'david', kind: 'human', label: 'Orchestrator', color: 'blue' }, { name: 'claude', kind: 'agent', label: 'Claude', color: 'purple' }] as never;
@@ -25,4 +25,18 @@ test('the wait\'s own words, without «Claude waits: » in front (the head says 
   assert.equal(waitTitle({ kind: 'flight', by: 'claude', text: 'Claude waits: team-scoped Vercel token' }, P), 'team-scoped Vercel token');
   assert.equal(waitTitle({ kind: 'flight', text: 'Claude waits: no by, kept' }, P), 'Claude waits: no by, kept');
   assert.equal(waitTitle({ kind: 'card', by: 'claude', text: 'Card: Ship it' }, P), 'Card: Ship it');
+});
+
+test('an agent chip on Needs me carries its whole flight in its title and for screen readers', () => {
+  const now = Date.parse('2026-11-30T10:00:00.000Z');
+  const since = '2026-11-30T08:50:00.000Z';
+  assert.equal(agentChipLabel({ participant: 'claude', word: 'building', text: 'Coordinator: routing reviews to Grok', since }, 'Claude', now), `Claude, building: Coordinator: routing reviews to Grok, since ${sinceLabel(since, new Date(now))}, 1 h 10 min`);
+  assert.equal(agentChipLabel({ participant: 'grok', word: 'resting', text: '', since: null }, 'Grok', now), 'Grok, resting');
+});
+
+test('the chip\'s label says stuck or silent when the chip does', () => {
+  const base = { participant: 'claude', word: 'building', text: 'iPhone app', since: null } as const;
+  assert.equal(agentChipLabel({ ...base, heartbeat: 'grey' }, 'Claude'), 'Claude, silent: iPhone app');
+  assert.equal(agentChipLabel({ ...base, heartbeat: 'green', missed_wake: { message_id: 4, woken_at: '2026-11-30T09:00:00.000Z' } as never }, 'Claude'), 'Claude, stuck: iPhone app');
+  assert.equal(agentChipLabel({ ...base, heartbeat: 'green' }, 'Claude'), 'Claude, building: iPhone app');
 });
