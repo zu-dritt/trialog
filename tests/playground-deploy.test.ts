@@ -837,10 +837,15 @@ test('hub-config: a real hub with two seats sharing a token answers the configur
     process.env.CLAUDE_TOKEN = 'shared-token-0123456789abcdef';
     process.env.DAVID_TOKEN = 'david-token-0123456789abcdefgh';
     const route = (await import('../app/api/participants/route')) as unknown as { GET: (r: Request) => Promise<Response> };
+    // The hub logs the configuration error; quiet here, and put back even when the request throws.
     const error = console.error;
     console.error = () => {};
-    const res = await route.GET(new Request('https://collab-hub-abc.vercel.app/api/participants'));
-    console.error = error;
+    let res: Response;
+    try {
+      res = await route.GET(new Request('https://collab-hub-abc.vercel.app/api/participants'));
+    } finally {
+      console.error = error;
+    }
     const { hubConfigVerdict } = (await import(/* @vite-ignore */ script)) as { hubConfigVerdict: (r: { status: number | null; body: unknown }) => { ok: boolean; line: string } };
     const verdict = hubConfigVerdict({ status: res.status, body: await res.json() });
     assert.equal(verdict.ok, false, verdict.line);
