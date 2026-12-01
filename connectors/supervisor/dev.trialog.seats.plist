@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Example only. Nothing in the repo installs or starts it. A LaunchDaemon: the seat supervisor
+  comes up at boot as macOS user trialoggoogle, keeps running after logout, and launchd restarts
+  it if it exits. Stopping it (bootout) stops its seats too, because launchd ends the whole
+  process group. Fill in every REPLACE; see «Install on the Mac» in connectors/supervisor/README.md.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.trialog.seats</string>
+  <key>UserName</key><string>trialoggoogle</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>REPLACE: full path of node 24 (which node)</string>
+    <string>REPLACE: the checkout's connectors/supervisor/main.ts, e.g. /Users/trialoggoogle/trialog-google/repo/connectors/supervisor/main.ts</string>
+    <string>/Users/trialoggoogle/.trialog-seats/seats.json</string>
+  </array>
+  <key>WorkingDirectory</key><string>REPLACE: the checkout, e.g. /Users/trialoggoogle/trialog-google/repo</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>/Users/trialoggoogle</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>LANG</key><string>en_US.UTF-8</string>
+  </dict>
+  <key>Umask</key><integer>63</integer>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/Users/trialoggoogle/.trialog-seats/supervisor.out</string>
+  <key>StandardErrorPath</key><string>/Users/trialoggoogle/.trialog-seats/supervisor.err</string>
+</dict>
+</plist>
