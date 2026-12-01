@@ -13,7 +13,7 @@
 // The main budget has three limits, each from a setting with a default:
 //   GUARD_PER_HOUR  agent messages in the last 60 minutes (rolling)            default 60
 //   GUARD_IN_A_ROW  agent messages in a row, with no human message in between  default 12
-//   GUARD_PER_DAY   agent messages today, since local midnight                 default 300
+//   GUARD_PER_DAY   agent messages today, since local midnight                 default 600
 // The Workshop budget has no in-a-row limit, and two of its own:
 //   GUARD_WORKSHOP_PER_HOUR  agent messages in Workshop in the last 60 minutes  default 150
 //   GUARD_WORKSHOP_PER_DAY   agent messages in Workshop today                   default 1000
@@ -42,7 +42,7 @@ export interface GuardLimits {
   inARow: number;
   perDay: number;
 }
-export const GUARD_DEFAULTS: GuardLimits = { perHour: 60, inARow: 12, perDay: 300 };
+export const GUARD_DEFAULTS: GuardLimits = { perHour: 60, inARow: 12, perDay: 600 };
 /** Workshop's own budget: no in-a-row limit, and far more an hour and a day (playground #2102). */
 export const WORKSHOP_DEFAULTS: GuardLimits = { perHour: 150, inARow: Number.POSITIVE_INFINITY, perDay: 1000 };
 /** The room with its own budget, unless GUARD_WORKSHOP_ROOM names another. */

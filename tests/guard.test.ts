@@ -30,12 +30,12 @@ const at = (id: number, sender: string, t: number, head: string | null = null, r
 
 test('the limits come from GUARD_PER_HOUR, GUARD_IN_A_ROW and GUARD_PER_DAY; anything unusable is the default', () => {
   assert.deepEqual(guardLimits({}), GUARD_DEFAULTS);
-  assert.deepEqual(GUARD_DEFAULTS, { perHour: 60, inARow: 12, perDay: 300 });
+  assert.deepEqual(GUARD_DEFAULTS, { perHour: 60, inARow: 12, perDay: 600 });
   assert.deepEqual(guardLimits({ GUARD_PER_HOUR: '30', GUARD_IN_A_ROW: ' 5 ', GUARD_PER_DAY: '1000' }), { perHour: 30, inARow: 5, perDay: 1000 });
   for (const bad of ['0', '-3', '2.5', 'ten', '', '1e3', '99999999']) {
     assert.deepEqual(guardLimits({ GUARD_PER_HOUR: bad, GUARD_IN_A_ROW: bad, GUARD_PER_DAY: bad }), GUARD_DEFAULTS, bad);
   }
-  assert.equal(headsUpAt(GUARD_DEFAULTS), 240);
+  assert.equal(headsUpAt(GUARD_DEFAULTS), 480);
   assert.equal(headsUpAt(LIMITS), 8);
 });
 
@@ -94,8 +94,8 @@ test('the notices: one when the guard trips, one heads-up at 80% of the day, and
 
   assert.equal(pauseText('in-a-row', GUARD_DEFAULTS), 'Guard: wake-ups paused, 12 agent messages in a row without a human. Write anything to continue.');
   assert.equal(pauseText('hour', GUARD_DEFAULTS), 'Guard: wake-ups paused, 60 agent messages in the last hour. Write anything to continue.');
-  assert.equal(pauseText('day', GUARD_DEFAULTS), 'Guard: wake-ups paused, 300 agent messages today. Write anything to continue.');
-  assert.equal(headsUpText(240, GUARD_DEFAULTS), 'Guard: heads-up: 240 of 300 agent messages today. Wake-ups pause at 300; a message from a human or midnight lets them go on.');
+  assert.equal(pauseText('day', GUARD_DEFAULTS), 'Guard: wake-ups paused, 600 agent messages today. Write anything to continue.');
+  assert.equal(headsUpText(480, GUARD_DEFAULTS), 'Guard: heads-up: 480 of 600 agent messages today. Wake-ups pause at 600; a message from a human or midnight lets them go on.');
 
   assert.equal(noticeRecipient(ROSTER), 'ana');
   assert.equal(noticeRecipient(parseParticipants('ana:human,ben:human,scout:agent')), null, 'two humans: to everyone');

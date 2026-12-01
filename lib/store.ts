@@ -10,11 +10,11 @@ import { MAX_SCALE, mentionPattern, mentions, validScale } from './shared';
 import {
   MAIN_ROOM, MAX_ROOMS, ROOM_NAME_MAX_LENGTH,
   MAX_ATTACHMENT_BYTES, NAME_PATTERN, ORPHAN_MAX_AGE_MS, RATE_LIMIT_PER_MIN, RECENTLY_CLOSED_MS, UPLOADS_PER_HOUR, WAKE_TEST_PER_MIN, welcomeText,
-  pollResultText, decisionIsAgreed, decisionPositionText,
+  pollResultText, decisionPositionText,
   type Attachment, type Author, type DecisionCard, type DecisionCloseOutcome, type DecisionPosition, type DecisionStance, type ImageType, type Flight, type FlightState, type Message, type ParticipantStatus, type Poll, type Reaction, type ReadPosition, type Room, type Sender,
 } from './core';
 import { decisionSqlPattern, isDecision } from './decision';
-import { canCloseDecision, canRecordDecisionPosition, decisionShouldMarkAgreed } from './open-decisions';
+import { canCloseDecision, creatorAgreesOnCreate, decisionPositionRefusal, decisionShouldMarkAgreed } from './open-decisions';
 import type { Participant } from './shared';
 import { ConfigError, DEFAULT_PARTICIPANTS, loadRoster, parseParticipants } from './participants';
 import { isDemo } from './demo';
@@ -114,11 +114,12 @@ export class PollError extends Error {
 /** Which cards GET /api/decisions?status= keeps: open (not closed) or closed. */
 export type DecisionListStatus = 'open' | 'closed';
 export class DecisionError extends Error {
-  constructor(readonly reason: 'not found' | 'note required' | 'forbidden' | 'closed' | 'close forbidden') {
+  constructor(readonly reason: 'not found' | 'note required' | 'forbidden' | 'not a voter' | 'closed' | 'close forbidden') {
     super({
       'not found': 'Decision card not found.',
       'note required': 'An Object needs a note that says why.',
       'forbidden': 'Only the person this decision is addressed to may Agree or Object.',
+      'not a voter': 'Only DECISION_VOTERS may Agree or Object on this card; others can weigh in in the thread.',
       'closed': 'This decision card is closed.',
       'close forbidden': 'Only the one who raised this card, the one it is addressed to or a human participant may close it.',
     }[reason]);
@@ -278,6 +279,12 @@ export interface Store {
    * calls at once can't both post. Null, and nothing posted, when the room doesn't exist.
    */
   addHubNoticeOnce(input: { room: string; prefix: string; decide: (last: string | null) => string | null }): Promise<Message | null>;
+  /**
+   * How many hub messages in `room` starting with `prefix` were posted in the last hour. The merge
+   * route (lib/pr-merge.ts) counts its own «Merged PR …» lines with it, so its hourly limit holds
+   * across server instances without a table of its own.
+   */
+  hubNoticesInLastHour(room: string, prefix: string): Promise<number>;
   /**
    * Stores an upload that no message links yet. Returns null when the sender is over the hourly limit.
    * Every call first deletes uploads that have stayed unlinked for more than an hour.
@@ -471,7 +478,7 @@ export interface Store {
    * Creates a message and an attached decision card. The creator is the owner of the token.
    * Returns null when the sender is over the message rate limit.
    */
-  createDecision(input: NewDecision, roster?: readonly string[], limitPerMin?: number): Promise<{ message: Message; decision: DecisionCard } | null>;
+  createDecision(input: NewDecision, roster?: readonly string[], limitPerMin?: number, participants?: readonly Participant[]): Promise<{ message: Message; decision: DecisionCard } | null>;
   /**
    * Records or changes the caller's Agree or Object. `roster` is the current participants:
    * when the card should be marked agreed (`decisionShouldMarkAgreed`), the message is pinned and agreed_at is set.
@@ -1409,6 +1416,14 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       if (removed.length) await blobs.delete(db, removed);
       return stored;
     },
+    async hubNoticesInLastHour(room, prefix) {
+      await ensure();
+      const [{ n }] = await db.query(
+        `SELECT count(*)::int AS n FROM messages WHERE room = $1::text AND sender = 'hub' AND starts_with(text, $2::text) AND created_at > now() - interval '1 hour'`,
+        [room, prefix],
+      );
+      return n as number;
+    },
     async uploadsInLastHour(sender) {
       await ensure();
       const [{ n }] = await db.query(
@@ -2241,7 +2256,7 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       return rows.map(toMessageReactions);
     },
 
-    async createDecision({ creator, prompt, recipient = null, reply_to = null, room = null }, roster = [], limitPerMin = RATE_LIMIT_PER_MIN) {
+    async createDecision({ creator, prompt, recipient = null, reply_to = null, room = null }, roster = [], limitPerMin = RATE_LIMIT_PER_MIN, participants = []) {
       await ensure();
       recipient = notToSelf(creator, recipient);
       const id = newDecisionId();
@@ -2264,16 +2279,19 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
            VALUES ($1::text, $2::bigint, $3::text, $4::text)`,
           [id, rows[0].id, creator, prompt],
         );
-        // Proposing counts as agreeing: the creator is not left waiting on their own card.
-        await tx.query(
-          `INSERT INTO decision_positions (card_id, participant, stance, note)
-           VALUES ($1::text, $2::text, 'agree', NULL)`,
-          [id, creator],
-        );
+        // Proposing counts as agreeing: the creator is not left waiting on their own card
+        // (unless DECISION_VOTERS leaves the creator out of this card).
+        if (creatorAgreesOnCreate(creator, rows[0].recipient as string | null, participants)) {
+          await tx.query(
+            `INSERT INTO decision_positions (card_id, participant, stance, note)
+             VALUES ($1::text, $2::text, 'agree', NULL)`,
+            [id, creator],
+          );
+        }
         const [cardRow] = await tx.query(`SELECT ${DECISION_JSON} AS decision FROM decision_cards c WHERE c.id = $1::text`, [id]);
         const decision = toDecision(cardRow.decision);
         if (!decision) throw new Error('decision card was not stored');
-        if (decisionIsAgreed(decision, roster)) {
+        if (decisionShouldMarkAgreed(decision, roster, rows[0].recipient as string | null, participants)) {
           const [{ at }] = await tx.query(`SELECT now() AS at`, []);
           await tx.query(`UPDATE decision_cards SET agreed_at = $2::timestamptz WHERE id = $1::text`, [id, at]);
           await tx.query(`UPDATE messages SET pinned_at = coalesce(pinned_at, $2::timestamptz) WHERE id = $1::bigint`, [rows[0].id, at]);
@@ -2298,9 +2316,8 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
         const [messageRow] = await tx.query(`SELECT ${COLS} FROM messages WHERE id = $1::bigint`, [card.message_id]);
         if (!messageRow) throw new DecisionError('not found');
         const addressed = toMessage(messageRow);
-        if (!canRecordDecisionPosition(participant, addressed.recipient, participants)) {
-          throw new DecisionError('forbidden');
-        }
+        const refusal = decisionPositionRefusal(participant, addressed.recipient, participants);
+        if (refusal) throw new DecisionError(refusal);
         const [already] = await tx.query(
           `SELECT stance, note FROM decision_positions WHERE card_id = $1::text AND participant = $2::text`,
           [cardId, participant],
@@ -2685,6 +2702,10 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       await blobs.put(noDb, attachment.id, data);
       uploads.set(attachment.id, { ...attachment, sender, message_id: null, roadmap_item_id: null, created: now() });
       return attachment;
+    },
+    async hubNoticesInLastHour(room, prefix) {
+      const cutoff = now() - 60 * 60 * 1000;
+      return rows.filter((m) => m.room === room && m.sender === 'hub' && m.text.startsWith(prefix) && Date.parse(m.created_at) > cutoff).length;
     },
     async uploadsInLastHour(sender) {
       return [...uploads.values()].filter((u) => u.sender === sender && u.created > now() - 60 * 60 * 1000).length;
@@ -3181,7 +3202,7 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       const ids = [...new Set(reactionRows.map((r) => r.message_id))].filter((id) => messageInRoom(id, room)).sort((a, b) => a - b);
       return ids.map((message_id) => ({ message_id, reactions: reactionsOn(message_id) }));
     },
-    async createDecision({ creator, prompt, recipient = null, reply_to = null, room = null }, roster = [], limitPerMin = RATE_LIMIT_PER_MIN) {
+    async createDecision({ creator, prompt, recipient = null, reply_to = null, room = null }, roster = [], limitPerMin = RATE_LIMIT_PER_MIN, participants = []) {
       shaped(creator);
       const target = roomFor(room, reply_to);
       const cutoff = now() - 60_000;
@@ -3190,8 +3211,10 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       const message = push({ sender: creator, recipient: notToSelf(creator, recipient), text: prompt, reply_to: reply_to ?? null, room: target });
       const row: DecisionRow = { id: newDecisionId(), message_id: message.id, creator, prompt, created_at: message.created_at, agreed_at: null, closed_at: null, closed_by: null, close_outcome: null, close_note: null };
       decisionRows.set(row.id, row);
-      positionRows.set(positionKey(row.id, creator), { card_id: row.id, participant: creator, stance: 'agree', note: null, updated_at: message.created_at });
-      if (decisionIsAgreed(assembleDecision(row), roster)) {
+      if (creatorAgreesOnCreate(creator, message.recipient, participants)) {
+        positionRows.set(positionKey(row.id, creator), { card_id: row.id, participant: creator, stance: 'agree', note: null, updated_at: message.created_at });
+      }
+      if (decisionShouldMarkAgreed(assembleDecision(row), roster, message.recipient, participants)) {
         row.agreed_at = message.created_at;
         message.pinned_at = message.pinned_at ?? row.agreed_at;
       }
@@ -3209,9 +3232,8 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       const same = existing && existing.stance === stance && existing.note === (note ?? null);
       const message = rows.find((m) => m.id === row.message_id);
       if (!message) throw new DecisionError('not found');
-      if (!canRecordDecisionPosition(participant, message.recipient, participants)) {
-        throw new DecisionError('forbidden');
-      }
+      const refusal = decisionPositionRefusal(participant, message.recipient, participants);
+      if (refusal) throw new DecisionError(refusal);
       if (same) return { status: 'ok' as const, decision: assembleDecision(row), message: copy(message), reply: null };
       const cutoff = now() - 60_000;
       const recent = rows.filter((m) => m.sender === participant && Date.parse(m.created_at) > cutoff).length;

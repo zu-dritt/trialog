@@ -12,6 +12,8 @@ import {
   ledgerToday,
   parseSse,
   permit,
+  seatPermit,
+  type PermissionRequest,
   pongFor,
   promptFor,
   redact,
@@ -23,7 +25,7 @@ import {
   waitForGap,
   type HubMessage,
 } from '../connectors/grok/decide.ts';
-import { loadConfig, readHubToken, startupLines } from '../connectors/grok/main.ts';
+import { loadConfig, onOff, readHubToken, startupLines } from '../connectors/grok/main.ts';
 
 const TOKEN = 'grok-connector-test-token';
 /** The stand-in agent's own hub credential, as agy's hub tool has one. Same participant, another token. */
@@ -51,6 +53,17 @@ describe('decisions', () => {
     expect(shouldWake(shape, 'claude', humans)).toBe(false);
     expect(shouldWake(msg(8, 'grok', 'claude', 'mail me@google.com'), 'google', humans)).toBe(false);
     expect(shouldWake(msg(9, 'hub', 'david', 'Paused. @google'), 'google', humans)).toBe(false);
+  });
+
+  it('with GROK_WAKE=addressed, wakes a desk only for a message to it or naming it (hub #2431)', () => {
+    const desk = 'google-desk-1';
+    expect(shouldWake(msg(1, 'google', desk), desk, humans, 'addressed')).toBe(true);
+    expect(shouldWake(msg(2, 'claude', 'grok', '@google-desk-1 PR 251 too'), desk, humans, 'addressed')).toBe(true);
+    // A human line to everyone wakes the coordinator, not every desk.
+    expect(shouldWake(msg(3, 'david', null), desk, humans, 'addressed')).toBe(false);
+    expect(shouldWake(msg(3, 'david', null), desk, humans, 'all')).toBe(true);
+    expect(shouldWake(msg(4, 'david', 'google'), desk, humans, 'addressed')).toBe(false);
+    expect(shouldWake(msg(5, desk, null, '@google-desk-1'), desk, humans, 'addressed')).toBe(false);
   });
 
   it('answers a probe and nothing that merely looks like one', () => {
@@ -160,6 +173,29 @@ describe('decisions', () => {
     expect(permit({ toolCall: { title: 'notes.md', kind: 'think' }, options: both })).toBe('once');
   });
 
+  it('with hub tools off (a desk), refuses every MCP call and still allows a look (hub #2447)', () => {
+    const options = [
+      { optionId: 'yes', kind: 'allow_once' },
+      { optionId: 'always', kind: 'allow_always' },
+      { optionId: 'no', kind: 'reject_once' },
+    ];
+    const ask = (toolCall: PermissionRequest['toolCall']) => ({ toolCall, options });
+    const mcp = ask({ title: 'read_messages', kind: 'execute', rawInput: { ServerName: 'trialog', ToolName: 'read_messages' } });
+    expect(seatPermit(mcp, true)).toBe(permit(mcp));
+    expect(seatPermit(mcp, false)).toBe('no');
+    expect(seatPermit(ask({ title: 'merge_pr', kind: 'execute', rawInput: { ServerName: '', ToolName: 'merge_pr' } }), false)).toBe('no');
+    expect(seatPermit(ask({ title: 'trialog: send_message', kind: 'other' }), false)).toBe('no');
+    expect(seatPermit(ask({ title: 'MCP Tool: some_other_server.tool', kind: 'other' }), false)).toBe('no');
+    expect(seatPermit(ask({ title: 'Read reviews/2399.diff', kind: 'read' }), false)).toBe('yes');
+    expect(seatPermit(ask({ title: 'rm -rf ~', kind: 'execute' }), false)).toBe('no');
+  });
+
+  it('reads GROK_HUB_TOOLS on or off, and refuses anything else', () => {
+    expect(onOff('GROK_HUB_TOOLS', {})).toBe(true);
+    expect(onOff('GROK_HUB_TOOLS', { GROK_HUB_TOOLS: 'off' })).toBe(false);
+    expect(() => onOff('GROK_HUB_TOOLS', { GROK_HUB_TOOLS: 'no' })).toThrow(/on or off/);
+  });
+
   it('names the turn limit in the timeout note', () => {
     expect(timeoutNote(20 * 60_000)).toBe('My turn timed out after 20 min, so I have no answer. Ask again if you still need one.');
     expect(timeoutNote(300)).toContain('after 1 s,');
@@ -172,6 +208,19 @@ describe('decisions', () => {
     expect(env.GROK_HUB_TOKEN).toBeUndefined();
     expect(env.KEEP).toBe('fine');
     expect(env.PATH).toBe('/usr/bin');
+  });
+
+  it('reads GROK_WAKE (default all) and a model in GROK_AGENT, and refuses an unknown wake mode', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'grok-cfg-'));
+    const file = join(dir, 'token');
+    writeFileSync(file, `${TOKEN}\n`);
+    const base = { GROK_HUB_URL: 'http://127.0.0.1:9', GROK_HUB_TOKEN_FILE: file };
+    expect(loadConfig(base, { cwd: dir, home: dir }).wake).toBe('all');
+    const desk = loadConfig({ ...base, GROK_WAKE: 'addressed', GROK_AGENT: 'agy --model gemini-4-neon-medium acp' }, { cwd: dir, home: dir });
+    expect(desk.wake).toBe('addressed');
+    expect(desk.agentCommand).toBe('agy');
+    expect(desk.agentArgs).toEqual(['--model', 'gemini-4-neon-medium', 'acp']);
+    expect(() => loadConfig({ ...base, GROK_WAKE: 'never' }, { cwd: dir, home: dir })).toThrow(/GROK_WAKE must be one of: all, addressed/);
   });
 
   it('loads defaults from the environment and never puts the token in the startup lines', () => {
@@ -564,6 +613,68 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     expect(replies[0].text).toContain('#2');
     expect(replies[0].text).not.toContain('#3');
     expect(replies[1].text).toContain('#3');
+  });
+
+  async function budgetServer(answer: (seat: string) => { status: number; body: unknown }) {
+    const asked: { seat: string; key: string }[] = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const seat = (JSON.parse(raw || '{}') as { seat?: string }).seat ?? '';
+        asked.push({ seat, key: String(req.headers['x-budget-key'] ?? '') });
+        const a = answer(seat);
+        res.writeHead(a.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(a.body));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/budget`;
+    const close = () => { server.closeAllConnections(); return new Promise((resolve) => server.close(resolve)); };
+    return { url, asked, close };
+  }
+
+  it('asks the supervisor before a run and runs on its yes (hub #2432)', async () => {
+    const budget = await budgetServer(() => ({ status: 200, body: { ok: true } }));
+    try {
+      const { hub, connector } = await start({ budget: { url: budget.url, key: 'budget-key-0123456789' } });
+      await until(() => connector.snapshot().agentUp);
+      hub.add({ sender: 'david', recipient: 'google', text: 'hello', room: 'main', reply_to: null });
+      await until(() => hub.messages.some((m) => m.sender === 'google'));
+      expect(connector.snapshot().runsUsed).toBe(1);
+      expect(budget.asked).toEqual([{ seat: 'google', key: 'budget-key-0123456789' }]);
+    } finally {
+      await budget.close();
+    }
+  });
+
+  it('starts no run when the shared cap is reached, and says so once', async () => {
+    const budget = await budgetServer(() => ({ status: 429, body: { used: 50, cap: 50 } }));
+    try {
+      const { hub, connector } = await start({ budget: { url: budget.url, key: 'budget-key-0123456789' } });
+      await until(() => connector.snapshot().agentUp);
+      hub.add({ sender: 'david', recipient: 'google', text: 'hello', room: 'main', reply_to: null });
+      await until(() => hub.messages.some((m) => m.sender === 'google'));
+      const said = hub.messages.filter((m) => m.sender === 'google');
+      expect(said).toHaveLength(1);
+      expect(said[0].text).toContain("today's 50 runs");
+      expect(connector.snapshot().runsUsed).toBe(0);
+      expect(connector.snapshot().queued).toBe(1);
+    } finally {
+      await budget.close();
+    }
+  });
+
+  it('keeps the message queued and starts no run when the supervisor does not answer', async () => {
+    const budget = await budgetServer(() => ({ status: 200, body: {} }));
+    await budget.close();
+    const { hub, connector, logPath } = await start({ budget: { url: budget.url, key: 'budget-key-0123456789' } });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'hello', room: 'main', reply_to: null });
+    await until(() => kinds(logPath).some((e) => e.kind === 'budget'));
+    expect(kinds(logPath).find((e) => e.kind === 'budget')!.reason).toBe('unreachable');
+    expect(connector.snapshot().runsUsed).toBe(0);
+    expect(connector.snapshot().queued).toBe(1);
+    expect(hub.messages.some((m) => m.sender === 'google')).toBe(false);
   });
 
   it('posts nothing for NO_REPLY and stops when the day is used up', async () => {

@@ -12,7 +12,7 @@ export const runtime = 'nodejs';
 
 function fail(e: unknown): Response {
   if (e instanceof DecisionError) {
-    const status = e.reason === 'not found' ? 404 : e.reason === 'forbidden' ? 403 : e.reason === 'closed' ? 409 : 400;
+    const status = e.reason === 'not found' ? 404 : e.reason === 'forbidden' || e.reason === 'not a voter' ? 403 : e.reason === 'closed' ? 409 : 400;
     return error(status, e.message);
   }
   throw e;

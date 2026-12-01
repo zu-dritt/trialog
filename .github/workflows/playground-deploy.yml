@@ -31,6 +31,11 @@ on:
           - deploy
           - rollback
         default: deploy
+      acknowledge_schema:
+        description: Only for a schema change the orchestrator agreed in Main. The same full 40-character SHA as above lets that one commit past the schema brake; anything else is ignored.
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -70,6 +75,15 @@ jobs:
           APNS_TEAM_ID: ${{ secrets.APNS_TEAM_ID }}
           APNS_KEY_P8: ${{ secrets.APNS_KEY_P8 }}
           PARTICIPANTS: ${{ secrets.PARTICIPANTS }}
+          # The hub's seat tokens: passed to the deployment by name only when set here (1 Dec).
+          GROK_TOKEN: ${{ secrets.GROK_TOKEN }}
+          CLAUDE_TOKEN: ${{ secrets.CLAUDE_TOKEN }}
+          DAVID_TOKEN: ${{ secrets.DAVID_TOKEN }}
+          GOOGLE_TOKEN: ${{ secrets.GOOGLE_TOKEN }}
+          GROK_DESK_1_TOKEN: ${{ secrets.GROK_DESK_1_TOKEN }}
+          GROK_DESK_2_TOKEN: ${{ secrets.GROK_DESK_2_TOKEN }}
+          GOOGLE_DESK_1_TOKEN: ${{ secrets.GOOGLE_DESK_1_TOKEN }}
+          GOOGLE_DESK_2_TOKEN: ${{ secrets.GOOGLE_DESK_2_TOKEN }}
         run: node scripts/playground-deploy.js mask
 
       - name: Decide whether to deploy
@@ -92,6 +106,8 @@ jobs:
           PLAYGROUND_AUTODEPLOY: ${{ vars.PLAYGROUND_AUTODEPLOY }}
           INPUT_SHA: ${{ github.event.inputs.sha }}
           INPUT_ACTION: ${{ github.event.inputs.action }}
+          # Only a hand run carries it; a push never does (the script checks the event too).
+          INPUT_ACKNOWLEDGE_SCHEMA: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.acknowledge_schema || '' }}
           # Not present unless this line passes it. The script refuses the CI wait without it.
           GITHUB_TOKEN: ${{ github.token }}
           VERCEL_ORG_ID: team_F63KdIdIzcZd7AGn8hTQtxJi
@@ -101,4 +117,13 @@ jobs:
           APNS_TEAM_ID: ${{ secrets.APNS_TEAM_ID }}
           APNS_KEY_P8: ${{ secrets.APNS_KEY_P8 }}
           PARTICIPANTS: ${{ secrets.PARTICIPANTS }}
+          # The hub's seat tokens: passed to the deployment by name only when set here (1 Dec).
+          GROK_TOKEN: ${{ secrets.GROK_TOKEN }}
+          CLAUDE_TOKEN: ${{ secrets.CLAUDE_TOKEN }}
+          DAVID_TOKEN: ${{ secrets.DAVID_TOKEN }}
+          GOOGLE_TOKEN: ${{ secrets.GOOGLE_TOKEN }}
+          GROK_DESK_1_TOKEN: ${{ secrets.GROK_DESK_1_TOKEN }}
+          GROK_DESK_2_TOKEN: ${{ secrets.GROK_DESK_2_TOKEN }}
+          GOOGLE_DESK_1_TOKEN: ${{ secrets.GOOGLE_DESK_1_TOKEN }}
+          GOOGLE_DESK_2_TOKEN: ${{ secrets.GOOGLE_DESK_2_TOKEN }}
         run: node scripts/playground-deploy.js run

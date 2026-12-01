@@ -24,6 +24,7 @@ import { leadingHandle } from './mentions';
 import { ChipRow } from './chips';
 import { PollCard, PollComposer, withPolls } from './polls';
 import { DecisionCardView, DecisionComposer, withDecisions } from './decisions';
+import { CopyLinkButton } from './copy-link';
 import {
   MAX_QUOTES, MESSAGE_TEXT_ATTRIBUTE, QuoteChips, QuoteCommentBox, QuoteMessageButton, QuoteSelectionButton, addQuote as withQuote, composeMessage,
   composedIntent, pickSelection, quoteNotice, sameQuote, tooLong, useQuotableSelection, withComment, type Quote, type QuoteChip,
@@ -1000,6 +1001,7 @@ export function RoomPane({
                         onQuote={(at) => { const pick = pickSelection(window.getSelection()); startQuote(m, pick?.messageId === m.id ? pick.text : null, at); }}
                         className={actionClass}
                       />
+                      <CopyLinkButton messageId={m.id} className={actionClass} />
                       <button
                         className={`cursor-pointer rounded border-none bg-transparent px-1.5 text-[13px] ${isPinned ? 'opacity-100' : 'opacity-40 grayscale hover:text-fg focus-visible:opacity-100 group-hover:opacity-100'}`}
                         title={isPinned ? 'Unpin this message' : 'Pin this message'}
@@ -1179,7 +1181,7 @@ export function RoomPane({
                 refresh={decisionsClosed}
               />
             ) : undefined}
-            prsToday={lead && token ? <PrsTodayChips api={api} /> : undefined}
+            prsToday={lead && token ? <PrsTodayChips api={api} participants={participants} onGoToMessage={(id) => { if (onGoToMessage) onGoToMessage(id); else void goToMessage(id); }} /> : undefined}
             fieldClassName={FIELD} toolClassName={TOOL}
           />
         </form>

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deploy the Trialog Playground alias, or refuse.
 //
-//   node scripts/playground-deploy.js mask   # ::add-mask:: for the five environment secrets
+//   node scripts/playground-deploy.js mask   # ::add-mask:: for the environment secrets (and seat tokens)
 //   node scripts/playground-deploy.js gate   # push deploys only when PLAYGROUND_AUTODEPLOY=true
 //   node scripts/playground-deploy.js run    # the deploy. The Actions job is the only caller.
 //
@@ -13,10 +13,23 @@
 // `git log -1` can read the subject. That subject is passed as --meta githubCommitMessage,
 // which is what Vercel copies into VERCEL_GIT_COMMIT_MESSAGE. next.config.ts reads that (or
 // git log -1) and pullRequestOf turns a squash title's «(#n)» into TRIALOG_BUILD_NUMBER.
-// The subject is not a secret; the five environment secrets are, and this script never prints them.
+// The subject is not a secret; the environment secrets are, and this script never prints them.
+//
+// The hub's seat tokens (GROK_TOKEN … GOOGLE_DESK_2_TOKEN, SEAT_TOKEN_NAMES) usually come from the
+// Vercel project. One set as a secret of the GitHub «playground» environment is passed to the
+// deployment like PARTICIPANTS (runtime `--env NAME`), masked and redacted like the other secrets;
+// one not set is not passed, so the project value applies. Vercel's docs and `vercel deploy --help`
+// (CLI 68) don't say whether a deployment's `--env` wins over a project variable of the same name.
 //
 // Vercel CLI 68: `--env NAME` with no equals sign reads the value from the process environment,
 // so the PEM and the token are not command-line arguments. `--environment preview` only.
+//
+// Before `vercel deploy`, the Action's env values are checked: APNS_* non-empty, the
+// PARTICIPANTS roster, and no REFEREE_TOKEN. Vercel sets VERCEL_GIT_COMMIT_SHA and
+// VERCEL_GIT_COMMIT_MESSAGE from the deploy, so those names are not read from the Action
+// environment. The SHA and the commit subject passed as meta are checked instead.
+// After the deployment is Ready, the deployment object is inspected (state, target,
+// project, team, git meta, runtime env names). The env-pull API is not called.
 //
 // `vercel link` is skipped when VERCEL_ORG_ID and VERCEL_PROJECT_ID are already the
 // amberleaf collab-hub ids. The link command asks the CLI to load the user before it
@@ -29,7 +42,9 @@ import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const EXPECTED_PARTICIPANTS = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent';
+// The Playground's roster, exactly (#2379, #2458, #2525): the four seats, then the four desks. The order
+// is the colour order, so it must not be reshuffled.
+export const EXPECTED_PARTICIPANTS = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent,grok-desk-1:agent,grok-desk-2:agent,google-desk-1:agent,google-desk-2:agent';
 export const ALIAS = 'collab-hub-git-playground-amberleaf.vercel.app';
 export const ORG_ID = 'team_F63KdIdIzcZd7AGn8hTQtxJi';
 export const PROJECT_ID = 'prj_OaADmuvCS4WS2bwxWbPipBtVHGRJ';
@@ -37,8 +52,26 @@ export const SCOPE = 'amberleaf';
 export const PROJECT_NAME = 'collab-hub';
 export const REPOSITORY = 'zu-dritt/trialog';
 
-const SECRET_NAMES = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS'];
+// The same rule as tokenEnvName in lib/participants.ts (a test keeps the two equal): this script runs
+// as plain Node and doesn't load the app's TypeScript.
+export const tokenEnvName = (name) => `${name.toUpperCase().replace(/-/g, '_')}_TOKEN`;
+/**
+ * The hub's seat tokens, one per participant of the roster (GROK_TOKEN … GOOGLE_DESK_2_TOKEN). Each one
+ * set as a secret in the GitHub «playground» environment is passed to the deployment as runtime env, as
+ * PARTICIPANTS is; one not set there is not passed, and Vercel's project value applies (hub, 1 Dec).
+ */
+export const SEAT_TOKEN_NAMES = EXPECTED_PARTICIPANTS.split(',').map((entry) => tokenEnvName(entry.split(':')[0]));
+
+const SECRET_NAMES = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', ...SEAT_TOKEN_NAMES];
 const RUNTIME_NAMES = ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS'];
+
+/** The shortest token the hub accepts (MIN_TOKEN_LENGTH in lib/participants.ts; a test keeps the two equal). */
+export const MIN_TOKEN_LENGTH = 16;
+
+/** The seat tokens set (non-empty) in `env`, in roster order: the ones this deploy passes. Names only. */
+export function seatTokensToPass(env = process.env) {
+  return SEAT_TOKEN_NAMES.filter((name) => typeof env[name] === 'string' && env[name].trim() !== '');
+}
 const GIT_NAMES = ['VERCEL_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_MESSAGE'];
 const PUBLIC_ENV = {
   HUB_NAME: 'Trialog Playground',
@@ -107,13 +140,13 @@ function writeOutput(key, value) {
 
 export function participantsVerdict(value) {
   if (typeof value !== 'string' || value.length === 0) {
-    return { ok: false, reason: 'PARTICIPANTS is missing or not the four-name roster' };
+    return { ok: false, reason: 'PARTICIPANTS is missing or not the Playground roster' };
   }
   if (value.toLowerCase().includes('referee')) return { ok: false, reason: 'PARTICIPANTS contains referee' };
   const actual = createHash('sha256').update(value, 'utf8').digest();
   const expected = createHash('sha256').update(EXPECTED_PARTICIPANTS, 'utf8').digest();
-  if (!timingSafeEqual(actual, expected)) return { ok: false, reason: 'PARTICIPANTS is missing or not the four-name roster' };
-  return { ok: true, reason: 'four-name roster' };
+  if (!timingSafeEqual(actual, expected)) return { ok: false, reason: 'PARTICIPANTS is missing or not the Playground roster' };
+  return { ok: true, reason: 'the Playground roster' };
 }
 
 export function normalizeSha(raw) {
@@ -209,7 +242,7 @@ function driftBetween(live, target) {
   });
 }
 
-export function deployArgs({ sha, message }) {
+export function deployArgs({ sha, message, env = process.env }) {
   const args = [
     'deploy', '--yes', '--scope', SCOPE, '--environment', 'preview',
     '--meta', 'githubCommitRef=playground',
@@ -223,6 +256,9 @@ export function deployArgs({ sha, message }) {
     args.push('--build-env', `${key}=${value}`, '--env', `${key}=${value}`);
   }
   for (const name of RUNTIME_NAMES) args.push('--env', name);
+  // A seat token is passed only when GitHub has it, by name: `--env NAME` reads the value from this
+  // process, so it is never an argument.
+  for (const name of seatTokensToPass(env)) args.push('--env', name);
   return args;
 }
 
@@ -233,7 +269,7 @@ export function assertPreviewDeployArgs(args, secrets = []) {
   if (args[environmentAt + 1] !== 'preview') problems.push('environment');
   if (args.includes('--token')) problems.push('token flag');
   if (args.some((arg) => arg.includes('REFEREE'))) problems.push('referee');
-  for (const name of [...RUNTIME_NAMES, 'VERCEL_TOKEN']) {
+  for (const name of [...RUNTIME_NAMES, ...SEAT_TOKEN_NAMES, 'VERCEL_TOKEN']) {
     if (args.some((arg) => arg.startsWith(`${name}=`))) problems.push(`${name} value on argv`);
   }
   for (const key of ['githubCommitRef=playground', 'githubCommitOrg=zu-dritt', 'githubCommitRepo=trialog']) {
@@ -378,30 +414,44 @@ function envNames(value) {
   return null;
 }
 
-function asRecord(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  return value;
-}
-
-function sameSha(value, sha) {
-  return typeof value === 'string' && value.trim() === sha;
-}
-
-function gitProblem(record, sha, label, mode) {
-  const hasSha = !!record && Object.prototype.hasOwnProperty.call(record, 'VERCEL_GIT_COMMIT_SHA');
-  const hasMessage = !!record && Object.prototype.hasOwnProperty.call(record, 'VERCEL_GIT_COMMIT_MESSAGE');
-  if (mode === 'if-shown' && !hasSha && !hasMessage) return null;
-  if (!hasSha || !sameSha(record.VERCEL_GIT_COMMIT_SHA, sha)) return `${label} VERCEL_GIT_COMMIT_SHA is not acceptable`;
-  const message = hasMessage ? record.VERCEL_GIT_COMMIT_MESSAGE : '';
-  if (typeof message !== 'string' || message.trim() === '') return `${label} VERCEL_GIT_COMMIT_MESSAGE is not acceptable`;
-  return null;
-}
-
 function safeState(value) {
   return typeof value === 'string' && READY_STATES.has(value) ? value : 'unknown';
 }
 
-export function preAliasVerdict({ deployment, pull, sha }) {
+// Values the Action passes. VERCEL_GIT_* are not among them: Vercel sets those from the deploy.
+export function actionEnvVerdict(env) {
+  const source = env && typeof env === 'object' ? env : {};
+  const lines = [];
+  const fail = (reason) => ({ ok: false, reason, lines });
+  for (const name of ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8']) {
+    const value = source[name];
+    if (typeof value !== 'string' || value.trim() === '') return fail(`${name} is empty`);
+  }
+  if (Object.prototype.hasOwnProperty.call(source, 'REFEREE_TOKEN')) return fail('action env includes REFEREE_TOKEN');
+  const roster = participantsVerdict(source.PARTICIPANTS);
+  lines.push(`participants: ${roster.ok ? 'ok' : 'fail'}`);
+  if (!roster.ok) return fail(roster.reason);
+  // Seat tokens from GitHub: the names passed (never a value); one too short for the hub is refused
+  // here, before a deploy that would answer 500 for every request.
+  const passed = seatTokensToPass(source);
+  lines.push(`seat tokens: ${passed.length ? `${passed.join(', ')} from GitHub` : 'none from GitHub'}; the rest from the Vercel project`);
+  const short = passed.find((name) => source[name].length < MIN_TOKEN_LENGTH);
+  if (short) return fail(`${short} is shorter than ${MIN_TOKEN_LENGTH} characters`);
+  return { ok: true, reason: 'action env', lines };
+}
+
+// The names VERCEL_GIT_COMMIT_SHA and VERCEL_GIT_COMMIT_MESSAGE are filled by Vercel
+// during deploy. They are not in the Action environment yet, so this does not read them.
+// It checks the SHA and the commit subject that deployArgs passes as git meta.
+export function gitNamesVerdict(sha, message) {
+  if (shaError(normalizeSha(sha))) return { ok: false, reason: 'the deploy SHA is not an exact 40-character SHA' };
+  if (typeof message !== 'string' || message.trim() === '' || message.includes('\n') || message.includes('\r')) {
+    return { ok: false, reason: 'the commit subject is empty, so VERCEL_GIT_COMMIT_MESSAGE cannot be set' };
+  }
+  return { ok: true, reason: 'sha and commit subject' };
+}
+
+export function preAliasVerdict({ deployment, sha, seatTokens = [] }) {
   const lines = [];
   const fail = (message) => ({ ok: false, lines: [...lines, `pre-alias: fail: ${message}`] });
   if (!deployment || typeof deployment !== 'object') return fail('deployment inspect was empty');
@@ -418,7 +468,7 @@ export function preAliasVerdict({ deployment, pull, sha }) {
 
   const names = envNames(deployment.env);
   if (!names) return fail('runtime env names could not be read');
-  for (const name of [...RUNTIME_NAMES, ...GIT_NAMES]) {
+  for (const name of [...RUNTIME_NAMES, ...GIT_NAMES, ...seatTokens]) {
     if (!names.has(name)) return fail(`runtime env is missing ${name}`);
   }
   if (names.has('REFEREE_TOKEN')) return fail('runtime env includes REFEREE_TOKEN');
@@ -429,29 +479,6 @@ export function preAliasVerdict({ deployment, pull, sha }) {
     }
   }
 
-  const pullEnv = asRecord(pull && pull.env);
-  const pullBuild = asRecord(pull && pull.buildEnv);
-  if (!pullEnv) return fail('deployment env values could not be read');
-  if (Object.prototype.hasOwnProperty.call(pullEnv, 'REFEREE_TOKEN') || (pullBuild && Object.prototype.hasOwnProperty.call(pullBuild, 'REFEREE_TOKEN'))) {
-    return fail('deployment env includes REFEREE_TOKEN');
-  }
-  for (const name of ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8']) {
-    if (!Object.prototype.hasOwnProperty.call(pullEnv, name) || typeof pullEnv[name] !== 'string' || pullEnv[name].trim() === '') {
-      return fail(`pulled env is missing ${name}`);
-    }
-  }
-  if (!Object.prototype.hasOwnProperty.call(pullEnv, 'PARTICIPANTS') || typeof pullEnv.PARTICIPANTS !== 'string') {
-    return fail('PARTICIPANTS value could not be confirmed');
-  }
-  const roster = participantsVerdict(pullEnv.PARTICIPANTS);
-  lines.push(`participants: ${roster.ok ? 'ok' : 'fail'}`);
-  if (!roster.ok) return { ok: false, lines: [...lines, `pre-alias: fail: ${roster.reason}`] };
-
-  const runtimeGit = gitProblem(pullEnv, sha, 'runtime', 'required');
-  if (runtimeGit) return fail(runtimeGit);
-  const buildGit = gitProblem(pullBuild, sha, 'build', 'if-shown');
-  if (buildGit) return fail(buildGit);
-
   lines.push('git-meta: ok');
   lines.push('pre-alias: ok');
   return { ok: true, lines };
@@ -461,6 +488,23 @@ function commitSubject(sha) {
   const result = git(['log', '-1', '--format=%s', sha]);
   if (result.status !== 0) return '';
   return result.stdout.replace(/\r?\n$/, '');
+}
+
+/**
+ * The schema brake, with its one way past (cards #2386, #2390; Grok, #2476). Without drift between
+ * the aliased commit and the target it passes, and `acknowledge` is ignored. With drift it passes
+ * only on a hand run (workflow_dispatch) whose acknowledge_schema is the full 40-character SHA being
+ * deployed: the orchestrator names that exact commit in Main, and the dispatch carries it. A short
+ * SHA, another SHA, a branch name, «true» or an empty value keep the brake on, and so does a push.
+ */
+export function schemaGate({ drift, event, acknowledge, sha }) {
+  if (!drift || !drift.changed) return { ok: true, acknowledged: false };
+  const reasons = (drift.reasons || []).join(', ');
+  const named = normalizeSha(acknowledge);
+  if (event === 'workflow_dispatch' && !shaError(sha) && !shaError(named) && named === sha) {
+    return { ok: true, acknowledged: true, line: `schema: acknowledged by dispatch for ${sha}: ${reasons}` };
+  }
+  return { ok: false, acknowledged: false, message: `${reasons}.` };
 }
 
 function brake(message) {
@@ -580,13 +624,11 @@ async function waitUntilReady(host) {
 }
 
 function requireSecrets() {
-  for (const name of ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8']) {
-    const value = process.env[name];
-    if (typeof value !== 'string' || value.trim() === '') refuse(`fail: ${name} is empty`);
-  }
-  const roster = participantsVerdict(process.env.PARTICIPANTS);
-  console.log(`participants: ${roster.ok ? 'ok' : 'fail'}`);
-  if (!roster.ok) refuse(`fail: ${roster.reason}`);
+  const token = process.env.VERCEL_TOKEN;
+  if (typeof token !== 'string' || token.trim() === '') refuse('fail: VERCEL_TOKEN is empty');
+  const verdict = actionEnvVerdict(process.env);
+  for (const line of verdict.lines) console.log(line);
+  if (!verdict.ok) refuse(`fail: ${verdict.reason}`);
 }
 
 function fetchPlayground() {
@@ -637,9 +679,8 @@ async function run() {
   assertAncestor(sha);
   checkoutSha(sha);
   const subject = commitSubject(sha);
-  if (!subject || subject.includes('\n') || subject.includes('\r')) {
-    refuse('refusing: the commit subject is empty, so VERCEL_GIT_COMMIT_MESSAGE cannot be set');
-  }
+  const gitNames = gitNamesVerdict(sha, subject);
+  if (!gitNames.ok) refuse(`refusing: ${gitNames.reason}`);
 
   const alias = await vercelGet(`/v13/deployments/${encodeURIComponent(ALIAS)}`);
   const live = alias.ok ? aliasCommit(alias.body) : null;
@@ -648,8 +689,9 @@ async function run() {
     brake(`the aliased Playground commit ${live} is not in this checkout, so the schema cannot be compared.`);
   }
   const drift = driftBetween(live, sha);
-  if (drift.changed) brake(`${drift.reasons.join(', ')}.`);
-  console.log(`schema: no schema change versus ${live}`);
+  const schema = schemaGate({ drift, event: process.env.EVENT_NAME, acknowledge: process.env.INPUT_ACKNOWLEDGE_SCHEMA, sha });
+  if (!schema.ok) brake(schema.message);
+  console.log(schema.acknowledged ? schema.line : `schema: no schema change versus ${live}`);
 
   await waitForCi(sha);
 
@@ -683,9 +725,7 @@ async function run() {
   if (!deploymentUrl) refuse('vercel: deployment URL is not a preview host; not moving the alias');
   console.log(`vercel: deployment ${deployment.id} is Ready`);
 
-  const pulled = await vercelGet(`/v3/env/pull/${deployment.id}?source=${encodeURIComponent('vercel-cli:env:pull')}`);
-  if (!pulled.ok) refuse(`vercel: env pull returned ${pulled.status}; not moving the alias`);
-  const verdict = preAliasVerdict({ deployment, pull: pulled.body, sha });
+  const verdict = preAliasVerdict({ deployment, sha, seatTokens: seatTokensToPass() });
   for (const line of verdict.lines) console.log(line);
   if (!verdict.ok) refuse('pre-alias checks failed; the Playground alias was not moved');
 
@@ -726,9 +766,8 @@ async function command(name) {
     const sha = normalizeSha(input.sha);
     const shape = shaError(sha);
     if (shape) refuse(shape);
-    if (typeof input.message !== 'string' || input.message.trim() === '' || input.message.includes('\n')) {
-      refuse('refusing: the commit subject is empty, so VERCEL_GIT_COMMIT_MESSAGE cannot be set');
-    }
+    const gitNames = gitNamesVerdict(sha, input.message);
+    if (!gitNames.ok) refuse(`refusing: ${gitNames.reason}`);
     const args = deployArgs({ sha, message: input.message });
     assertPreviewDeployArgs(args, secretValues());
     console.log(JSON.stringify(args));
@@ -759,6 +798,16 @@ async function command(name) {
     const drift = schemaDrift(parseJson(await readStdin()));
     console.log(JSON.stringify(drift));
     return drift.changed ? 1 : 0;
+  }
+  if (name === 'schema-gate') {
+    const input = parseJson(await readStdin());
+    const gate = schemaGate({ drift: input.drift, event: input.event, acknowledge: input.acknowledge, sha: normalizeSha(input.sha) });
+    if (!gate.ok) {
+      console.error(`schema brake: ${gate.message} ${BRAKE}`);
+      return 1;
+    }
+    console.log(gate.acknowledged ? gate.line : 'schema: unchanged');
+    return 0;
   }
   if (name === 'schema-drift') {
     const live = normalizeSha(process.argv[3] || '');
@@ -804,9 +853,27 @@ async function command(name) {
     process.stdout.write(redact(input.text, { secrets: input.secrets || [], subjects: input.subjects || [] }));
     return 0;
   }
+  if (name === 'before-deploy-verdict') {
+    const input = parseJson(await readStdin());
+    const envVerdict = actionEnvVerdict(input.env || {});
+    for (const line of envVerdict.lines) console.log(line);
+    if (!envVerdict.ok) {
+      console.log(`before-deploy: fail: ${envVerdict.reason}`);
+      return 1;
+    }
+    const gitNames = gitNamesVerdict(input.sha, input.message);
+    if (!gitNames.ok) {
+      console.log(`before-deploy: fail: ${gitNames.reason}`);
+      return 1;
+    }
+    console.log('git-names: ok');
+    console.log('before-deploy: ok');
+    return 0;
+  }
   if (name === 'pre-alias-verdict') {
     const input = parseJson(await readStdin());
-    const verdict = preAliasVerdict({ deployment: input.deployment, pull: input.pull, sha: normalizeSha(input.sha) });
+    const seatTokens = Array.isArray(input.seatTokens) ? input.seatTokens.filter((name) => SEAT_TOKEN_NAMES.includes(name)) : [];
+    const verdict = preAliasVerdict({ deployment: input.deployment, sha: normalizeSha(input.sha), seatTokens });
     for (const line of verdict.lines) console.log(line);
     return verdict.ok ? 0 : 1;
   }

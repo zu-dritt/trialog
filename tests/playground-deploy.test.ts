@@ -7,7 +7,8 @@ import path from 'node:path';
 
 const script = path.resolve(__dirname, '../scripts/playground-deploy.js');
 const root = path.resolve(__dirname, '..');
-const ROSTER = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent';
+const ROSTER = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent,grok-desk-1:agent,grok-desk-2:agent,google-desk-1:agent,google-desk-2:agent';
+const FOUR_SEATS = 'grok:agent,claude:agent,david:human:Orchestrator,google:agent';
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 const PROJECT = 'prj_OaADmuvCS4WS2bwxWbPipBtVHGRJ';
@@ -16,7 +17,8 @@ const SUBJECT = 'Ship the badge (#2203)';
 const SECRET = 'SENTINEL-KEY-MATERIAL-0123456789';
 const PEM = '-----BEGIN PRIVATE KEY-----\nLINE-OF-KEY-MATERIAL\n-----END PRIVATE KEY-----';
 
-const SECRET_ENV = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'PLAYGROUND_AUTODEPLOY', 'INPUT_SHA', 'INPUT_ACTION', 'GITHUB_TOKEN'];
+const SEAT_TOKENS = ['GROK_TOKEN', 'CLAUDE_TOKEN', 'DAVID_TOKEN', 'GOOGLE_TOKEN', 'GROK_DESK_1_TOKEN', 'GROK_DESK_2_TOKEN', 'GOOGLE_DESK_1_TOKEN', 'GOOGLE_DESK_2_TOKEN'];
+const SECRET_ENV = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'PLAYGROUND_AUTODEPLOY', 'INPUT_SHA', 'INPUT_ACTION', 'GITHUB_TOKEN', ...SEAT_TOKENS];
 
 function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const base: NodeJS.ProcessEnv = { ...process.env };
@@ -278,7 +280,7 @@ test('the deployment URL parser ignores the stable Playground alias', () => {
   assert.equal(production.stdout.trim(), 'production');
 });
 
-test('PARTICIPANTS must be the four-name roster, and the value is not printed', () => {
+test('PARTICIPANTS must be the Playground roster (four seats, then four desks), and the value is not printed', () => {
   const ok = run(['check-participants'], { env: { PARTICIPANTS: ROSTER } });
   assert.equal(ok.status, 0, ok.text);
   assert.match(ok.stdout, /^participants: ok\n$/);
@@ -292,6 +294,18 @@ test('PARTICIPANTS must be the four-name roster, and the value is not printed', 
   const wrong = run(['check-participants'], { env: { PARTICIPANTS: 'grok:agent,claude:agent,david:human,google:agent' } });
   assert.equal(wrong.status, 1, wrong.text);
   assert.equal(wrong.text.includes('google:agent'), false);
+
+  // The old four-seat roster is refused now (#2525), and still not printed.
+  const old = run(['check-participants'], { env: { PARTICIPANTS: FOUR_SEATS } });
+  assert.equal(old.status, 1, old.text);
+  assert.match(old.stderr, /^fail: PARTICIPANTS is missing or not the Playground roster\n$/);
+  assert.equal(old.text.includes('google:agent'), false);
+  // The same names in another order would change the colours: refused too.
+  const shuffled = run(['check-participants'], { env: { PARTICIPANTS: ROSTER.split(',').reverse().join(',') } });
+  assert.equal(shuffled.status, 1, shuffled.text);
+  assert.equal(shuffled.text.includes('desk'), false);
+  // One desk missing: refused.
+  assert.equal(run(['check-participants'], { env: { PARTICIPANTS: ROSTER.split(',').slice(0, 7).join(',') } }).status, 1);
 });
 
 test('the deploy output is parsed before it is redacted, so a commit subject cannot hide the target', () => {
@@ -451,56 +465,159 @@ test('the live alias commit comes from the git meta, or the deploy stops', () =>
   assert.equal(missing.stdout.trim(), 'undetermined');
 });
 
-test('pre-alias checks the roster, the git metadata, and prints neither secrets nor the commit subject', () => {
-  const ok = preAlias({ sha: SHA, deployment: deployment(), pull: pull() });
+test('pre-alias inspects the deployment without a pull body, and prints neither secrets nor the commit subject', () => {
+  const ok = preAlias({ sha: SHA, deployment: deployment() });
   assert.equal(ok.status, 0, ok.text);
-  assert.match(ok.stdout, /participants: ok/);
   assert.match(ok.stdout, /git-meta: ok/);
   assert.match(ok.stdout, /pre-alias: ok/);
+  assert.equal(ok.stdout.includes('participants:'), false);
   for (const secret of [ROSTER, SUBJECT, SECRET, 'KEYIDVALUE1', 'LINE-OF-KEY-MATERIAL', 'project-roster-not-the-inject']) {
     assert.equal(ok.text.includes(secret), false, secret);
   }
 
-  const badRoster = preAlias({
+  // A pull body is not read. Bad values in it do not fail the inspect, and are not printed.
+  const ignoredPull = preAlias({
     sha: SHA,
     deployment: deployment(),
-    pull: pull({ env: { PARTICIPANTS: 'referee:agent,hidden-roster-value' } }),
+    pull: pull({
+      env: { PARTICIPANTS: 'referee:agent,hidden-roster-value', VERCEL_GIT_COMMIT_MESSAGE: '   ', REFEREE_TOKEN: 'hidden-referee-token' },
+      buildEnv: { VERCEL_GIT_COMMIT_SHA: OTHER, VERCEL_GIT_COMMIT_MESSAGE: '' },
+    }),
   });
-  assert.equal(badRoster.status, 1, badRoster.text);
-  assert.match(badRoster.stdout, /contains referee/);
-  assert.equal(badRoster.text.includes('hidden-roster-value'), false);
-  assert.equal(badRoster.text.includes('pre-alias: ok'), false);
-
-  const badGit = preAlias({
-    sha: SHA,
-    deployment: deployment(),
-    pull: pull({ buildEnv: { VERCEL_GIT_COMMIT_SHA: OTHER, VERCEL_GIT_COMMIT_MESSAGE: '' } }),
-  });
-  assert.equal(badGit.status, 1, badGit.text);
-  assert.match(badGit.stdout, /build VERCEL_GIT_COMMIT_SHA is not acceptable/);
-  assert.equal(badGit.text.includes(OTHER), false);
-  assert.equal(badGit.text.includes(SUBJECT), false);
+  assert.equal(ignoredPull.status, 0, ignoredPull.text);
+  assert.match(ignoredPull.stdout, /pre-alias: ok/);
+  for (const secret of ['hidden-roster-value', 'hidden-referee-token', OTHER, SUBJECT, ROSTER]) {
+    assert.equal(ignoredPull.text.includes(secret), false, secret);
+  }
 
   const emptyMessage = preAlias({
     sha: SHA,
-    deployment: deployment(),
-    pull: pull({ env: { VERCEL_GIT_COMMIT_MESSAGE: '   ' } }),
+    deployment: deployment({
+      meta: {
+        githubCommitRef: 'playground',
+        githubCommitSha: SHA,
+        gitCommitSha: SHA,
+        githubCommitOrg: 'zu-dritt',
+        githubCommitRepo: 'trialog',
+        githubCommitMessage: '   ',
+      },
+    }),
   });
   assert.equal(emptyMessage.status, 1, emptyMessage.text);
-  assert.match(emptyMessage.stdout, /runtime VERCEL_GIT_COMMIT_MESSAGE is not acceptable/);
+  assert.match(emptyMessage.stdout, /githubCommitMessage is empty/);
+  assert.equal(emptyMessage.text.includes('pre-alias: ok'), false);
 
-  const production = preAlias({ sha: SHA, deployment: deployment({ target: 'production' }), pull: pull() });
+  const missingGitName = preAlias({
+    sha: SHA,
+    deployment: deployment({ env: ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'VERCEL_GIT_COMMIT_SHA'] }),
+  });
+  assert.equal(missingGitName.status, 1, missingGitName.text);
+  assert.match(missingGitName.stdout, /runtime env is missing VERCEL_GIT_COMMIT_MESSAGE/);
+
+  const halfBuild = preAlias({
+    sha: SHA,
+    deployment: deployment({ build: { env: ['VERCEL_GIT_COMMIT_SHA'] } }),
+  });
+  assert.equal(halfBuild.status, 1, halfBuild.text);
+  assert.match(halfBuild.stdout, /build env is missing VERCEL_GIT_COMMIT_MESSAGE/);
+
+  const production = preAlias({ sha: SHA, deployment: deployment({ target: 'production' }) });
   assert.equal(production.status, 1, production.text);
   assert.match(production.stdout, /not preview/);
 
   const referee = preAlias({
     sha: SHA,
     deployment: deployment({ env: ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', 'REFEREE_TOKEN', 'VERCEL_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_MESSAGE'] }),
-    pull: pull(),
   });
   assert.equal(referee.status, 1, referee.text);
   assert.match(referee.stdout, /REFEREE_TOKEN/);
   assert.equal(referee.text.includes(ROSTER), false);
+});
+
+test('action env is refused before deploy, and VERCEL_GIT_* are not required in that env', () => {
+  const actionEnv = {
+    APNS_KEY_ID: 'KEYIDVALUE1',
+    APNS_TEAM_ID: 'TEAMIDVALUE',
+    APNS_KEY_P8: PEM,
+    PARTICIPANTS: ROSTER,
+  };
+  const beforeDeploy = (body: unknown) => run(['before-deploy-verdict'], { input: JSON.stringify(body) });
+
+  const ok = beforeDeploy({ env: actionEnv, sha: SHA, message: SUBJECT });
+  assert.equal(ok.status, 0, ok.text);
+  assert.match(ok.stdout, /participants: ok/);
+  assert.match(ok.stdout, /git-names: ok/);
+  assert.match(ok.stdout, /before-deploy: ok/);
+  for (const secret of [ROSTER, SUBJECT, 'KEYIDVALUE1', 'TEAMIDVALUE', 'LINE-OF-KEY-MATERIAL']) {
+    assert.equal(ok.text.includes(secret), false, secret);
+  }
+
+  // Stale VERCEL_GIT_* in the Action env are not the deployment's git env. Vercel sets those
+  // from the deploy, so a wrong or empty value here is not a before-deploy failure.
+  const staleGit = beforeDeploy({
+    env: { ...actionEnv, VERCEL_GIT_COMMIT_SHA: OTHER, VERCEL_GIT_COMMIT_MESSAGE: '' },
+    sha: SHA,
+    message: SUBJECT,
+  });
+  assert.equal(staleGit.status, 0, staleGit.text);
+  assert.match(staleGit.stdout, /git-names: ok/);
+  assert.equal(staleGit.text.includes(OTHER), false);
+
+  const emptyKey = beforeDeploy({ env: { ...actionEnv, APNS_KEY_P8: '  \n' }, sha: SHA, message: SUBJECT });
+  assert.equal(emptyKey.status, 1, emptyKey.text);
+  assert.match(emptyKey.stdout, /before-deploy: fail: APNS_KEY_P8 is empty/);
+  assert.equal(emptyKey.text.includes('LINE-OF-KEY-MATERIAL'), false);
+  assert.equal(emptyKey.text.includes('before-deploy: ok'), false);
+
+  const badRoster = beforeDeploy({ env: { ...actionEnv, PARTICIPANTS: 'referee:agent,hidden-roster-value' }, sha: SHA, message: SUBJECT });
+  assert.equal(badRoster.status, 1, badRoster.text);
+  assert.match(badRoster.stdout, /participants: fail/);
+  assert.match(badRoster.stdout, /before-deploy: fail: PARTICIPANTS contains referee/);
+  assert.equal(badRoster.text.includes('hidden-roster-value'), false);
+
+  const referee = beforeDeploy({ env: { ...actionEnv, REFEREE_TOKEN: 'hidden-referee-token' }, sha: SHA, message: SUBJECT });
+  assert.equal(referee.status, 1, referee.text);
+  assert.match(referee.stdout, /before-deploy: fail: action env includes REFEREE_TOKEN/);
+  assert.equal(referee.text.includes('hidden-referee-token'), false);
+  assert.equal(referee.text.includes(ROSTER), false);
+
+  const emptyMessage = beforeDeploy({ env: actionEnv, sha: SHA, message: '   ' });
+  assert.equal(emptyMessage.status, 1, emptyMessage.text);
+  assert.match(emptyMessage.stdout, /before-deploy: fail: the commit subject is empty, so VERCEL_GIT_COMMIT_MESSAGE cannot be set/);
+  assert.equal(emptyMessage.text.includes(SUBJECT), false);
+
+  const branch = beforeDeploy({ env: actionEnv, sha: 'playground', message: SUBJECT });
+  assert.equal(branch.status, 1, branch.text);
+  assert.match(branch.stdout, /exact 40-character SHA/);
+
+  const job = {
+    EVENT_NAME: 'workflow_dispatch',
+    INPUT_SHA: SHA,
+    INPUT_ACTION: 'deploy',
+    GITHUB_REF: 'refs/heads/playground',
+    GITHUB_REPOSITORY: 'zu-dritt/trialog',
+    VERCEL_TOKEN: SECRET,
+    ...actionEnv,
+  };
+  const refused = run(['run'], { env: { ...job, REFEREE_TOKEN: 'hidden-referee-token' } });
+  assert.equal(refused.status, 1, refused.text);
+  assert.match(refused.stderr, /fail: action env includes REFEREE_TOKEN/);
+  assert.equal(refused.text.includes('vercel: deploying'), false);
+  assert.equal(refused.text.includes('hidden-referee-token'), false);
+
+  const emptyApns = run(['run'], { env: { ...job, APNS_TEAM_ID: '   ' } });
+  assert.equal(emptyApns.status, 1, emptyApns.text);
+  assert.match(emptyApns.stderr, /fail: APNS_TEAM_ID is empty/);
+  assert.equal(emptyApns.text.includes('vercel: deploying'), false);
+
+  const source = readFileSync(script, 'utf8');
+  const runBody = source.slice(source.indexOf('async function run()'), source.indexOf('async function command('));
+  assert.ok(runBody.indexOf('requireSecrets()') < runBody.indexOf('deployArgs('));
+  assert.ok(runBody.indexOf('gitNamesVerdict(') < runBody.indexOf('deployArgs('));
+  assert.ok(runBody.indexOf('waitUntilReady(') < runBody.indexOf('preAliasVerdict('));
+  assert.ok(runBody.indexOf('preAliasVerdict(') < runBody.indexOf('aliasArgs('));
+  assert.equal(runBody.includes('/v3/env/pull/'), false);
+  assert.equal(runBody.includes('env pull returned'), false);
 });
 
 test('the deploy step passes the job token so the CI wait can run', () => {
@@ -538,4 +655,152 @@ test('the workflow stays off the pull request triggers and does not deploy produ
   assert.equal(source.includes('scripts/hub.js'), false);
   assert.equal(source.replaceAll('GITHUB_TOKEN', '').includes('HUB_TOKEN'), false);
   assert.equal(source.includes('--prod') && source.includes("args.includes('--prod')"), true);
+});
+
+// acknowledge_schema (cards #2386, #2390; Grok, #2476): the one way past the schema brake.
+const gate = (input: Record<string, unknown>) => run(['schema-gate'], { input: JSON.stringify(input) });
+const DRIFT = { changed: true, reasons: ['migrations/024-x.sql', 'lib/store.ts schema statements'] };
+
+test('a schema change passes the brake only on a hand run that names the full SHA being deployed', () => {
+  const ok = gate({ drift: DRIFT, event: 'workflow_dispatch', acknowledge: SHA, sha: SHA });
+  assert.equal(ok.status, 0, ok.text);
+  assert.equal(ok.stdout.trim(), `schema: acknowledged by dispatch for ${SHA}: migrations/024-x.sql, lib/store.ts schema statements`);
+  // Upper case and spaces around it are the same SHA.
+  assert.equal(gate({ drift: DRIFT, event: 'workflow_dispatch', acknowledge: `  ${SHA.toUpperCase()} `, sha: SHA }).status, 0);
+});
+
+test('anything else keeps the brake on: a short SHA, another SHA, empty, a branch name, «true», a push', () => {
+  const refuse = (acknowledge: unknown, event = 'workflow_dispatch', why = String(acknowledge)) => {
+    const r = gate({ drift: DRIFT, event, acknowledge, sha: SHA });
+    assert.equal(r.status, 1, why);
+    assert.match(r.stderr, /schema brake: migrations\/024-x\.sql, lib\/store\.ts schema statements\. Not deploying and not moving the alias\./, why);
+    assert.equal(r.stdout.includes('acknowledged'), false, why);
+  };
+  refuse(SHA.slice(0, 7), 'workflow_dispatch', 'a short SHA');
+  refuse(OTHER, 'workflow_dispatch', 'another commit');
+  refuse('', 'workflow_dispatch', 'empty');
+  refuse(undefined, 'workflow_dispatch', 'not given');
+  refuse('playground', 'workflow_dispatch', 'a branch name');
+  refuse('true', 'workflow_dispatch', '«true»');
+  refuse(`${SHA}0`, 'workflow_dispatch', 'too long');
+  refuse(SHA, 'push', 'a push, even if the value were there');
+});
+
+test('without a schema change the input is ignored', () => {
+  for (const acknowledge of ['', OTHER, 'true', SHA]) {
+    const r = gate({ drift: { changed: false, reasons: [] }, event: 'workflow_dispatch', acknowledge, sha: SHA });
+    assert.equal(r.status, 0, acknowledge);
+    assert.equal(r.stdout.trim(), 'schema: unchanged');
+  }
+  assert.equal(gate({ drift: { changed: false, reasons: [] }, event: 'push', acknowledge: '', sha: SHA }).status, 0);
+});
+
+test('the run uses the gate, and the workflow declares the input and passes it only on a hand run', () => {
+  const source = readFileSync(script, 'utf8');
+  const runBody = source.slice(source.indexOf('async function run()'), source.indexOf('async function command('));
+  assert.match(runBody, /schemaGate\(\{ drift, event: process\.env\.EVENT_NAME, acknowledge: process\.env\.INPUT_ACKNOWLEDGE_SCHEMA, sha \}\)/);
+  assert.match(runBody, /if \(!schema\.ok\) brake\(schema\.message\);/);
+  assert.ok(runBody.indexOf('schemaGate(') < runBody.indexOf('waitForCi('), 'the brake comes before the CI wait and the deploy');
+  const yaml = readFileSync(path.join(root, '.github/workflows/playground-deploy.yml'), 'utf8');
+  const inputs = yaml.slice(yaml.indexOf('workflow_dispatch:'), yaml.indexOf('permissions:'));
+  assert.match(inputs, /acknowledge_schema:\n\s+description: [^\n]+\n\s+required: false\n\s+type: string\n\s+default: ''/);
+  const step = yaml.slice(yaml.indexOf('- name: Deploy or roll back'));
+  const envBlock = step.slice(step.indexOf('\n        env:'), step.indexOf('\n        run:'));
+  assert.match(envBlock, /INPUT_ACKNOWLEDGE_SCHEMA: \$\{\{ github\.event_name == 'workflow_dispatch' && github\.event\.inputs\.acknowledge_schema \|\| '' \}\}/, 'a push run gets an empty value');
+  assert.equal(yaml.match(/acknowledge_schema/g)?.length, 2, 'declared once, read once');
+});
+
+// The hub's seat tokens from GitHub (1 Dec): passed by name when set, never a value on argv or in a log.
+interface DeployModule {
+  SEAT_TOKEN_NAMES: string[];
+  MIN_TOKEN_LENGTH: number;
+  tokenEnvName: (name: string) => string;
+  seatTokensToPass: (env: Record<string, string>) => string[];
+  deployArgs: (input: { sha: string; message: string; env?: Record<string, string> }) => string[];
+  assertPreviewDeployArgs: (args: string[], secrets?: string[]) => void;
+}
+/** The script itself (plain JS, no types), loaded by its path: importing it doesn't run it. */
+const deployModule = () => import(/* @vite-ignore */ script) as Promise<DeployModule>;
+const SEAT_A = 'SEAT-TOKEN-SENTINEL-grok-0123456789';
+const SEAT_B = 'SEAT-TOKEN-SENTINEL-gdesk2-012345678';
+
+test('the seat token names are the roster\'s, by the hub\'s own rule', async () => {
+  const deploy = await deployModule();
+  const participants = await import('../lib/participants');
+  assert.deepEqual(deploy.SEAT_TOKEN_NAMES, SEAT_TOKENS);
+  assert.deepEqual(deploy.SEAT_TOKEN_NAMES, ROSTER.split(',').map((e) => participants.tokenEnvName(e.split(':')[0])));
+  for (const name of ['grok', 'google-desk-2']) assert.equal(deploy.tokenEnvName(name), participants.tokenEnvName(name));
+  assert.equal(deploy.MIN_TOKEN_LENGTH, participants.MIN_TOKEN_LENGTH);
+});
+
+test('a seat token set in GitHub is passed by name; one not set (or blank) is not passed', async () => {
+  const { seatTokensToPass } = await deployModule();
+  assert.deepEqual(seatTokensToPass({ GROK_TOKEN: SEAT_A, GOOGLE_DESK_2_TOKEN: SEAT_B, CLAUDE_TOKEN: '', DAVID_TOKEN: '   ' }), ['GROK_TOKEN', 'GOOGLE_DESK_2_TOKEN']);
+  assert.deepEqual(seatTokensToPass({}), []);
+
+  const printed = run(['print-deploy-args'], {
+    input: JSON.stringify({ sha: SHA, message: SUBJECT }),
+    env: { PARTICIPANTS: ROSTER, GROK_TOKEN: SEAT_A, GOOGLE_DESK_2_TOKEN: SEAT_B, CLAUDE_TOKEN: '' },
+  });
+  assert.equal(printed.status, 0, printed.text);
+  const args = JSON.parse(printed.stdout) as string[];
+  const envNames = args.filter((_, i) => args[i - 1] === '--env');
+  assert.ok(envNames.includes('GROK_TOKEN') && envNames.includes('GOOGLE_DESK_2_TOKEN'), 'passed when set');
+  for (const name of SEAT_TOKENS.filter((n) => n !== 'GROK_TOKEN' && n !== 'GOOGLE_DESK_2_TOKEN')) assert.equal(args.includes(name), false, `${name}: not set, not passed`);
+  assert.equal(printed.text.includes(SEAT_A) || printed.text.includes(SEAT_B), false, 'never a value on argv or in the output');
+  assert.equal(args.some((a) => /_TOKEN=/.test(a)), false);
+
+  const none = JSON.parse(run(['print-deploy-args'], { input: JSON.stringify({ sha: SHA, message: SUBJECT }), env: { PARTICIPANTS: ROSTER } }).stdout) as string[];
+  assert.equal(none.some((a) => SEAT_TOKENS.includes(a)), false, 'none set: none passed, Vercel\'s project values apply');
+});
+
+test('a seat token value on argv is refused, and it is redacted from what the script prints', async () => {
+  const { assertPreviewDeployArgs, deployArgs } = await deployModule();
+  const args = deployArgs({ sha: SHA, message: SUBJECT, env: { GROK_TOKEN: SEAT_A } });
+  assert.throws(() => assertPreviewDeployArgs([...args, '--env', `GROK_TOKEN=${SEAT_A}`]), /GROK_TOKEN value on argv/);
+  // A commit subject that carries a seat token: refused as a secret on argv, and the error doesn't show it.
+  const leaked = run(['print-deploy-args'], { input: JSON.stringify({ sha: SHA, message: `note ${SEAT_A}` }), env: { GROK_TOKEN: SEAT_A } });
+  assert.equal(leaked.status, 1, leaked.text);
+  assert.equal(leaked.text.includes(SEAT_A), false);
+});
+
+test('seat tokens are masked in the Action log, like the other secrets', () => {
+  const masked = run(['mask'], { env: { VERCEL_TOKEN: SECRET, PARTICIPANTS: ROSTER, GROK_TOKEN: SEAT_A, GOOGLE_DESK_2_TOKEN: SEAT_B } });
+  assert.equal(masked.status, 0, masked.text);
+  assert.match(masked.stdout, new RegExp(`::add-mask::${SEAT_A}\n`));
+  assert.match(masked.stdout, new RegExp(`::add-mask::${SEAT_B}\n`));
+});
+
+test('before deploy: the names passed are listed (no values); a seat token too short for the hub is refused', () => {
+  const actionEnv = { APNS_KEY_ID: 'KEYIDVALUE1', APNS_TEAM_ID: 'TEAMIDVALUE', APNS_KEY_P8: PEM, PARTICIPANTS: ROSTER };
+  const beforeDeploy = (extra: Record<string, string>) => run(['before-deploy-verdict'], { input: JSON.stringify({ env: { ...actionEnv, ...extra }, sha: SHA, message: SUBJECT }) });
+  const none = beforeDeploy({});
+  assert.equal(none.status, 0, none.text);
+  assert.match(none.stdout, /seat tokens: none from GitHub; the rest from the Vercel project/);
+  const some = beforeDeploy({ GROK_TOKEN: SEAT_A });
+  assert.equal(some.status, 0, some.text);
+  assert.match(some.stdout, /seat tokens: GROK_TOKEN from GitHub; the rest from the Vercel project/);
+  assert.equal(some.text.includes(SEAT_A), false);
+  const short = beforeDeploy({ GROK_TOKEN: 'too-short-1' });
+  assert.equal(short.status, 1, short.text);
+  assert.match(short.text, /GROK_TOKEN is shorter than 16 characters/);
+  assert.equal(short.text.includes('too-short-1'), false);
+});
+
+test('pre-alias: a seat token passed must be in the deployment\'s runtime env', () => {
+  const missing = preAlias({ deployment: deployment(), sha: SHA, seatTokens: ['GROK_TOKEN'] });
+  assert.equal(missing.status, 1, missing.text);
+  assert.match(missing.stdout, /runtime env is missing GROK_TOKEN/);
+  const there = preAlias({ deployment: deployment({ env: [...(deployment().env as string[]), 'GROK_TOKEN'] }), sha: SHA, seatTokens: ['GROK_TOKEN'] });
+  assert.equal(there.status, 0, there.text);
+  assert.equal(preAlias({ deployment: deployment(), sha: SHA }).status, 0, 'none passed: nothing more required');
+});
+
+test('the workflow hands each seat token secret to the mask and deploy steps, and nowhere else', () => {
+  const workflow = readFileSync(path.resolve(root, '.github/workflows/playground-deploy.yml'), 'utf8');
+  for (const name of SEAT_TOKENS) {
+    const lines = workflow.split('\n').filter((l) => l.includes(`secrets.${name} `) || l.includes(`secrets.${name}}`));
+    assert.equal(lines.length, 2, `${name}: in the mask and the deploy step`);
+    for (const l of lines) assert.equal(l.trim(), `${name}: \${{ secrets.${name} }}`);
+  }
 });

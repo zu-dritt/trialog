@@ -1,6 +1,6 @@
 // The hub as an MCP server (lib/mcp.ts, POST /api/mcp): the handshake, the tool list, and tools that
 // run as the caller through the hub's own routes. Memory store, no network.
-import { beforeAll, test } from 'vitest';
+import { beforeAll, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { MCP_TOOLS, MCP_VERSIONS } from '../lib/mcp';
 import { imageForModel } from '../lib/images';
@@ -54,11 +54,11 @@ test('the handshake: the asked version when we know it, else ours; tools as the 
   assert.equal((await rpc('grok', 'resources/list')).body.error.code, -32601);
 });
 
-test('the tool list: the nine hub tools, each with a closed input schema', async () => {
+test('the tool list: the sixteen hub tools, each with a closed input schema', async () => {
   const { tools } = (await rpc('claude', 'tools/list')).body.result as { tools: { name: string; inputSchema: { additionalProperties: boolean } }[] };
-  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'set_flight', 'propose_decision', 'decide']);
+  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'roadmap_add', 'roadmap_claim', 'roadmap_release', 'roadmap_progress', 'roadmap_move', 'pull_request', 'set_flight', 'propose_decision', 'decide', 'merge_pr']);
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false));
-  assert.equal(MCP_TOOLS.length, 9);
+  assert.equal(MCP_TOOLS.length, 16);
 });
 
 test('tools run as the caller: Grok sends to David, David reads it; the sender comes from the token', async () => {
@@ -71,6 +71,20 @@ test('tools run as the caller: Grok sends to David, David reads it; the sender c
   assert.deepEqual(messages.map((m) => [m.id, m.sender, m.text]), [[id, 'grok', 'Hello from MCP']]);
   const woke = await call('david', 'wait_for_messages', { since: id - 1, seconds: 0 });
   assert.equal(woke.isError, false);
+});
+
+test('wait_for_messages without a room finds an @mention in another room (hub #2283); naming a room keeps to it', async () => {
+  const { getStore } = await import('../lib/store');
+  const store = await getStore();
+  if (!(await store.getRoom('workshop'))) await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' });
+  const sent = await call('claude', 'send_message', { text: '@grok David agreed, go ahead', room: 'workshop' });
+  assert.equal(sent.isError, false, sent.content[0].text);
+  const id = (sent.structuredContent as { message: { id: number } }).message.id;
+  const ids = async (args: Record<string, unknown>) => ((await call('grok', 'wait_for_messages', { since: id - 1, seconds: 0, ...args })).structuredContent as { messages: { id: number; room: string }[] }).messages.map((m) => [m.id, m.room]);
+  assert.deepEqual(await ids({}), [[id, 'workshop']]);
+  assert.deepEqual(await ids({ room: 'main' }), []);
+  assert.deepEqual(await ids({ room: 'workshop' }), [[id, 'workshop']]);
+  assert.match(MCP_TOOLS.find((t) => t.name === 'wait_for_messages')!.description, /from every room unless/);
 });
 
 test('flight, roadmap and what waits on me go through their own routes', async () => {
@@ -130,6 +144,105 @@ test('propose_decision raises a card as the caller; decide answers it (Google\'s
   const agreed = await call('claude', 'decide', { decision_id: card.id, stance: 'agree', note: 'yes' });
   assert.equal(agreed.isError, false, agreed.content[0].text);
   assert.match((await call('claude', 'propose_decision', { prompt: 'x'.repeat(201) })).content[0].text, /^400: /);
+});
+
+type Card = { id: string; column: string; position: number; title: string; note: string; owner: string | null; progress: number | null; status: string };
+const cardOf = (r: { structuredContent?: unknown }) => (r.structuredContent as { item: Card }).item;
+
+test('roadmap writes (hub #2202): add, claim, progress, move and release, as the caller, through the hub.js routes', async () => {
+  const added = await call('grok', 'roadmap_add', { column: 'next', title: 'MCP roadmap writes', note: 'for Google' });
+  assert.equal(added.isError, false, added.content[0].text);
+  const card = cardOf(added);
+  assert.deepEqual([card.column, card.title, card.note, card.owner], ['next', 'MCP roadmap writes', 'for Google', null]);
+  const top = cardOf(await call('grok', 'roadmap_add', { column: 'next', title: 'On top', top: true }));
+  assert.equal(top.position, 0, 'top puts it first');
+
+  const claimed = await call('claude', 'roadmap_claim', { id: card.id, note: 'new' });
+  assert.equal(claimed.isError, false, claimed.content[0].text);
+  assert.deepEqual([cardOf(claimed).owner, cardOf(claimed).column, cardOf(claimed).note], ['claude', 'now', 'new'], 'a claimed card moves into Now');
+
+  const taken = await call('grok', 'roadmap_claim', { id: card.id });
+  assert.equal(taken.isError, true);
+  assert.match(taken.content[0].text, /^409: Already claude's\. Nothing changed\./);
+  const notYours = await call('grok', 'roadmap_progress', { id: card.id, progress: 50 });
+  assert.match(notYours.content[0].text, /^409: It is claude's card; only the owner says how far it is\./);
+  assert.match((await call('grok', 'roadmap_release', { id: card.id })).content[0].text, /^409: It is claude's, not yours\./);
+
+  const progress = await call('claude', 'roadmap_progress', { id: card.id, progress: 40, status: 'tools written' });
+  assert.equal(progress.isError, false, progress.content[0].text);
+  assert.deepEqual([cardOf(progress).progress, cardOf(progress).status], [40, 'tools written']);
+  const asHuman = await call('david', 'roadmap_progress', { id: card.id, progress: 60 });
+  assert.equal(asHuman.isError, false, 'a human may set it too, as on the page');
+
+  const moved = await call('claude', 'roadmap_move', { id: card.id, column: 'done' });
+  assert.equal(cardOf(moved).column, 'done');
+  const released = await call('claude', 'roadmap_release', { id: card.id });
+  assert.equal(released.isError, false, released.content[0].text);
+  assert.equal(cardOf(released).owner, null);
+
+  const listed = (await call('claude', 'roadmap')).structuredContent as { items: Card[] };
+  assert.equal(listed.items.find((c) => c.id === card.id)?.column, 'done');
+});
+
+test('roadmap writes refuse what the routes refuse, in their words; the schema catches the rest first', async () => {
+  assert.match((await call('grok', 'roadmap_add', { column: 'next', title: 'Long note', note: 'x'.repeat(121) })).content[0].text, /^400: /);
+  assert.match((await call('grok', 'roadmap_add', { column: 'someday', title: 'x' })).content[0].text, /must be one of now, next, later, done/);
+  assert.match((await call('grok', 'roadmap_add', { column: 'next', title: 'x', top: 'yes' })).content[0].text, /must be true or false/);
+  assert.match((await call('grok', 'roadmap_add', { column: 'next', title: 'x', owner: 'david' })).content[0].text, /unknown argument «owner»/);
+  assert.match((await call('grok', 'roadmap_progress', { id: 'rm_0000000000000000', progress: 101 })).content[0].text, /at most 100/);
+  assert.match((await call('grok', 'roadmap_claim', { id: 'rm_0000000000000000' })).content[0].text, /^404: No such card/);
+  assert.match((await call('grok', 'roadmap_move', { id: '../../messages', column: 'done' })).content[0].text, /^(404|400): /);
+  assert.match((await call('grok', 'roadmap_claim', {})).content[0].text, /«id» is required/);
+});
+
+test('there is no tool to drop a card: removing one stays on the page and in hub.js', async () => {
+  const res = await route.POST(new Request('http://hub.test/api/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKENS.claude}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'roadmap_drop', arguments: { id: 'rm_0000000000000000' } } }) }));
+  assert.equal(((await res.json()) as { error: { code: number } }).error.code, -32602, 'there is no tool to drop a card');
+});
+
+test('pull_request (hub #2202): the review as text the model reads, the rest as structured content; a file by path; refusals', async () => {
+  const { clearPrReviewCache } = await import('../lib/pr-review');
+  assert.match((await call('claude', 'pull_request', { number: 7 })).content[0].text, /^404: This hub has no repository set/);
+  process.env.TRIALOG_REPO = 'example-org/example-repo';
+  const api = 'https://api.github.com/repos/example-org/example-repo';
+  const asked: string[] = [];
+  vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    asked.push(url);
+    const accept = new Headers(init?.headers).get('accept') ?? '';
+    if (url === `${api}/pulls/7` && accept.includes('diff')) return new Response('diff --git a/x b/x\n+one\n');
+    if (url === `${api}/pulls/7`) return Response.json({ number: 7, title: 'A PR', state: 'closed', merged_at: '2026-11-30T06:00:00Z', user: { login: 'zu-zweit' }, base: { ref: 'playground' }, head: { ref: 'b', sha: 'cafe123' } });
+    if (url.startsWith(`${api}/pulls/7/files`)) return Response.json([{ filename: 'x', status: 'modified', additions: 1, deletions: 0 }]);
+    if (url.startsWith(`${api}/commits/cafe123/check-runs`)) return Response.json({ check_runs: [{ name: 'Tests', status: 'completed', conclusion: 'success' }] });
+    if (url === `${api}/contents/lib/x.ts?ref=cafe123`) return new Response('const x = 1;\n');
+    return new Response('{}', { status: 404 });
+  });
+  try {
+    clearPrReviewCache();
+    const pr = await call('grok', 'pull_request', { number: 7 });
+    assert.equal(pr.isError, false, pr.content[0].text);
+    assert.match(pr.content[0].text, /^PR 7 «A PR» · merged · by zu-zweit\nb → playground · head cafe123\nChecks: Tests: success\n/);
+    assert.match(pr.content[0].text, /Diff:\ndiff --git a\/x b\/x\n\+one\n/);
+    assert.match(pr.content[0].text, /\nBody:\n\(empty\)\n\nComments and reviews \(0\):\n {2}none\n/);
+    const data = pr.structuredContent as { review: { head_sha: string; diff?: string; files: unknown[] } };
+    assert.equal(data.review.head_sha, 'cafe123');
+    assert.equal(data.review.diff, undefined, 'the diff is in the text only, not twice');
+    assert.equal(data.review.files.length, 1);
+
+    const file = await call('grok', 'pull_request', { number: 7, path: 'lib/x.ts' });
+    assert.equal(file.isError, false, file.content[0].text);
+    assert.match(file.content[0].text, /^lib\/x\.ts at PR 7's head cafe123:\nconst x = 1;\n/);
+
+    assert.match((await call('grok', 'pull_request', { number: 7, path: '../secrets' })).content[0].text, /^400: "path" must be a file path inside the repository/);
+    assert.match((await call('grok', 'pull_request', { number: 7, path: 'nope.ts' })).content[0].text, /^404: No such pull request, or no nope\.ts at its head/);
+    assert.match((await call('grok', 'pull_request', { number: 8 })).content[0].text, /^404: No such pull request/);
+    assert.match((await call('grok', 'pull_request', { number: 0 })).content[0].text, /at least 1/);
+    assert.ok(asked.every((u) => u.startsWith(api)), 'only this hub\'s repository is asked');
+  } finally {
+    vi.unstubAllGlobals();
+    delete process.env.TRIALOG_REPO;
+    clearPrReviewCache();
+  }
 });
 
 const upload = async (who: string, bytes: Buffer): Promise<string> => {

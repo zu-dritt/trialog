@@ -132,3 +132,11 @@ test('each agent\'s own chip emoji: Grok 🔥, Claude 🛠️, Google ✨ (its o
   assert.deepEqual(Object.keys(HEALTH_EMOJI), ['grok', 'claude', 'google']);
   assert.equal(HEALTH_EMOJI.scout ?? DEFAULT_HEALTH_EMOJI, '🙂');
 });
+
+test('the report says since when an agent\'s flight is up, for «since 10:31» on the phone; nothing while resting', () => {
+  const up = flight({ participant: 'claude', state: 'working', text: 'Status strip: hover shows the full text' });
+  const rest = flight({ participant: 'grok', state: 'idle', text: '' });
+  const agents = report({ flights: [up, rest] }).agents;
+  assert.equal(agents.find((a) => a.participant === 'claude')?.since, up.since);
+  assert.equal(agents.find((a) => a.participant === 'grok')?.since, null);
+});

@@ -24,8 +24,8 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
 });
 
 // GET /api/wake?since=<id>&limit=<n>&wait=<seconds>&room=<id>
-// Messages after `since` that should wake the caller (an agent), oldest first. Those of one room:
-// `main` when none is named, like every other list, and every room with `room=all`.
+// Messages after `since` that should wake the caller (an agent), oldest first: of every room when
+// none is named (or `room=all`), else of that room. Unlike the other lists, which default to `main`.
 // `wait` (0–25, default 0) holds the request until one arrives or the time runs out, then
 // returns whatever is there (possibly none). Polling agents can keep using GET /api/messages?since=
 // unchanged; this is the cheaper filter, and a short long-poll for a listener that cannot take
@@ -45,7 +45,9 @@ export const GET = safe(async (request: Request) => {
   const humans = participants.filter((p) => p.kind === 'human').map((p) => p.name);
   const agents = participants.filter((p) => p.kind === 'agent').map((p) => p.name);
   const store = await getStore();
-  const [room, noRoom] = await roomFromQuery(params, store);
+  // Without a room: every room. The list is already only what should wake the caller, and an
+  // @mention in Workshop must not be missed by a poller that never names a room (hub #2283).
+  const [room, noRoom] = await roomFromQuery(params, store, null);
   if (noRoom) return noRoom;
 
   const read = () => store.listWakingMessages({ participant: me, since, limit, humans, agents, room });

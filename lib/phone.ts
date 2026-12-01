@@ -203,6 +203,24 @@ export function mergeMessages<T extends Pick<Message, 'id'>>(list: readonly T[],
   return [...byId.values()].sort((a, b) => a.id - b.id).slice(-keep);
 }
 
+/**
+ * The chat with the page around a linked older message (`older`, loaded from that message on) in
+ * front of the latest ones: one list by id, nothing dropped. `gapBefore` is the first latest
+ * message's id when messages between the two were left out (the chat shows «Newer messages» there):
+ * the older page came back full (`full`) and ends before the latest begin.
+ */
+export function withOlderPage<T extends Pick<Message, 'id'>>(older: readonly T[], latest: readonly T[], full: boolean): { list: T[]; gapBefore: number | null } {
+  if (!older.length) return { list: [...latest], gapBefore: null };
+  const list = mergeMessages(older, latest, Number.MAX_SAFE_INTEGER);
+  const first = latest[0]?.id;
+  return { list, gapBefore: full && first !== undefined && older[older.length - 1].id < first ? first : null };
+}
+
+/** The link «Link» copies on the phone: the same as on the hub page, «<hub>/?msg=966». */
+export function messageLink(origin: string, id: number): string {
+  return `${origin}/?msg=${id}`;
+}
+
 /** Longer messages are cut on a phone, with «…» and a «More» that opens the rest in place. */
 export const BUBBLE_MAX_CHARS = 600;
 
@@ -264,6 +282,15 @@ export function tidyMarks(raw: string, tidied: string): { text: string; changed:
 /** Seconds as m:ss («0:07», «1:05»). */
 export function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+/** When a message was written, for a result list: «09:41» today, «29 Nov, 09:41» (the year too when it is not this one) otherwise. */
+export function whenLabel(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return time;
+  const date = d.toLocaleDateString([], { day: 'numeric', month: 'short', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+  return `${date}, ${time}`;
 }
 
 /** What the browser's speech recognition said went wrong, in words for the screen; null when it is nothing to show. */

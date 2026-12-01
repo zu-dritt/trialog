@@ -9,7 +9,7 @@ import { Notice, Section, Sheet, usePoll, type ApiFn } from './ui';
 
 const LEVEL_TEXT: Record<PageLevel, { name: string; colour: string; what: string }> = {
   urgent: { name: 'Urgent', colour: 'var(--color-bad)', what: 'Something is down. Comes through Focus and quiet hours, chime «alarm».' },
-  'needs-you': { name: 'Needs you', colour: 'var(--color-decision)', what: 'A wait or a card is blocked on you. Comes through Focus, chime «knock».' },
+  'needs-you': { name: 'Needs you', colour: 'var(--color-decision)', what: 'A decision for you, a wait or a card is blocked on you. Comes through Focus, chime «knock».' },
   normal: { name: 'Message', colour: 'var(--color-accent)', what: 'A message addressed to you, the morning list. An ordinary push.' },
   fyi: { name: 'FYI', colour: 'var(--color-muted)', what: 'A page the hub turned down. Quiet, no chime.' },
 };
@@ -21,7 +21,7 @@ function quietText(q: PagingSettings['quiet_hours']): string {
 }
 
 /** The screen itself, from what the hub answered; kept apart from the polling so it renders in a test. */
-export function PagingView({ settings, items }: { settings: PagingSettings; items: readonly Pick<ForYouItem, 'key' | 'kind' | 'text' | 'level'>[] }) {
+export function PagingView({ settings, items }: { settings: PagingSettings; items: readonly Pick<ForYouItem, 'key' | 'kind' | 'text' | 'level' | 'decision'>[] }) {
   const paged = items.map((i) => ({ ...i, level: levelForItem(i, settings.quiet_hours.now) })).filter((i): i is typeof i & { level: PageLevel } => i.level !== null);
   return (
     <>
@@ -39,13 +39,13 @@ export function PagingView({ settings, items }: { settings: PagingSettings; item
       <Section>Quiet hours</Section>
       <p className="m-0 text-[13px]">{quietText(settings.quiet_hours)}</p>
       <Section>Waiting on you now</Section>
-      <p className="m-0 text-[11.5px] text-muted">As each one pushed, before the hourly limit. A decision card from the decision button sends no push, so it isn&rsquo;t listed.</p>
+      <p className="m-0 text-[11.5px] text-muted">As each one pushed, before the hourly limit. A decision card to everyone sends no push, so it isn&rsquo;t listed.</p>
       {paged.length ? paged.map((i) => (
         <div key={i.key} className="grid grid-cols-[84px_1fr] gap-2 text-[12.5px]">
           <b style={{ color: LEVEL_TEXT[i.level].colour }}>{LEVEL_TEXT[i.level].name}</b><span>{i.text}</span>
         </div>
       )) : <p className="m-0 text-[13px] text-muted">Nothing that would page you.</p>}
-      <p className="m-0 text-[11.5px] text-muted">Until «alarm.caf» and «knock.caf» are in the app, every push plays the default chime.</p>
+      <p className="m-0 text-[11.5px] text-muted">«alarm» and «knock» are in the app from the build after 7; an older app plays the default chime instead.</p>
     </>
   );
 }

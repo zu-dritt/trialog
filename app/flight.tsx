@@ -9,8 +9,9 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { HUB_WINDOW, REPO, messageHref, shortLabel, splitMessageRefs } from './links';
 import { allMerged, useMergedPrs } from './merged';
-import { flightSteps, waitingOn, type WaitOnHuman } from './waits';
+import { flightSteps, maybeStale, sinceLabel, waitAge, waitingOn, type WaitOnHuman } from './waits';
 import { FLIGHT_QUIET_MINUTES, colorOf, labelOf, type Flight, type Participant } from '../lib/shared';
+import type { ForYouItem } from '../lib/for-you';
 
 export const FLIGHT_POLL_MS = 15_000;
 
@@ -95,14 +96,24 @@ export function FlightText({ text, hidden = false }: { text: string; hidden?: bo
       : <a key={j} href={messageHref(q.id)} target={HUB_WINDOW} data-message-ref={q.id} tabIndex={hidden ? -1 : undefined} title={`Go to message ${q.typed}`} className="underline decoration-dotted underline-offset-2">{q.typed}</a>))}</Fragment>))}</>;
 }
 
-/** The words for a human's entry: what waits on them, or that nothing does. */
-export function humanSentence(shown: string, waits: readonly WaitOnHuman[], participants: readonly Participant[] = []): string {
+/** «Claude waits on you since 10:31, 1 h 10 min», and «(maybe stale)»: who waits and since when (card rm_2831adc7e68287dd). */
+export function waitHead(w: Pick<WaitOnHuman, 'by' | 'since' | 'last_message_at'>, participants: readonly Participant[] = [], now: Date = new Date()): string {
+  const stale = maybeStale(w, now.getTime()) ? ' (maybe stale)' : '';
+  return `${labelOf(w.by, participants)} waits on you since ${sinceLabel(w.since, now)}, ${waitAge(w.since, now.getTime())}${stale}`;
+}
+
+/** The words for a human's entry: who waits on them since when, and for what, or that nothing does. */
+export function humanSentence(shown: string, waits: readonly WaitOnHuman[], participants: readonly Participant[] = [], now: Date = new Date()): string {
   if (!waits.length) return `${shown}: nothing waiting on you`;
-  return `${shown}: waiting on you (${waits.length}): ${waits.map((w) => `${w.text} (${labelOf(w.by, participants)})`).join('; ')}`;
+  return `${shown}: ${waits.map((w) => `${waitHead(w, participants, now)}: ${w.text}`).join('; ')}`;
 }
 
 /** The strip. Nothing at all when nobody has set a flight. */
-export function FlightStrip({ flights, now, participants = [], position = 'top', onFlip, merged }: { flights: readonly Flight[]; now: number; participants?: readonly Participant[]; position?: FlightPosition; onFlip?: () => void; merged?: ReadonlySet<number> }) {
+export function FlightStrip({ flights, now, participants = [], position = 'top', onFlip, merged, onOpenWait }: {
+  flights: readonly Flight[]; now: number; participants?: readonly Participant[]; position?: FlightPosition; onFlip?: () => void; merged?: ReadonlySet<number>;
+  /** A tap on who waits: open that agent's message about it. */
+  onOpenWait?: (by: string) => void;
+}) {
   if (!flights.length) return null;
   return (
     <div data-position={position} className={`flex min-w-0 items-center gap-3 bg-[#1a1d25] px-4 py-1 text-[13px] ${position === 'top' ? 'border-b border-line' : 'border-t border-line'}`}>
@@ -110,22 +121,36 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
           entries are the live region, so the button isn't read out with every update. No scroll bar:
           with «always show scroll bars» it drew a grey bar above the message box (playground #695);
           a swipe, a trackpad or Shift+wheel still scrolls, as in the rooms' row. */}
-      <div role="status" aria-label="Work in flight" className="flex min-w-0 flex-1 items-center gap-x-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {/* `relative`: the chips' screen-reader text (sr-only, absolute) then belongs to this scroller and
+          is clipped by it; without it, it hung past the right edge and the page scrolled sideways. */}
+      <div role="status" aria-label="Work in flight" className="relative flex min-w-0 flex-1 items-center gap-x-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {/* The humans first: red and blinking while an agent waits on them (playground #578). */}
       {participants.filter((p) => p.kind === 'human').map((h) => {
         const waits = waitingOn(flights, h, merged);
+        // A wait that may be over doesn't blink red: only live ones do (maybeStale).
+        const live = waits.filter((w) => !maybeStale(w, now));
         const shown = labelOf(h.name, participants);
-        const sentence = humanSentence(shown, waits, participants);
+        const sentence = humanSentence(shown, waits, participants, new Date(now));
         return (
           <span key={`human-${h.name}`} data-human={h.name} data-waiting={waits.length ? '' : undefined} title={sentence}
             // On a phone a wait takes the strip's width and wraps, so its link is never cut off.
             className={`inline-flex min-w-0 flex-none items-center gap-1.5 whitespace-nowrap ${waits.length ? 'max-sm:w-[calc(100vw-4.5rem)] max-sm:whitespace-normal' : ''}`}>
             {/* Waiting: the words are read as shown, so their links can be reached by keyboard too. */}
             {!waits.length && <span className="sr-only">{sentence}</span>}
-            <span aria-hidden="true" className={`inline-block flex-none rounded-full ${waits.length ? 'h-2.5 w-2.5 blink-red' : 'h-2 w-2'}`} style={{ background: waits.length ? '#f85149' : DOT.idle }} />
+            <span aria-hidden="true" className={`inline-block flex-none rounded-full ${live.length ? 'h-2.5 w-2.5 blink-red' : waits.length ? 'h-2.5 w-2.5' : 'h-2 w-2'}`} style={{ background: live.length ? '#f85149' : DOT.idle }} />
             <span aria-hidden={waits.length ? undefined : true} className="font-semibold" style={{ color: colorOf(h.name, participants) }}>{shown}</span>
             {waits.length
-              ? <span className="min-w-0 font-semibold text-[#ff7b72] sm:max-w-[60ch] sm:truncate">waiting on you ({waits.length}): {waits.map((w, i) => <Fragment key={i}>{i > 0 && ' · '}<FlightText text={w.text} /></Fragment>)}</span>
+              ? <span className={`min-w-0 font-semibold sm:max-w-[72ch] sm:truncate ${live.length ? 'text-[#ff7b72]' : 'text-muted'}`}>{waits.map((w, i) => (
+                // Who waits, in their colour, and since when; a tap opens their message about it.
+                <Fragment key={i}>{i > 0 && ' · '}<button type="button" data-wait-by={w.by} title={`Open ${labelOf(w.by, participants)}'s message about it`}
+                  onClick={() => onOpenWait?.(w.by)} disabled={!onOpenWait}
+                  className="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-semibold disabled:cursor-default" style={{ color: colorOf(w.by, participants) }}>
+                  <span aria-hidden="true" className="inline-block h-2 w-2 flex-none rounded-full" style={{ background: colorOf(w.by, participants) }} />{labelOf(w.by, participants)}
+                </button>{' '}{maybeStale(w, now)
+                  // Over half an hour, and the agent has written since: grey, «maybe stale», not red.
+                  ? <span data-stale="" className="font-normal text-muted">waited on you since {sinceLabel(w.since, new Date(now))}, {waitAge(w.since, now)} · maybe stale: <FlightText text={w.text} /></span>
+                  : <span className="text-[#ff7b72]">waits on you since {sinceLabel(w.since, new Date(now))}, {waitAge(w.since, now)}: <FlightText text={w.text} /></span>}</Fragment>
+              ))}</span>
               : <span aria-hidden="true" className="text-muted max-sm:hidden">nothing waiting on you</span>}
           </span>
         );
@@ -138,7 +163,7 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
         const shown = labelOf(f.participant, participants);
         const sentence = over ? `${shown}: «${f.text}» is merged` : flightSentence(f, now, shown);
         return (
-          <span key={f.participant} data-flight={tone} title={sentence} className="inline-flex min-w-0 flex-none items-center gap-1.5 whitespace-nowrap">
+          <FlightChip key={f.participant} flight={f} tone={tone} over={over} sentence={sentence} shown={shown} now={now} participants={participants} merged={merged} position={position}>
             {/* The whole sentence for screen readers, also on a phone where the words are hidden. */}
             <span className="sr-only">{sentence}</span>
             <span aria-hidden="true" className="contents">
@@ -154,7 +179,7 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
               ? <span data-merged="" className="max-w-[32ch] truncate text-muted max-sm:hidden">«<FlightStepsText text={f.text} participants={participants} hidden />» merged</span>
               : <span className="text-muted max-sm:hidden">idle</span>)}
             </span>
-          </span>
+          </FlightChip>
         );
       })}
       {/* Every agent is in the strip, also one that hasn't set a flight yet (a new teammate,
@@ -182,6 +207,87 @@ export function FlightStrip({ flights, now, participants = [], position = 'top',
         >⇅</button>
       )}
     </div>
+  );
+}
+
+/**
+ * An agent's chip in the strip (card «Status strip: hover (and tap) shows the full text»): the strip
+ * shortens the flight's text, so hovering shows all of it, with the state, since when and whom it
+ * waits on; a click or a tap pins it open, Escape or a click elsewhere closes it. A span with the
+ * role of a button, not a <button>: the chip's text holds links, which a button must not.
+ */
+/** Where the panel goes: right under the chip (`top`), or right above it (`bottom`, from the window's bottom). */
+export type DetailAt = { top: number; left: number } | { bottom: number; left: number };
+
+/**
+ * Under the chip, or above it when the strip sits at the bottom of the page or there is no room
+ * below. Right at the chip's edge, with no gap: the panel's own padding bridges the way from the
+ * chip to its links, so a hover doesn't close it on the way (Google's review of PR 258).
+ */
+export function detailAt(r: Pick<DOMRect, 'top' | 'bottom' | 'left'>, view: { width: number; height: number }, position: FlightPosition): DetailAt {
+  const left = Math.max(8, Math.min(r.left, view.width - 368));
+  const up = position === 'bottom' || (view.height - r.bottom < 220 && r.top > view.height - r.bottom);
+  return up ? { bottom: view.height - r.top, left } : { top: r.bottom, left };
+}
+
+function FlightChip({ flight, tone, over, sentence, shown, now, participants, merged, position, children }: {
+  flight: Flight; tone: FlightTone; over: boolean; sentence: string; shown: string; now: number; participants: readonly Participant[]; merged?: ReadonlySet<number>; position: FlightPosition; children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState<'hover' | 'pin' | null>(null);
+  const [at, setAt] = useState<DetailAt | null>(null);
+  const chip = useRef<HTMLSpanElement>(null);
+  const place = () => {
+    const r = chip.current?.getBoundingClientRect();
+    // The layout viewport, without scroll bars: what `bottom` on a fixed element is measured from
+    // (window.innerHeight counts a horizontal scroll bar, and the panel then floated 15 px too high).
+    const view = document.documentElement;
+    if (r) setAt(detailAt(r, { width: view.clientWidth, height: view.clientHeight }, position));
+  };
+  useEffect(() => {
+    if (open !== 'pin') return undefined;
+    const away = (e: PointerEvent) => { if (!chip.current?.contains(e.target as Node)) setOpen(null); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(null); };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  const toggle = () => { place(); setOpen((o) => (o === 'pin' ? null : 'pin')); };
+  return (
+    <span ref={chip} data-flight={tone} title={open ? undefined : sentence} role="button" tabIndex={0} aria-label={sentence} aria-expanded={!!open}
+      onMouseEnter={() => { if (!open) { place(); setOpen('hover'); } }} onMouseLeave={() => setOpen((o) => (o === 'hover' ? null : o))}
+      // A link in the chip's text opens itself; it doesn't pin the panel.
+      onClick={(e) => { if (!(e.target as Element).closest('a')) toggle(); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}
+      className="inline-flex min-w-0 flex-none cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-accent">
+      {children}
+      {open && at ? <FlightDetail flight={flight} tone={tone} over={over} shown={shown} now={now} participants={participants} merged={merged} at={at} /> : null}
+    </span>
+  );
+}
+
+/** The full flight: who, its state, all its text (links work here), since when, and whom it waits on. */
+export function FlightDetail({ flight, tone, over = false, shown, now, participants, merged, at }: {
+  flight: Flight; tone: FlightTone; over?: boolean; shown: string; now: number; participants: readonly Participant[]; merged?: ReadonlySet<number>; at?: DetailAt;
+}) {
+  const on = over ? [] : participants.filter((p) => p.kind === 'human' && waitingOn([flight], p, merged).length > 0).map((p) => labelOf(p.name, participants));
+  const up = !!at && 'bottom' in at;
+  return (
+    // The wrapper's padding (pt-1.5 under the chip, pb-1.5 above it) is the bridge from the chip to the card.
+    <span data-flight-detail="" data-up={up ? '' : undefined} onClick={(e) => e.stopPropagation()}
+      style={at ? { position: 'fixed', left: at.left, ...('bottom' in at ? { bottom: at.bottom } : { top: at.top }) } : undefined}
+      className={`z-50 block cursor-auto ${up ? 'pb-1.5' : 'pt-1.5'}`}>
+    <span role="dialog" aria-label={`${shown}'s flight`}
+      className="grid w-max max-w-[min(360px,calc(100vw-16px))] gap-1 whitespace-normal rounded-md border border-line bg-[#1a1d25] px-3 py-2 text-left text-[13px] font-normal text-fg shadow-lg">
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden="true" className="inline-block h-2 w-2 flex-none rounded-full" style={{ background: DOT[tone] }} />
+        <b style={{ color: colorOf(flight.participant, participants) }}>{shown}</b>
+        {/* The same word as the chip: «merged» for a wait whose PRs are all merged. */}
+        <span className="text-muted">{over ? 'merged' : flight.state === 'idle' ? 'idle' : WORD[tone]}</span>
+      </span>
+      {flight.text ? <span className="break-words"><FlightStepsText text={flight.text} participants={participants} /></span> : null}
+      <span className="text-[12px] text-muted">since {sinceLabel(flight.since, new Date(now))}, {waitAge(flight.since, now)}</span>
+      {on.length ? <span className="text-[12px] font-semibold text-[#ff7b72]">waits on {on.join(', ')}</span> : null}
+    </span>
+    </span>
   );
 }
 
@@ -219,5 +325,23 @@ export function FlightBar({ token, onUnauthorized, participants = [], position =
   }, [token]);
 
   const merged = useMergedPrs(token, flights.filter((f) => f.state === 'waiting').map((f) => f.text));
-  return <FlightStrip flights={flights} now={now} participants={participants} position={position} onFlip={onFlip} merged={merged} />;
+  // A tap on who waits: the hub's own pick of their message about it (GET /api/for-you, lib/for-you.ts
+  // waitMessage), opened like a «#966» link; without one, nothing to open.
+  const openWait = async (by: string) => {
+    try {
+      const res = await fetch('/api/for-you', { cache: 'no-store', headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) return;
+      const items = ((await res.json()) as { items?: ForYouItem[] }).items ?? [];
+      const id = waitMessageId(items, by);
+      if (id !== null) window.location.hash = `m-${id}`;
+    } catch {
+      // Offline for a moment: the tap does nothing; the next one tries again.
+    }
+  };
+  return <FlightStrip flights={flights} now={now} participants={participants} position={position} onFlip={onFlip} merged={merged} onOpenWait={(by) => { void openWait(by); }} />;
+}
+
+/** The message the hub picked for `by`'s wait on «What waits on you», or null. */
+export function waitMessageId(items: readonly Pick<ForYouItem, 'kind' | 'by' | 'message'>[], by: string): number | null {
+  return items.find((i) => i.kind === 'flight' && i.by === by)?.message?.id ?? null;
 }
