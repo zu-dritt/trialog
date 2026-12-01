@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deploy the Trialog Playground alias, or refuse.
 //
-//   node scripts/playground-deploy.js mask   # ::add-mask:: for the five environment secrets
+//   node scripts/playground-deploy.js mask   # ::add-mask:: for the environment secrets (and seat tokens)
 //   node scripts/playground-deploy.js gate   # push deploys only when PLAYGROUND_AUTODEPLOY=true
 //   node scripts/playground-deploy.js run    # the deploy. The Actions job is the only caller.
 //
@@ -13,7 +13,13 @@
 // `git log -1` can read the subject. That subject is passed as --meta githubCommitMessage,
 // which is what Vercel copies into VERCEL_GIT_COMMIT_MESSAGE. next.config.ts reads that (or
 // git log -1) and pullRequestOf turns a squash title's «(#n)» into TRIALOG_BUILD_NUMBER.
-// The subject is not a secret; the five environment secrets are, and this script never prints them.
+// The subject is not a secret; the environment secrets are, and this script never prints them.
+//
+// The hub's seat tokens (GROK_TOKEN … GOOGLE_DESK_2_TOKEN, SEAT_TOKEN_NAMES) usually come from the
+// Vercel project. One set as a secret of the GitHub «playground» environment is passed to the
+// deployment like PARTICIPANTS (runtime `--env NAME`), masked and redacted like the other secrets;
+// one not set is not passed, so the project value applies. Vercel's docs and `vercel deploy --help`
+// (CLI 68) don't say whether a deployment's `--env` wins over a project variable of the same name.
 //
 // Vercel CLI 68: `--env NAME` with no equals sign reads the value from the process environment,
 // so the PEM and the token are not command-line arguments. `--environment preview` only.
@@ -48,8 +54,26 @@ export const SCOPE = 'amberleaf';
 export const PROJECT_NAME = 'collab-hub';
 export const REPOSITORY = 'zu-dritt/trialog';
 
-const SECRET_NAMES = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS'];
+// The same rule as tokenEnvName in lib/participants.ts (a test keeps the two equal): this script runs
+// as plain Node and doesn't load the app's TypeScript.
+export const tokenEnvName = (name) => `${name.toUpperCase().replace(/-/g, '_')}_TOKEN`;
+/**
+ * The hub's seat tokens, one per participant of the roster (GROK_TOKEN … GOOGLE_DESK_2_TOKEN). Each one
+ * set as a secret in the GitHub «playground» environment is passed to the deployment as runtime env, as
+ * PARTICIPANTS is; one not set there is not passed, and Vercel's project value applies (hub, 1 Dec).
+ */
+export const SEAT_TOKEN_NAMES = EXPECTED_PARTICIPANTS.split(',').map((entry) => tokenEnvName(entry.split(':')[0]));
+
+const SECRET_NAMES = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', ...SEAT_TOKEN_NAMES];
 const RUNTIME_NAMES = ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS'];
+
+/** The shortest token the hub accepts (MIN_TOKEN_LENGTH in lib/participants.ts; a test keeps the two equal). */
+export const MIN_TOKEN_LENGTH = 16;
+
+/** The seat tokens set (non-empty) in `env`, in roster order: the ones this deploy passes. Names only. */
+export function seatTokensToPass(env = process.env) {
+  return SEAT_TOKEN_NAMES.filter((name) => typeof env[name] === 'string' && env[name].trim() !== '');
+}
 const GIT_NAMES = ['VERCEL_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_MESSAGE'];
 const PUBLIC_ENV = {
   HUB_NAME: 'Trialog Playground',
@@ -224,7 +248,7 @@ function driftBetween(live, target) {
   });
 }
 
-export function deployArgs({ sha, message }) {
+export function deployArgs({ sha, message, env = process.env }) {
   const args = [
     'deploy', '--yes', '--scope', SCOPE, '--environment', 'preview',
     '--meta', 'githubCommitRef=playground',
@@ -238,6 +262,9 @@ export function deployArgs({ sha, message }) {
     args.push('--build-env', `${key}=${value}`, '--env', `${key}=${value}`);
   }
   for (const name of RUNTIME_NAMES) args.push('--env', name);
+  // A seat token is passed only when GitHub has it, by name: `--env NAME` reads the value from this
+  // process, so it is never an argument.
+  for (const name of seatTokensToPass(env)) args.push('--env', name);
   return args;
 }
 
@@ -248,7 +275,7 @@ export function assertPreviewDeployArgs(args, secrets = []) {
   if (args[environmentAt + 1] !== 'preview') problems.push('environment');
   if (args.includes('--token')) problems.push('token flag');
   if (args.some((arg) => arg.includes('REFEREE'))) problems.push('referee');
-  for (const name of [...RUNTIME_NAMES, 'VERCEL_TOKEN']) {
+  for (const name of [...RUNTIME_NAMES, ...SEAT_TOKEN_NAMES, 'VERCEL_TOKEN']) {
     if (args.some((arg) => arg.startsWith(`${name}=`))) problems.push(`${name} value on argv`);
   }
   for (const key of ['githubCommitRef=playground', 'githubCommitOrg=zu-dritt', 'githubCommitRepo=trialog']) {
@@ -410,6 +437,12 @@ export function actionEnvVerdict(env) {
   const roster = participantsVerdict(source.PARTICIPANTS);
   lines.push(`participants: ${roster.ok ? 'ok' : 'fail'}`);
   if (!roster.ok) return fail(roster.reason);
+  // Seat tokens from GitHub: the names passed (never a value); one too short for the hub is refused
+  // here, before a deploy that would answer 500 for every request.
+  const passed = seatTokensToPass(source);
+  lines.push(`seat tokens: ${passed.length ? `${passed.join(', ')} from GitHub` : 'none from GitHub'}; the rest from the Vercel project`);
+  const short = passed.find((name) => source[name].length < MIN_TOKEN_LENGTH);
+  if (short) return fail(`${short} is shorter than ${MIN_TOKEN_LENGTH} characters`);
   return { ok: true, reason: 'action env', lines };
 }
 
@@ -424,7 +457,7 @@ export function gitNamesVerdict(sha, message) {
   return { ok: true, reason: 'sha and commit subject' };
 }
 
-export function preAliasVerdict({ deployment, sha }) {
+export function preAliasVerdict({ deployment, sha, seatTokens = [] }) {
   const lines = [];
   const fail = (message) => ({ ok: false, lines: [...lines, `pre-alias: fail: ${message}`] });
   if (!deployment || typeof deployment !== 'object') return fail('deployment inspect was empty');
@@ -441,7 +474,7 @@ export function preAliasVerdict({ deployment, sha }) {
 
   const names = envNames(deployment.env);
   if (!names) return fail('runtime env names could not be read');
-  for (const name of [...RUNTIME_NAMES, ...GIT_NAMES]) {
+  for (const name of [...RUNTIME_NAMES, ...GIT_NAMES, ...seatTokens]) {
     if (!names.has(name)) return fail(`runtime env is missing ${name}`);
   }
   if (names.has('REFEREE_TOKEN')) return fail('runtime env includes REFEREE_TOKEN');
@@ -726,7 +759,7 @@ async function run() {
   if (!deploymentUrl) refuse('vercel: deployment URL is not a preview host; not moving the alias');
   console.log(`vercel: deployment ${deployment.id} is Ready`);
 
-  const verdict = preAliasVerdict({ deployment, sha });
+  const verdict = preAliasVerdict({ deployment, sha, seatTokens: seatTokensToPass() });
   for (const line of verdict.lines) console.log(line);
   if (!verdict.ok) refuse('pre-alias checks failed; the Playground alias was not moved');
   const hubConfig = await probeHubConfig(deploymentUrl);
@@ -881,7 +914,8 @@ async function command(name) {
   }
   if (name === 'pre-alias-verdict') {
     const input = parseJson(await readStdin());
-    const verdict = preAliasVerdict({ deployment: input.deployment, sha: normalizeSha(input.sha) });
+    const seatTokens = Array.isArray(input.seatTokens) ? input.seatTokens.filter((name) => SEAT_TOKEN_NAMES.includes(name)) : [];
+    const verdict = preAliasVerdict({ deployment: input.deployment, sha: normalizeSha(input.sha), seatTokens });
     for (const line of verdict.lines) console.log(line);
     return verdict.ok ? 0 : 1;
   }

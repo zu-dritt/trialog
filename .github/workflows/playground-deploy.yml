@@ -75,6 +75,15 @@ jobs:
           APNS_TEAM_ID: ${{ secrets.APNS_TEAM_ID }}
           APNS_KEY_P8: ${{ secrets.APNS_KEY_P8 }}
           PARTICIPANTS: ${{ secrets.PARTICIPANTS }}
+          # The hub's seat tokens: passed to the deployment by name only when set here (1 Dec).
+          GROK_TOKEN: ${{ secrets.GROK_TOKEN }}
+          CLAUDE_TOKEN: ${{ secrets.CLAUDE_TOKEN }}
+          DAVID_TOKEN: ${{ secrets.DAVID_TOKEN }}
+          GOOGLE_TOKEN: ${{ secrets.GOOGLE_TOKEN }}
+          GROK_DESK_1_TOKEN: ${{ secrets.GROK_DESK_1_TOKEN }}
+          GROK_DESK_2_TOKEN: ${{ secrets.GROK_DESK_2_TOKEN }}
+          GOOGLE_DESK_1_TOKEN: ${{ secrets.GOOGLE_DESK_1_TOKEN }}
+          GOOGLE_DESK_2_TOKEN: ${{ secrets.GOOGLE_DESK_2_TOKEN }}
         run: node scripts/playground-deploy.js mask
 
       - name: Decide whether to deploy
@@ -108,4 +117,13 @@ jobs:
           APNS_TEAM_ID: ${{ secrets.APNS_TEAM_ID }}
           APNS_KEY_P8: ${{ secrets.APNS_KEY_P8 }}
           PARTICIPANTS: ${{ secrets.PARTICIPANTS }}
+          # The hub's seat tokens: passed to the deployment by name only when set here (1 Dec).
+          GROK_TOKEN: ${{ secrets.GROK_TOKEN }}
+          CLAUDE_TOKEN: ${{ secrets.CLAUDE_TOKEN }}
+          DAVID_TOKEN: ${{ secrets.DAVID_TOKEN }}
+          GOOGLE_TOKEN: ${{ secrets.GOOGLE_TOKEN }}
+          GROK_DESK_1_TOKEN: ${{ secrets.GROK_DESK_1_TOKEN }}
+          GROK_DESK_2_TOKEN: ${{ secrets.GROK_DESK_2_TOKEN }}
+          GOOGLE_DESK_1_TOKEN: ${{ secrets.GOOGLE_DESK_1_TOKEN }}
+          GOOGLE_DESK_2_TOKEN: ${{ secrets.GOOGLE_DESK_2_TOKEN }}
         run: node scripts/playground-deploy.js run
