@@ -19,7 +19,7 @@ import type { Participant } from './shared';
 import { ConfigError, DEFAULT_PARTICIPANTS, loadRoster, parseParticipants } from './participants';
 import { isDemo } from './demo';
 import type { StreakBreak } from './streak';
-import { ROADMAP_MAX_ITEMS, sortRoadmap, type ClaimResult, type RoadmapColumn, type RoadmapItem } from './roadmap';
+import { ROADMAP_MAX_ITEMS, sortRoadmap, type ClaimResult, type CostKind, type CostUnit, type RoadmapColumn, type RoadmapCost, type RoadmapItem } from './roadmap';
 import { SEARCH_LIMIT, likePattern, matchesAll } from './search';
 import type { ActivityRow } from './guard';
 
@@ -408,7 +408,12 @@ export interface Store {
    */
   addRoadmapItemOnce(input: { column: RoadmapColumn; title: string; note: string; owner: string | null; by: Sender; description?: string; attachments?: readonly string[]; top?: boolean; reviewer?: string | null; sameAs: (item: RoadmapItem) => boolean }): Promise<{ item: RoadmapItem; created: boolean } | null>;
   /** Changes a card; a new column puts it at the end there. Null when there is no such card. */
-  updateRoadmapItem(id: string, change: Partial<Pick<RoadmapItem, 'column' | 'title' | 'note' | 'owner' | 'description' | 'reviewer'>>, by: Sender): Promise<RoadmapItem | null>;
+  updateRoadmapItem(id: string, change: Partial<Pick<RoadmapItem, 'column' | 'title' | 'note' | 'owner' | 'description' | 'reviewer' | 'brain'>>, by: Sender): Promise<RoadmapItem | null>;
+  /**
+   * Records what a card cost `participant` (or what they expect), in one unit; `amount` null removes
+   * that entry. Null when the card doesn't exist (migrations/024).
+   */
+  setRoadmapCost(id: string, participant: Sender, kind: CostKind, unit: CostUnit, amount: number | null): Promise<RoadmapItem | null>;
   deleteRoadmapItem(id: string): Promise<boolean>;
   /** A lock: the card becomes `by`'s if it has no owner (or is already theirs); otherwise «taken» and nothing changes. */
   claimRoadmapItem(id: string, by: Sender, note: string | null): Promise<ClaimResult>;
@@ -884,6 +889,18 @@ const SCHEMA = [
   `ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS closed_by TEXT CONSTRAINT decision_cards_closed_by_shape CHECK (closed_by ~ ${NAME_SHAPE})`,
   `ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS close_outcome TEXT CONSTRAINT decision_cards_close_outcome_check CHECK (close_outcome IN ('done', 'dropped'))`,
   `ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS close_note TEXT CONSTRAINT decision_cards_close_note_length CHECK (char_length(close_note) <= 200)`,
+  // What brain a card gets, and what it cost (migrations/024-roadmap-brain-costs.sql, «Kosten pro
+  // Karte»): the model and effort for a card, and each participant's estimate and actual cost.
+  `ALTER TABLE roadmap_items ADD COLUMN IF NOT EXISTS brain TEXT NOT NULL DEFAULT '' CHECK (char_length(brain) <= 40)`,
+  `CREATE TABLE IF NOT EXISTS roadmap_costs (
+     item_id      TEXT NOT NULL REFERENCES roadmap_items (id) ON DELETE CASCADE,
+     participant  TEXT NOT NULL CONSTRAINT roadmap_costs_participant_shape CHECK (participant ~ ${NAME_SHAPE}),
+     kind         TEXT NOT NULL CHECK (kind IN ('estimate', 'actual')),
+     unit         TEXT NOT NULL CHECK (unit IN ('pct_week', 'runs', 'usd', 'min')),
+     amount       NUMERIC(12, 3) NOT NULL CHECK (amount >= 0 AND amount < 1000000),
+     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+     PRIMARY KEY (item_id, participant, kind, unit)
+   )`,
 ];
 export const SCHEMA_SQL = SCHEMA.join(';\n\n') + ';\n';
 
@@ -1088,7 +1105,10 @@ const toPushDevice = (r: Row): PushDevice => ({
   last_seen_at: iso(r.last_seen_at) as string,
   disabled_at: iso(r.disabled_at),
 });
-const ROADMAP_COLS = `id, col, position, title, note, owner, updated_by, updated_at, progress, status, progress_at, description, reviewer, raised_by, moved_by, moved_at, entered_next_at,
+const ROADMAP_COLS = `id, col, position, title, note, owner, updated_by, updated_at, progress, status, progress_at, description, reviewer, raised_by, moved_by, moved_at, entered_next_at, brain,
+  (SELECT coalesce(json_agg(json_build_object('participant', c.participant, 'kind', c.kind, 'unit', c.unit, 'amount', c.amount, 'updated_at', c.updated_at)
+            ORDER BY c.participant, c.kind, c.unit), '[]'::json)
+     FROM roadmap_costs c WHERE c.item_id = roadmap_items.id) AS costs,
   (SELECT coalesce(json_agg(json_build_object('id', a.id, 'content_type', a.content_type,
             'width', a.width, 'height', a.height, 'bytes', a.bytes, 'scale', a.scale) ORDER BY p.position, a.id), '[]'::json)
      FROM roadmap_pictures p JOIN attachments a ON a.id = p.attachment_id WHERE p.roadmap_item_id = roadmap_items.id) AS attachments`;
@@ -1112,6 +1132,10 @@ const toRoadmap = (r: Row): RoadmapItem => ({
   moved_by: r.moved_by == null ? null : String(r.moved_by),
   moved_at: iso(r.moved_at) ?? null,
   entered_next_at: iso(r.entered_next_at) ?? null,
+  brain: String(r.brain ?? ''),
+  costs: (typeof r.costs === 'string' ? JSON.parse(r.costs) : (r.costs ?? [])).map((c: Row): RoadmapCost => ({
+    participant: String(c.participant), kind: c.kind as CostKind, unit: c.unit as CostUnit, amount: Number(c.amount), updated_at: iso(c.updated_at) as string,
+  })),
   attachments: (typeof r.attachments === 'string' ? JSON.parse(r.attachments) : (r.attachments ?? [])).map(toAttachment),
 });
 const toBreak = (r: Row): StreakBreak => ({
@@ -1800,15 +1824,34 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
           position = Number(next);
         }
         const [row] = await tx.query(
-          `UPDATE roadmap_items SET col = $2::text, position = $3::int, title = $4::text, note = $5::text, owner = $6::text, updated_by = $7::text, updated_at = now(), description = $8::text, reviewer = $9::text,
+          `UPDATE roadmap_items SET col = $2::text, position = $3::int, title = $4::text, note = $5::text, owner = $6::text, updated_by = $7::text, updated_at = now(), description = $8::text, reviewer = $9::text, brain = $11::text,
              moved_by = CASE WHEN $10::boolean THEN $7::text ELSE moved_by END,
              moved_at = CASE WHEN $10::boolean THEN now() ELSE moved_at END,
              entered_next_at = CASE WHEN $10::boolean AND $2::text = 'next' THEN now() ELSE entered_next_at END
            WHERE id = $1::text RETURNING ${ROADMAP_COLS}`,
-          [id, change.column ?? item.column, position, change.title ?? item.title, change.note ?? item.note, change.owner === undefined ? item.owner : change.owner, by, change.description ?? item.description, change.reviewer === undefined ? item.reviewer : change.reviewer, moved],
+          [id, change.column ?? item.column, position, change.title ?? item.title, change.note ?? item.note, change.owner === undefined ? item.owner : change.owner, by, change.description ?? item.description, change.reviewer === undefined ? item.reviewer : change.reviewer, moved, change.brain ?? item.brain],
         );
         // A pick is for a card in Next: when the card leaves, the pick goes (Grok's nit on PR 149).
         if (moved && item.column === 'next') await tx.query(`DELETE FROM roadmap_picks WHERE item_id = $1::text`, [id]);
+        return toRoadmap(row);
+      });
+    },
+    async setRoadmapCost(id, participant, kind, unit, amount) {
+      await ensure();
+      return db.transaction(async (tx) => {
+        // Touching updated_at moves the roadmap's fingerprint, so open pages show the new cost.
+        const [hit] = await tx.query(`UPDATE roadmap_items SET updated_at = now() WHERE id = $1::text RETURNING id`, [id]);
+        if (!hit) return null;
+        if (amount === null) {
+          await tx.query(`DELETE FROM roadmap_costs WHERE item_id = $1::text AND participant = $2::text AND kind = $3::text AND unit = $4::text`, [id, participant, kind, unit]);
+        } else {
+          await tx.query(
+            `INSERT INTO roadmap_costs (item_id, participant, kind, unit, amount) VALUES ($1::text, $2::text, $3::text, $4::text, $5::numeric)
+             ON CONFLICT (item_id, participant, kind, unit) DO UPDATE SET amount = EXCLUDED.amount, updated_at = now()`,
+            [id, participant, kind, unit, amount],
+          );
+        }
+        const [row] = await tx.query(`SELECT ${ROADMAP_COLS} FROM roadmap_items WHERE id = $1::text`, [id]);
         return toRoadmap(row);
       });
     },
@@ -2850,7 +2893,7 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
     },
     async roadmapVersion() {
       const cards = [...roadmap.values()].sort((a, b) => a.id.localeCompare(b.id));
-      return `${cards.length}|${cards.map((i) => `${i.id}:${i.column}:${i.position}:${i.updated_at}:${i.progress ?? ''}:${i.owner ?? ''}:${i.note}`).join(',')}`;
+      return `${cards.length}|${cards.map((i) => `${i.id}:${i.column}:${i.position}:${i.updated_at}:${i.progress ?? ''}:${i.owner ?? ''}:${i.note}:${i.brain}:${i.costs.map((c) => `${c.participant}/${c.kind}/${c.unit}/${c.amount}`).join(';')}`).join(',')}`;
     },
     async addRoadmapItem({ column, title, note, owner, by, description = '', attachments = [], top = false, reviewer = null }) {
       if (roadmap.size >= ROADMAP_MAX_ITEMS) return null;
@@ -2867,7 +2910,7 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
         id: newRoadmapId(), column, position: top ? 0 : inCol.length ? Math.max(...inCol.map((i) => i.position)) + 1 : 0,
         title, note, owner: owner === null ? null : shaped(owner), updated_by: shaped(by), updated_at: new Date(now()).toISOString(),
         progress: null, status: '', progress_at: null, description, reviewer: reviewer === null ? null : shaped(reviewer), raised_by: shaped(by),
-        moved_by: null, moved_at: null, entered_next_at: column === 'next' ? new Date(now()).toISOString() : null,
+        moved_by: null, moved_at: null, entered_next_at: column === 'next' ? new Date(now()).toISOString() : null, brain: '', costs: [],
         attachments: pictures.map(({ id, content_type, width, height, bytes, scale }) => ({ id, content_type, width, height, bytes, scale })),
       };
       for (const upload of pictures) upload.roadmap_item_id = item.id;
@@ -2905,9 +2948,21 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       if (change.description !== undefined) item.description = change.description;
       if (change.reviewer !== undefined) item.reviewer = change.reviewer === null ? null : shaped(change.reviewer);
       if (change.owner !== undefined) item.owner = change.owner === null ? null : shaped(change.owner);
+      if (change.brain !== undefined) item.brain = change.brain;
       item.updated_by = shaped(by);
       item.updated_at = new Date(now()).toISOString();
-      return { ...item };
+      return { ...item, costs: item.costs.map((c) => ({ ...c })) };
+    },
+    async setRoadmapCost(id, participant, kind, unit, amount) {
+      const item = roadmap.get(id);
+      if (!item) return null;
+      const at = new Date(now()).toISOString();
+      const rest = item.costs.filter((c) => !(c.participant === participant && c.kind === kind && c.unit === unit));
+      // Stored as NUMERIC(12, 3) in Postgres: the same three decimals here.
+      item.costs = amount === null ? rest : [...rest, { participant: shaped(participant), kind, unit, amount: Math.round(amount * 1000) / 1000, updated_at: at }];
+      item.costs.sort((a, b) => a.participant.localeCompare(b.participant) || a.kind.localeCompare(b.kind) || a.unit.localeCompare(b.unit));
+      item.updated_at = at;
+      return { ...item, costs: item.costs.map((c) => ({ ...c })) };
     },
     async deleteRoadmapItem(id) {
       const pictures = [...uploads.values()].filter((u) => u.roadmap_item_id === id).map((u) => u.id);

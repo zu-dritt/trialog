@@ -31,7 +31,7 @@ const agent = (participant: string, over: Partial<AgentHealth> = {}): AgentHealt
 });
 const card = (id: string, over: Partial<RoadmapItem> = {}): RoadmapItem => ({
   id, column: 'now', position: 0, title: `Card ${id}`, note: '', owner: 'claude', updated_by: 'claude', updated_at: '', progress: null, status: '', progress_at: null,
-  description: '', attachments: [], reviewer: null, raised_by: null, moved_by: null, moved_at: null, entered_next_at: null, ...over,
+  description: '', attachments: [], reviewer: null, raised_by: null, moved_by: null, moved_at: null, entered_next_at: null, brain: '', costs: [], ...over,
 });
 const decision = (id: string, prompt: string, recipient: string | null = 'david', over: Partial<OpenDecision['decision']> = {}): OpenDecision => ({
   decision: { id, message_id: 900, prompt, closed_at: null, positions: [], ...over }, recipient,

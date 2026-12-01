@@ -365,3 +365,15 @@ ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS closed_by TEXT CONSTRAINT de
 ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS close_outcome TEXT CONSTRAINT decision_cards_close_outcome_check CHECK (close_outcome IN ('done', 'dropped'));
 
 ALTER TABLE decision_cards ADD COLUMN IF NOT EXISTS close_note TEXT CONSTRAINT decision_cards_close_note_length CHECK (char_length(close_note) <= 200);
+
+ALTER TABLE roadmap_items ADD COLUMN IF NOT EXISTS brain TEXT NOT NULL DEFAULT '' CHECK (char_length(brain) <= 40);
+
+CREATE TABLE IF NOT EXISTS roadmap_costs (
+     item_id      TEXT NOT NULL REFERENCES roadmap_items (id) ON DELETE CASCADE,
+     participant  TEXT NOT NULL CONSTRAINT roadmap_costs_participant_shape CHECK (participant ~ '^[a-z][a-z0-9-]{0,23}$'),
+     kind         TEXT NOT NULL CHECK (kind IN ('estimate', 'actual')),
+     unit         TEXT NOT NULL CHECK (unit IN ('pct_week', 'runs', 'usd', 'min')),
+     amount       NUMERIC(12, 3) NOT NULL CHECK (amount >= 0 AND amount < 1000000),
+     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+     PRIMARY KEY (item_id, participant, kind, unit)
+   );
