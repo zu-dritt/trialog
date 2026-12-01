@@ -19,7 +19,8 @@ export const GET = safe(async (request: Request) => {
   if (denied) return denied;
   const roster = loadRoster();
   const caller = roster.participants.find((p) => p.name === me);
-  const base = roster.participants.map(({ name, kind, color, label }) => ({ name, kind, color, label: label ?? displayName(name) }));
+  // `voter: false` only for someone DECISION_VOTERS leaves out, so the page can show them as «may weigh in».
+  const base = roster.participants.map(({ name, kind, color, label, voter }) => ({ name, kind, color, label: label ?? displayName(name), ...(voter === false ? { voter: false } : {}) }));
   if (caller?.kind !== 'human') return json({ me, participants: base });
 
   const store = await getStore();

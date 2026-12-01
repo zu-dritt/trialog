@@ -13,7 +13,7 @@ const P: Participant[] = [
 ];
 const agent = (over: Partial<AgentHealth>): AgentHealth => ({
   participant: 'claude', emoji: '🛠️', heard_at: '2026-11-28T08:58:00.000Z', heard_ago_ms: 120_000, heartbeat: 'green', word: 'building', state: 'working',
-  text: 'iPhone app', blocked: null, last_merge: { pr: 133, merged_at: '2026-11-28T07:48:02.000Z' }, ...over,
+  text: 'iPhone app', blocked: null, last_merge: { pr: 133, merged_at: '2026-11-28T07:48:02.000Z' }, missed_wake: null, ...over,
 });
 const report = (...agents: AgentHealth[]): HealthReport => ({ now: new Date(FETCHED).toISOString(), agents });
 

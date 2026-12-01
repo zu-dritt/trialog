@@ -87,10 +87,31 @@ export function parseParticipants(value: string): Participant[] {
   return participants;
 }
 
+/**
+ * DECISION_VOTERS (optional): the participants whose answers decide a decision card addressed to
+ * everyone or to an agent, as a comma-separated list of names. Unset or empty: everyone, as before.
+ * With more seats than voters (desks, #2379), a card to everyone would otherwise wait on every desk
+ * and never close. A name that isn't on PARTICIPANTS is a ConfigError, like a PARTICIPANTS problem.
+ * Returns the participants with `voter: false` on everyone the list leaves out.
+ */
+export function applyDecisionVoters(value: string | undefined, participants: readonly Participant[]): Participant[] {
+  const names = (value ?? '').split(',').map((n) => n.trim()).filter(Boolean);
+  if (!names.length) return participants.map((p) => ({ ...p }));
+  const unknown = names.filter((n) => !participants.some((p) => p.name === n));
+  if (unknown.length) {
+    // Only well-formed names are repeated: the setting may hold anything.
+    const shown = unknown.filter((n) => NAME_PATTERN.test(n));
+    throw new ConfigError(`DECISION_VOTERS names ${shown.length ? list(shown.map((n) => `"${n}"`)) : 'someone'} who ${unknown.length > 1 ? 'are' : 'is'} not on PARTICIPANTS. List voters by their PARTICIPANTS name, separated by commas, or leave it unset for everyone.`);
+  }
+  return participants.map((p) => (names.includes(p.name) ? { ...p } : { ...p, voter: false }));
+}
+
 export interface Roster {
-  /** In the order of the setting. */
+  /** In the order of the setting; `voter: false` on anyone DECISION_VOTERS leaves out. */
   participants: Participant[];
   names: string[];
+  /** Whose answers decide a card to everyone or to an agent: DECISION_VOTERS, or everyone. */
+  voters: string[];
   /** true when PARTICIPANTS is set; false when the three default participants apply. */
   explicit: boolean;
 }
@@ -104,8 +125,8 @@ const usable = (token: string | undefined): token is string => typeof token === 
  */
 export function loadRoster(env: Env = process.env): Roster {
   const setting = env.PARTICIPANTS?.trim();
-  const participants = parseParticipants(setting || DEFAULT_PARTICIPANTS);
-  const roster: Roster = { participants, names: participants.map((p) => p.name), explicit: Boolean(setting) };
+  const participants = applyDecisionVoters(env.DECISION_VOTERS, parseParticipants(setting || DEFAULT_PARTICIPANTS));
+  const roster: Roster = { participants, names: participants.map((p) => p.name), voters: participants.filter((p) => p.voter !== false).map((p) => p.name), explicit: Boolean(setting) };
   if (!roster.explicit) return roster;
 
   // Whoever writes the list means everyone on it to be able to post, so a missing token is an

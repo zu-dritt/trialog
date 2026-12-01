@@ -6,7 +6,7 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Sender } from '../lib/core';
 import { createMemoryStore, createSqlStore, WAKE_SENDING_STALE_MS, wakesGrok, type Db, type Row, type Store } from '../lib/store';
 import {
-  COMBINED_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, combinedSignature, createWakeup, setWakeDnsForTests, sign, verify, webhookConfig,
+  COMBINED_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, combinedSignature, createWakeup, deliveryUrl, parseWakeTarget, setWakeDnsForTests, sign, verify, wantsBearer, webhookConfig,
   type DeliveryResult, type WakeupPayload,
 } from '../lib/webhook';
 
@@ -304,6 +304,36 @@ for (const [name, make] of STORES) {
     assert.match(row.updated_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   });
 
+  test(`${name}: a #bearer target also gets Authorization: Bearer, and the fragment is not sent`, async () => {
+    const store = await make();
+    const parsed = parseWakeTarget({ url: `${CONFIG.url}#bearer`, secret: CONFIG.secret });
+    assert.ok(parsed.ok);
+    await store.setWakeTarget('grok', parsed.target.url, parsed.target.secret);
+    assert.equal((await store.getWakeCredentials('grok'))?.url, `${CONFIG.url}#bearer`, 'the fragment is stored');
+    const { calls, post, wakeup } = setup(store, [], {});
+    const [result] = await settle([(await post('david', 'grok', 'wake with a key')).job]);
+    assert.equal(result.status, 'delivered');
+    assert.equal(calls.length, 1);
+    const [call] = calls;
+    assert.equal(call.url, CONFIG.url, 'POSTed without #bearer');
+    assert.equal(call.headers.Authorization, `Bearer ${CONFIG.secret}`);
+    assert.equal(call.headers[SIGNATURE_HEADER], sign(CONFIG.secret, call.headers[TIMESTAMP_HEADER], call.body), 'still signed');
+
+    const tested = await wakeup.sendTest('grok');
+    assert.deepEqual(tested, { ok: true, status: 200 });
+    assert.equal(calls[1].url, CONFIG.url);
+    assert.equal(calls[1].headers.Authorization, `Bearer ${CONFIG.secret}`, 'wake test sends it too');
+  });
+
+  test(`${name}: without #bearer no Authorization header is sent`, async () => {
+    const store = await make();
+    await store.setWakeTarget('grok', `${CONFIG.url}#other`, CONFIG.secret);
+    const { calls, wakeup } = setup(store, [], {});
+    assert.deepEqual(await wakeup.sendTest('grok'), { ok: true, status: 200 });
+    assert.equal(calls[0].headers.Authorization, undefined);
+    assert.equal(calls[0].url, CONFIG.url);
+  });
+
   test(`${name}: two delivery jobs never send the same wake twice`, async () => {
     const store = await make();
     const message = await store.add({ sender: 'david', recipient: 'grok', text: 'only once' });
@@ -426,4 +456,14 @@ test('over real HTTP: the receiver gets the exact headers and bytes, and a 503 i
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('wantsBearer and deliveryUrl read only the #bearer fragment', () => {
+  assert.equal(wantsBearer('https://a.example/hook#bearer'), true);
+  assert.equal(wantsBearer('https://a.example/hook'), false);
+  assert.equal(wantsBearer('https://a.example/hook#Bearer'), false, 'exact, lowercase');
+  assert.equal(wantsBearer('https://a.example/hook?x=1#bearer-not'), false);
+  assert.equal(wantsBearer('not a url'), false);
+  assert.equal(deliveryUrl('https://a.example/hook?x=1#bearer'), 'https://a.example/hook?x=1');
+  assert.equal(deliveryUrl('https://a.example/hook'), 'https://a.example/hook');
 });

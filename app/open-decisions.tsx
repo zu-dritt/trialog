@@ -17,17 +17,20 @@ type ApiFn = (path: string, options?: RequestInit) => Promise<Response>;
 export function OpenDecisionChip({
   listings,
   me,
+  participants = [],
   onJump,
   onAgree,
   agreeing = null,
 }: {
   listings: readonly DecisionListing[];
+  /** For DECISION_VOTERS: a card to everyone waits only on a voter. */
+  participants?: readonly Participant[];
   me: Sender;
   onJump: (messageId: number, room: string) => void;
   onAgree: (cardId: string) => void | Promise<void>;
   agreeing?: string | null;
 }) {
-  const open = openDecisionsFor(listings, me);
+  const open = openDecisionsFor(listings, me, participants);
   const [menu, setMenu] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
@@ -107,7 +110,7 @@ export function OpenDecisionChip({
 export function OpenDecisionChips({
   api,
   me,
-  participants: _participants,
+  participants = [],
   onJump,
   onAgree,
   refresh = 0,
@@ -146,6 +149,7 @@ export function OpenDecisionChips({
     <OpenDecisionChip
       listings={listings}
       me={me}
+      participants={participants}
       onJump={onJump}
       agreeing={agreeing}
       onAgree={async (id) => {

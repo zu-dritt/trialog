@@ -204,6 +204,25 @@ export function messageIdOfHash(hash: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** The message a «?msg=966» address points at, or null: a link someone copied with «Link» (card rm_15ec51f758f911b4). */
+export function messageIdOfSearch(search: string): number | null {
+  const value = new URLSearchParams(search).get('msg') ?? '';
+  return /^[1-9]\d{0,8}$/.test(value) ? Number(value) : null;
+}
+
+/** The address without its «msg» part, so the same link works again and a reload doesn't jump back. */
+export function withoutMessageParam(pathname: string, search: string, hash = ''): string {
+  const params = new URLSearchParams(search);
+  params.delete('msg');
+  const rest = params.toString();
+  return `${pathname}${rest ? `?${rest}` : ''}${hash}`;
+}
+
+/** The link «Link» copies: the hub at that message, in whatever room it is. Opens on any device signed in to this hub. */
+export function messagePermalink(origin: string, id: number): string {
+  return `${origin}/?msg=${id}`;
+}
+
 /**
  * The hub's window names itself this, and «#966» links open in it: from the hub they stay in the
  * same tab, from the roadmap's own tab they reach the hub's tab (or open one) instead of leaving the roadmap.

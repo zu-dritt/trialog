@@ -31,11 +31,49 @@ export function settledByMerge(text: string, merged: ReadonlySet<number>, repo: 
 
 
 /**
+ * When a wait started, for «Claude waits on you since 10:31»: the time in 24 hours today, with the
+ * day before it otherwise («29 Nov, 17:05»). In the reader's own time zone.
+ */
+export function sinceLabel(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return d.toDateString() === now.toDateString() ? time : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
+}
+
+/**
  * What waits on a human: agents whose flight is «waiting» on that person. An agent says so by
  * starting its text with the human's name or label and a colon: «David: merge PR 36». The wait ends
  * by itself when the agent moves on (a new flight), so nothing has to be cleared by hand.
  */
-export interface WaitOnHuman { by: string; text: string; since: string }
+export interface WaitOnHuman {
+  by: string; text: string; since: string;
+  /** When that agent last wrote (Flight.last_message_at), for «maybe stale». */
+  last_message_at?: string | null;
+}
+
+/** A wait older than this, whose agent has written since, may be over (STALE_WAIT_MS, maybeStale). */
+export const STALE_WAIT_MS = 30 * 60_000;
+/** The agent's own ask right around setting the wait doesn't count as «written since». */
+export const STALE_GRACE_MS = 5 * 60_000;
+
+/**
+ * A wait that may be over (card rm_2831adc7e68287dd): set more than half an hour ago, and its agent
+ * has written since (past the first five minutes, when it usually posts the ask itself). On
+ * 30 Nov Grok's «waiting on David: token» stayed up an hour after the token was done. It still
+ * shows, grey instead of red, as «maybe stale».
+ */
+export function maybeStale(w: Pick<WaitOnHuman, 'since' | 'last_message_at'>, now: number): boolean {
+  const since = Date.parse(w.since);
+  const last = w.last_message_at ? Date.parse(w.last_message_at) : NaN;
+  return now - since > STALE_WAIT_MS && Number.isFinite(last) && last - since > STALE_GRACE_MS;
+}
+
+/** How long a wait has been up: «35 min», «1 h 10 min». */
+export function waitAge(since: string, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - Date.parse(since)) / 60_000);
+  if (!Number.isFinite(minutes) || minutes < 1) return 'just now';
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
 /**
  * A flight's text split into its steps: «David: merge PR 37; Grok: review PR 96» → one step for
  * David, one for Grok. A step starts with «Name:» (optionally «waiting for/on Name:»). The colon
@@ -57,7 +95,7 @@ export function waitingOn(flights: readonly Flight[], human: Pick<Participant, '
     // Only the steps addressed to this human wait on them; «Grok: review PR 96» in the same flight does not (#743).
     // A step about PRs that are all merged is done, whatever the note still says (#813).
     return flightSteps(f.text).filter((step) => step.name !== null && names.includes(step.name.toLowerCase()) && !settledByMerge(step.text, merged, repo))
-      .map((step) => ({ by: f.participant, text: step.text, since: f.since }));
+      .map((step) => ({ by: f.participant, text: step.text, since: f.since, last_message_at: f.last_message_at ?? null }));
   });
 }
 

@@ -31,6 +31,11 @@ on:
           - deploy
           - rollback
         default: deploy
+      acknowledge_schema:
+        description: Only for a schema change the orchestrator agreed in Main. The same full 40-character SHA as above lets that one commit past the schema brake; anything else is ignored.
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -92,6 +97,8 @@ jobs:
           PLAYGROUND_AUTODEPLOY: ${{ vars.PLAYGROUND_AUTODEPLOY }}
           INPUT_SHA: ${{ github.event.inputs.sha }}
           INPUT_ACTION: ${{ github.event.inputs.action }}
+          # Only a hand run carries it; a push never does (the script checks the event too).
+          INPUT_ACKNOWLEDGE_SCHEMA: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.acknowledge_schema || '' }}
           # Not present unless this line passes it. The script refuses the CI wait without it.
           GITHUB_TOKEN: ${{ github.token }}
           VERCEL_ORG_ID: team_F63KdIdIzcZd7AGn8hTQtxJi

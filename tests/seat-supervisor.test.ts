@@ -1,0 +1,159 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { parseConfig, seatEnvironment, type SupervisorConfig } from '../connectors/supervisor/config.ts';
+import { Ledger, take, today } from '../connectors/supervisor/ledger.ts';
+import { Supervisor } from '../connectors/supervisor/supervisor.ts';
+
+const STANDIN = resolve('tests/fixtures/supervisor-seat-standin.mjs');
+
+function example(): Record<string, unknown> {
+  return {
+    hubUrl: 'https://hub.example',
+    checkout: '/Users/seat/trialog',
+    stateDir: '/Users/seat/.trialog-seats',
+    port: 4550,
+    shared: { runsPerDay: 50, chfPerRun: 1 },
+    seats: [
+      { name: 'google', tokenFile: '/Users/seat/tokens/google', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main', 'workshop', 'brainstorm'], consolePort: 4547 },
+      { name: 'google-desk-1', tokenFile: '/Users/seat/tokens/google-desk-1', model: 'gemini-4-neon-medium', runsPerDay: 20, consolePort: 4548 },
+    ],
+  };
+}
+
+async function until(check: () => boolean, ms = 5_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+describe('seat supervisor config', () => {
+  it('reads the example, with desk defaults: wake addressed, Workshop only, agy', () => {
+    const cfg = parseConfig(example());
+    expect(cfg.agent).toBe('agy');
+    expect(cfg.seats[1]).toMatchObject({ name: 'google-desk-1', wake: 'addressed', rooms: ['workshop'] });
+  });
+
+  it('refuses /tmp, a seat twice, a port twice, a bad model or wake, and an agent with spaces', () => {
+    const bad = (patch: (c: Record<string, any>) => void) => {
+      const c = example() as Record<string, any>;
+      patch(c);
+      return () => parseConfig(c);
+    };
+    expect(bad((c) => { c.checkout = '/tmp/run'; })).toThrow(/must not be under \/tmp/);
+    expect(bad((c) => { c.seats[1].name = 'google'; })).toThrow(/listed twice/);
+    expect(bad((c) => { c.seats[1].consolePort = 4550; })).toThrow(/already used/);
+    expect(bad((c) => { c.seats[0].model = 'gemini; rm -rf'; })).toThrow(/model/);
+    expect(bad((c) => { c.seats[0].wake = 'never'; })).toThrow(/wake/);
+    expect(bad((c) => { c.agent = 'agy --yolo'; })).toThrow(/agent/);
+    expect(bad((c) => { c.seats = []; })).toThrow(/at least one seat/);
+    expect(bad((c) => { c.hubUrl = 'http://hub.example'; })).toThrow(/https/);
+    expect(bad((c) => { c.seats[0].tokenFile = 'tokens/google'; })).toThrow(/absolute/);
+  });
+
+  it('gives a seat only what connectors/grok needs, and its model in the agent line', () => {
+    const cfg = parseConfig(example());
+    const env = seatEnvironment(cfg, cfg.seats[1], { HOME: '/Users/seat', PATH: '/usr/bin', OTHER_SECRET: 'x' });
+    expect(env.OTHER_SECRET).toBeUndefined();
+    expect(env).toMatchObject({
+      HOME: '/Users/seat',
+      GROK_HUB_TOKEN_FILE: '/Users/seat/tokens/google-desk-1',
+      GROK_AGENT: 'agy --model gemini-4-neon-medium acp',
+      GROK_WAKE: 'addressed',
+      GROK_ROOMS: 'workshop',
+      GROK_RUNS_PER_DAY: '20',
+      GROK_CONSOLE_PORT: '4548',
+      GROK_STATE: '/Users/seat/.trialog-seats/seats/google-desk-1/state.json',
+      GROK_BUDGET_URL: 'http://127.0.0.1:4550/budget',
+      GROK_BUDGET_KEY_FILE: '/Users/seat/.trialog-seats/budget.key',
+    });
+  });
+});
+
+describe('the shared ledger', () => {
+  it('counts per seat up to the cap, and starts again on a new day', () => {
+    let count = today(undefined, new Date(2026, 10, 30, 10));
+    for (const seat of ['google', 'google-desk-1']) ({ count } = take(count, seat, 2));
+    const third = take(count, 'google', 2);
+    expect(third.answer).toEqual({ ok: false, used: 2, cap: 2 });
+    expect(today(count, new Date(2026, 11, 1, 0, 1)).used).toEqual({});
+  });
+
+  it('keeps the count in its file across a restart, and treats a broken file as zero', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ledger-'));
+    const path = join(dir, 'ledger.json');
+    const clock = () => new Date(2026, 10, 30, 12);
+    const first = new Ledger(path, 3, clock);
+    first.take('google');
+    first.take('google-desk-1');
+    const again = new Ledger(path, 3, clock);
+    expect(again.snapshot().used).toEqual({ google: 1, 'google-desk-1': 1 });
+    expect(again.take('google').ok).toBe(true);
+    expect(again.take('google').ok).toBe(false);
+    writeFileSync(path, 'not json');
+    expect(new Ledger(path, 3, clock).snapshot().used).toEqual({});
+  });
+});
+
+describe('the supervisor, with stand-in seats', () => {
+  let sup: Supervisor | null = null;
+  afterEach(async () => {
+    await sup?.stop();
+    sup = null;
+  });
+
+  function config(dir: string, cap: number): SupervisorConfig {
+    return {
+      hubUrl: 'http://127.0.0.1:9',
+      checkout: process.cwd(),
+      stateDir: dir,
+      port: 0,
+      agent: 'agy',
+      shared: { runsPerDay: cap, chfPerRun: 1 },
+      seats: [
+        { name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main'], consolePort: 4601 },
+        { name: 'google-desk-1', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'addressed', rooms: ['crash'], consolePort: 4602 },
+      ],
+    };
+  }
+
+  it('starts the seats, restarts one that exits, and stops and restarts one by hand', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'supervisor-'));
+    sup = new Supervisor(config(dir, 5), { seatCommand: () => ({ command: process.execPath, args: [STANDIN] }) });
+    await sup.start();
+    const seat = (name: string) => sup!.status().seats.find((s) => s.name === name)!;
+    await until(() => seat('google').state === 'up' && seat('google').consoleUrl !== null);
+    expect(seat('google').consoleUrl).toBe('http://127.0.0.1:4601/?k=0123456789abcdef');
+    await until(() => seat('google-desk-1').restarts >= 2);
+    const log = readFileSync(join(dir, 'seats', 'google', 'seat.log'), 'utf8');
+    expect(log).toContain('Console: (address kept by the supervisor)');
+    expect(log).not.toContain('0123456789abcdef');
+    expect(await sup.stopSeat('google')).toBe(true);
+    expect(seat('google').state).toBe('stopped');
+    await new Promise((r) => setTimeout(r, 1_200));
+    expect(seat('google').state).toBe('stopped');
+    expect(await sup.restartSeat('google')).toBe(true);
+    await until(() => seat('google').state === 'up');
+    expect(await sup.stopSeat('nobody')).toBe(false);
+  });
+
+  it('answers the budget only with its key, only for its seats, up to the shared cap', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'supervisor-'));
+    sup = new Supervisor(config(dir, 2), { seatCommand: () => ({ command: process.execPath, args: [STANDIN] }) });
+    await sup.start();
+    const key = readFileSync(join(dir, 'budget.key'), 'utf8').trim();
+    const ask = (seat: string, k = key) => fetch(sup!.budgetUrl, { method: 'POST', headers: { 'X-Budget-Key': k }, body: JSON.stringify({ seat }) });
+    expect((await ask('google', 'wrong-key')).status).toBe(403);
+    expect((await ask('grok')).status).toBe(403);
+    expect((await ask('google')).status).toBe(200);
+    expect((await ask('google-desk-1')).status).toBe(200);
+    const over = await ask('google');
+    expect(over.status).toBe(429);
+    expect(await over.json()).toEqual({ used: 2, cap: 2 });
+    expect(sup.status()).toMatchObject({ used: 2, cap: 2, chf: 2 });
+    expect(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).used).toEqual({ google: 1, 'google-desk-1': 1 });
+  });
+});

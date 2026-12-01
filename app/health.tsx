@@ -8,8 +8,8 @@
 // PR 133, 09:48». The numbers come from GET /api/health (lib/health.ts); nothing is stored for them.
 import { useEffect, useId, useRef, useState } from 'react';
 import { FlightText, flightAge } from './flight';
-import { REPO, pullRequestUrl } from './links';
-import { heartbeatOf, type AgentHealth, type Heartbeat, type HealthReport } from '../lib/health';
+import { REPO, messageHref, pullRequestUrl } from './links';
+import { heartbeatOf, isStuck, type AgentHealth, type Heartbeat, type HealthReport } from '../lib/health';
 import { colorOf, labelOf, type Participant } from '../lib/shared';
 
 /** How often the chips ask GET /api/health (the flight strip asks every 15 s too). */
@@ -42,14 +42,27 @@ export function detailLine(agent: AgentHealth, label: string, format: (iso: stri
   return [label, doing, merge].join(' · ');
 }
 
-/** The chip's look: heartbeat colour, emoji and word, and whether it is red. */
-export function chipLook(agent: AgentHealth, ageMs: number | null): { heartbeat: Heartbeat; emoji: string; word: string; blocked: boolean } {
+/** «woken 10:04, nothing since»: a wake-up the agent let pass (lib/missed-wake.ts). */
+export function missedWakeLine(wake: NonNullable<AgentHealth['missed_wake']>, format: (iso: string) => string = timeOf): string {
+  return `woken ${format(wake.woken_at)}, nothing since`;
+}
+
+/** The chip's look: heartbeat colour, emoji and word, and whether it is red. Blocked on a human wins over stuck. */
+export function chipLook(agent: AgentHealth, ageMs: number | null): { heartbeat: Heartbeat; emoji: string; word: string; blocked: boolean; stuck: boolean } {
   const blocked = agent.blocked !== null;
-  return { heartbeat: heartbeatOf(ageMs), emoji: blocked ? '⛔' : agent.emoji, word: blocked ? 'blocked' : agent.word, blocked };
+  const stuck = isStuck(agent);
+  return { heartbeat: heartbeatOf(ageMs), emoji: blocked ? '⛔' : stuck ? '💤' : agent.emoji, word: blocked ? 'blocked' : stuck ? 'stuck' : agent.word, blocked, stuck };
 }
 
 export function HealthChip({ agent, ageMs, participants }: { agent: AgentHealth; ageMs: number | null; participants: readonly Participant[] }) {
   const [open, setOpen] = useState(false);
+  // The card is 18rem wide from the chip's left edge; a chip near the right edge opens it leftwards,
+  // so it stays on screen (and never widens the page).
+  const [leftwards, setLeftwards] = useState(false);
+  const aim = () => {
+    const r = ref.current?.getBoundingClientRect();
+    if (r) setLeftwards(r.left + 288 > window.innerWidth - 8);
+  };
   const ref = useRef<HTMLSpanElement>(null);
   const tipId = useId();
   const label = labelOf(agent.participant, participants);
@@ -64,9 +77,9 @@ export function HealthChip({ agent, ageMs, participants }: { agent: AgentHealth;
   }, [open]);
   const color = look.blocked ? BLOCKED_COLOR : colorOf(agent.participant, participants);
   return (
-    <span ref={ref} data-health={agent.participant} data-heartbeat={look.heartbeat} data-blocked={look.blocked ? '' : undefined} className="group relative inline-flex flex-none max-sm:static">
+    <span ref={ref} onMouseEnter={aim} onFocus={aim} data-health={agent.participant} data-heartbeat={look.heartbeat} data-blocked={look.blocked ? '' : undefined} data-stuck={look.stuck ? '' : undefined} className="group relative inline-flex flex-none max-sm:static">
       <button
-        type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-describedby={tipId}
+        type="button" onClick={() => { aim(); setOpen((v) => !v); }} aria-expanded={open} aria-describedby={tipId}
         aria-label={`${label}: ${look.word}, ${heardText(ageMs)}`}
         className={`inline-flex h-[26px] cursor-pointer items-center gap-[5px] whitespace-nowrap rounded-full border bg-[#1a1d25] px-2 text-xs leading-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${look.blocked ? 'border-bad bg-[#2a1618]' : 'border-line'}`}
         style={{ color, ...(look.blocked ? {} : { borderColor: `color-mix(in srgb, ${color} 45%, #262a33)` }) }}
@@ -78,7 +91,9 @@ export function HealthChip({ agent, ageMs, participants }: { agent: AgentHealth;
       {/* The padding under the card carries the pointer from the chip to the card, so its links can be reached. */}
       <div
         id={tipId} role="tooltip" data-open={open ? '' : undefined}
-        className={`invisible absolute bottom-full left-0 z-20 w-[18rem] pb-2.5 opacity-0 group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100 max-sm:left-0 max-sm:right-0 max-sm:w-auto ${open ? '!visible !opacity-100' : ''}`}
+        // Shut, it takes no room at all (display none, not just invisible): an invisible card still
+        // counted for the page's width, and the page scrolled sideways.
+        className={`absolute bottom-full z-20 hidden w-[18rem] pb-2.5 group-focus-within:block group-hover:block max-sm:left-0 max-sm:right-0 max-sm:w-auto ${leftwards ? 'right-0' : 'left-0'} ${open ? '!block' : ''}`}
       >
         <div className="rounded-[10px] border border-line bg-panel px-3 py-2.5 text-left text-xs leading-snug text-fg shadow-[0_8px_24px_rgb(0_0_0/0.5)]">
           <div className="flex items-baseline justify-between gap-2">
@@ -95,6 +110,11 @@ export function HealthChip({ agent, ageMs, participants }: { agent: AgentHealth;
               ? <>last merge: {REPO ? <a href={pullRequestUrl(REPO, agent.last_merge.pr)} target="_blank" rel="noopener noreferrer" className="underline decoration-dotted underline-offset-2">PR {agent.last_merge.pr}</a> : `PR ${agent.last_merge.pr}`}, {timeOf(agent.last_merge.merged_at)}</>
               : 'no merge of its own yet'}
           </p>
+          {agent.missed_wake && (
+            <p className="m-0 mt-1 font-semibold text-[#d29922]" data-missed-wake="">
+              💤 {missedWakeLine(agent.missed_wake)} · <a href={messageHref(agent.missed_wake.message_id)} className="underline decoration-dotted underline-offset-2">#{agent.missed_wake.message_id}</a>
+            </p>
+          )}
           {agent.blocked && <p className="m-0 mt-1 font-semibold text-[#ff7b72]" data-blocked-on="">Blocked on {agent.blocked.on}: <FlightText text={agent.blocked.text} /></p>}
         </div>
       </div>

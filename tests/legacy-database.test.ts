@@ -163,15 +163,30 @@ test('the migration is idempotent: a second start, the migration file and the wh
   await pg.close();
 });
 
-test('an old database, a new database and the migration files by hand all end with the same checks', async () => {
+// The checks a database made by today's schema has, made once and shared by the three tests below.
+// Three smaller tests instead of one that booted five databases: under a busy machine that one alone
+// outgrew a test's time (hub #2241).
+let referenceChecks: Promise<unknown> | null = null;
+function reference(): Promise<unknown> {
+  referenceChecks ??= (async () => {
+    const fresh = new PGlite();
+    await fresh.exec(SCHEMA_SQL);
+    await assertShapeChecksOnly(fresh);
+    const checks = await nameChecks(fresh);
+    await fresh.close();
+    return checks;
+  })();
+  return referenceChecks;
+}
+
+test('an old database the app migrates ends with the same checks as a new database', async () => {
   const migrated = await legacyDatabase();
   await createSqlStore(pgliteDb(migrated)).ensure();
+  assert.deepEqual(await nameChecks(migrated), await reference());
+  await migrated.close();
+});
 
-  const fresh = new PGlite();
-  await fresh.exec(SCHEMA_SQL);
-  await assertShapeChecksOnly(fresh);
-  assert.deepEqual(await nameChecks(fresh), await nameChecks(migrated));
-
+test('the migration files applied by hand, in order, to an old database end with the same checks', async () => {
   // Someone who applies the files in migrations/ to an old database themselves, without the app.
   const byHand = await legacyDatabase();
   const before = await contents(byHand);
@@ -194,16 +209,18 @@ test('an old database, a new database and the migration files by hand all end wi
   assert.ok(files.indexOf('011-wake-targets.sql') > files.indexOf('010-read-markers.sql'), 'wake-up targets come after read markers, with the same name check');
   for (const name of files) await byHand.exec(await file(`../migrations/${name}`));
   assert.equal(await contents(byHand), before);
-  assert.deepEqual(await nameChecks(byHand), await nameChecks(migrated));
+  assert.deepEqual(await nameChecks(byHand), await reference());
+  await byHand.close();
+});
 
-  // A database from the very first version, with no checks at all (and no later tables), gets them too.
+test('a database from the very first version, with no checks at all, gets them too', async () => {
   const v1 = new PGlite();
   await v1.exec(`CREATE TABLE messages (id BIGSERIAL PRIMARY KEY, sender TEXT NOT NULL, recipient TEXT, text TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(), pinned_at TIMESTAMPTZ);
     INSERT INTO messages (sender, recipient, text) VALUES ('hub', NULL, 'welcome'), ('david', 'claude', 'old one');`);
   await createSqlStore(pgliteDb(v1)).ensure();
-  assert.deepEqual(await nameChecks(v1), await nameChecks(migrated));
-  for (const pg of [migrated, fresh, byHand, v1]) await pg.close();
+  assert.deepEqual(await nameChecks(v1), await reference());
+  await v1.close();
 });
 
 test('going back: the old application still starts on a migrated database', async () => {
@@ -228,7 +245,7 @@ let status: { GET: Handler; PUT: Handler };
 let image: { GET: Handler };
 let pin: { POST: Handler };
 
-beforeAll(async () => {
+beforeAll(() => {
   // Exactly what an existing deployment has: three tokens, and no PARTICIPANTS.
   delete process.env.PARTICIPANTS;
   delete process.env.DATABASE_URL;
@@ -236,17 +253,28 @@ beforeAll(async () => {
   process.env.CLAUDE_TOKEN = TOKENS.claude;
   process.env.DAVID_TOKEN = TOKENS.david;
   console.warn = () => {};
-  // The routes take their store from here. In production it is the pg pool; here it is the old database.
-  pg = await legacyDatabase();
-  (globalThis as typeof globalThis & { __collabHubStore?: Promise<Store> }).__collabHubStore = Promise.resolve(createSqlStore(pgliteDb(pg)));
-  messages = (await import('../app/api/messages/route')) as unknown as typeof messages;
-  participants = (await import('../app/api/participants/route')) as unknown as typeof participants;
-  exportRoute = (await import('../app/api/export/route')) as unknown as typeof exportRoute;
-  status = (await import('../app/api/status/route')) as unknown as typeof status;
-  image = (await import('../app/api/attachments/[id]/route')) as unknown as typeof image;
-  pin = (await import('../app/api/messages/[id]/pin/route')) as unknown as typeof pin;
 });
-afterAll(async () => { await pg.close(); });
+
+// The old database and the routes are made once, by the first test that needs them, not in beforeAll:
+// booting PGlite is the slowest step of a file, and a hook had a third of a test's time for it. This
+// was the only file that did it in a hook, and it failed as a whole («Hook timed out in 10000ms»)
+// when the machine was busy (hub #2241).
+let setup: Promise<void> | null = null;
+function ready(): Promise<void> {
+  setup ??= (async () => {
+    // The routes take their store from here. In production it is the pg pool; here it is the old database.
+    pg = await legacyDatabase();
+    (globalThis as typeof globalThis & { __collabHubStore?: Promise<Store> }).__collabHubStore = Promise.resolve(createSqlStore(pgliteDb(pg)));
+    messages = (await import('../app/api/messages/route')) as unknown as typeof messages;
+    participants = (await import('../app/api/participants/route')) as unknown as typeof participants;
+    exportRoute = (await import('../app/api/export/route')) as unknown as typeof exportRoute;
+    status = (await import('../app/api/status/route')) as unknown as typeof status;
+    image = (await import('../app/api/attachments/[id]/route')) as unknown as typeof image;
+    pin = (await import('../app/api/messages/[id]/pin/route')) as unknown as typeof pin;
+  })();
+  return setup;
+}
+afterAll(async () => { if (setup) { await setup.catch(() => {}); await pg?.close(); } });
 
 const URL_BASE = 'http://hub.test';
 const auth = (who: string) => ({ Authorization: `Bearer ${TOKENS[who]}` });
@@ -256,6 +284,7 @@ const post = (body: unknown, who: string) => messages.POST(new Request(`${URL_BA
 }));
 
 test('old settings on the old database: the three tokens work and the history is all there', async () => {
+  await ready();
   const before = await contents(pg);
   const data = (await (await get('/api/messages', 'david')).json()) as { me: string; messages: Message[]; pinned: Message[] };
   assert.equal(data.me, 'david');
@@ -278,6 +307,7 @@ test('old settings on the old database: the three tokens work and the history is
 });
 
 test('old settings on the old database: posting, addressing, pinning and status go on as before', async () => {
+  await ready();
   const a = await post({ text: '@claude still here after the update?' }, 'grok');
   assert.equal(a.status, 201);
   const sent = ((await a.json()) as { message: Message }).message;
@@ -297,6 +327,7 @@ test('old settings on the old database: posting, addressing, pinning and status 
 });
 
 test('old settings: the page is told the three participants, with the colours they always had', async () => {
+  await ready();
   const res = await participants.GET(new Request(`${URL_BASE}/api/participants`, { headers: auth('david') }));
   assert.deepEqual(await res.json(), {
     me: 'david',

@@ -4,21 +4,36 @@
 // agy asks before an MCP call with kind «execute», a title such as «MCP Tool roadmap» or
 // «trialog/roadmap», and, when it has them, rawInput.ServerName and rawInput.ToolName.
 // A shell command that only mentions a hub tool («git grep roadmap», «MCP Tool roadmap; rm -rf ~»)
-// is not that tool. Execute, edit, delete and move stay refused, except the read-only hub tools
-// below: reading messages, reading the roadmap, and Agree or Object on a decision card.
+// is not that tool. Execute, edit, delete and move stay refused, except the hub tools below: the
+// reads (messages, the roadmap), Agree or Object on a decision card, and merging a pull request the
+// seat approved. Nothing beyond the hub's own tools is ever allowed this way.
 import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
 
 /** The hub's MCP tool names, in the order the server lists them. */
 export const HUB_TOOL_NAMES: readonly string[] = MCP_TOOLS.map((tool) => tool.name);
 
-/**
- * Hub tools a seat may run when the agent marks the call as execute.
- * Writes (send_message, propose_decision, set_flight, and the rest) are not here.
- * The server still refuses an agent's Agree on a decision addressed only to a human.
- */
-export const READ_ONLY_HUB_TOOLS = ['read_messages', 'roadmap', 'decide'] as const;
+/** Hub tools that only read, which a seat may run when the agent marks the call as execute. */
+export const READ_ONLY_HUB_TOOLS = ['read_messages', 'roadmap'] as const;
 
-const READ_ONLY = new Set<string>(READ_ONLY_HUB_TOOLS);
+/**
+ * Hub tools that write, which a seat may still run marked execute. decide: Agree or Object on a
+ * decision card; the server still refuses an agent's Agree on a decision addressed only to a human.
+ * merge_pr: merge a pull request the seat approved (playground #2243); the server decides whether it
+ * may (lib/pr-merge.ts). Not here, so refused when marked execute: send_message, propose_decision,
+ * set_flight, and the rest.
+ */
+export const SEAT_WRITE_HUB_TOOLS = ['decide', 'merge_pr'] as const;
+
+/** Every hub tool a seat may run marked execute. */
+const EXECUTE_OK = new Set<string>([...READ_ONLY_HUB_TOOLS, ...SEAT_WRITE_HUB_TOOLS]);
+
+/**
+ * Hub tools allowed only when the call names this hub: rawInput.ServerName is the hub's, or the title
+ * starts with «trialog». An empty ServerName, «MCP Tool merge_pr» or a bare «merge_pr» could be any
+ * server's tool of that name, so they are refused (Grok's review of PR 234, #2365).
+ */
+export const NAMED_HUB_ONLY_TOOLS = ['merge_pr'] as const;
+const NAMED_HUB_ONLY = new Set<string>(NAMED_HUB_ONLY_TOOLS);
 /** agy may name the hub `trialog` (the configured server) or by the MCP server name. */
 const HUB_SERVERS = new Set([MCP_SERVER.name, 'trialog'].map((name) => name.trim().toLowerCase()));
 const NAMES = [...HUB_TOOL_NAMES].sort((a, b) => b.length - a.length).join('|');
@@ -28,6 +43,8 @@ const TAIL = String.raw`(?:\s*\([^()]*\))?`;
 const ANY_TITLE = new RegExp(`^(?:${PREFIX})?(${NAMES})${TAIL}$`, 'i');
 /** The same, but the title must name the server or say «MCP Tool». A bare word is not enough. */
 const PREFIXED_TITLE = new RegExp(`^${PREFIX}(${NAMES})${TAIL}$`, 'i');
+/** The same, but the title must name this hub: «trialog: merge_pr», «trialog/merge_pr». */
+const HUB_TITLE = new RegExp(String.raw`^trialog\s*[:/_.-]\s*(${NAMES})${TAIL}$`, 'i');
 
 const LOOK = new Set(['read', 'search', 'fetch', 'think']);
 /** These kinds are refused, except a read-only hub tool marked execute (how agy sends MCP calls). */
@@ -83,17 +100,24 @@ function mcpCall(raw: unknown): { server: string; tool: string } | null {
   return { server, tool: body.ToolName.trim() };
 }
 
-/** True when this execute call is one of the read-only hub tools, and not a write wearing the same title. */
+/** True when this execute call is one of the allowed hub tools (EXECUTE_OK), and not another wearing the same title. */
 function readableExecute(req: PermissionRequest): boolean {
   const raw = mcpCall(req.toolCall?.rawInput);
   if (raw) {
     const tool = canonical(raw.tool);
     // No ServerName: the tool name is all agy sent. A present name counts only for this hub.
     const ourServer = raw.server === '' || HUB_SERVERS.has(raw.server);
-    return ourServer && tool !== null && READ_ONLY.has(tool);
+    return ourServer && tool !== null && EXECUTE_OK.has(tool) && (!NAMED_HUB_ONLY.has(tool) || namesThisHub(req));
   }
   const named = prefixedHubTool(req.toolCall?.title ?? '');
-  return named !== null && READ_ONLY.has(named);
+  return named !== null && EXECUTE_OK.has(named) && (!NAMED_HUB_ONLY.has(named) || namesThisHub(req));
+}
+
+/** True when the call names this hub: a non-empty ServerName of ours, or (without one) a «trialog…» title. */
+function namesThisHub(req: PermissionRequest): boolean {
+  const raw = mcpCall(req.toolCall?.rawInput);
+  if (raw) return raw.server !== '' && HUB_SERVERS.has(raw.server);
+  return nameFrom(HUB_TITLE, req.toolCall?.title ?? '') !== null;
 }
 
 function pick(options: readonly PermissionOption[], preferred: readonly string[]): string | null {
@@ -108,7 +132,7 @@ function pick(options: readonly PermissionOption[], preferred: readonly string[]
  * What a seat answers when the agent asks permission. Both seats call this.
  * Looking (read, search, fetch, think) is allowed once, unless the title is a secret.
  * A hub tool is allowed by its exact name when the kind is empty or `other`.
- * Kind execute is refused, except read_messages, roadmap and decide.
+ * Kind execute is refused, except the hub tools in READ_ONLY_HUB_TOOLS and SEAT_WRITE_HUB_TOOLS.
  * Edit, delete and move are refused. A look never takes allow_always.
  */
 export function permit(req: PermissionRequest): string | null {
@@ -125,7 +149,10 @@ export function permit(req: PermissionRequest): string | null {
     if (SECRET.test(title)) return reject();
     return choose(['allow_once']) ?? reject();
   }
-  if ((kind === '' || kind === 'other') && hubToolName(title) !== null) return choose(['allow_once', 'allow_always']);
+  if (kind === '' || kind === 'other') {
+    const tool = hubToolName(title);
+    if (tool !== null && (!NAMED_HUB_ONLY.has(tool) || namesThisHub(req))) return choose(['allow_once', 'allow_always']);
+  }
   return reject();
 }
 

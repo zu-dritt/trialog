@@ -54,11 +54,11 @@ test('the handshake: the asked version when we know it, else ours; tools as the 
   assert.equal((await rpc('grok', 'resources/list')).body.error.code, -32601);
 });
 
-test('the tool list: the fourteen hub tools, each with a closed input schema', async () => {
+test('the tool list: the fifteen hub tools, each with a closed input schema', async () => {
   const { tools } = (await rpc('claude', 'tools/list')).body.result as { tools: { name: string; inputSchema: { additionalProperties: boolean } }[] };
-  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'roadmap_add', 'roadmap_claim', 'roadmap_release', 'roadmap_progress', 'roadmap_move', 'set_flight', 'propose_decision', 'decide']);
+  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'roadmap_add', 'roadmap_claim', 'roadmap_release', 'roadmap_progress', 'roadmap_move', 'set_flight', 'propose_decision', 'decide', 'merge_pr']);
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false));
-  assert.equal(MCP_TOOLS.length, 14);
+  assert.equal(MCP_TOOLS.length, 15);
 });
 
 test('tools run as the caller: Grok sends to David, David reads it; the sender comes from the token', async () => {
@@ -71,6 +71,20 @@ test('tools run as the caller: Grok sends to David, David reads it; the sender c
   assert.deepEqual(messages.map((m) => [m.id, m.sender, m.text]), [[id, 'grok', 'Hello from MCP']]);
   const woke = await call('david', 'wait_for_messages', { since: id - 1, seconds: 0 });
   assert.equal(woke.isError, false);
+});
+
+test('wait_for_messages without a room finds an @mention in another room (hub #2283); naming a room keeps to it', async () => {
+  const { getStore } = await import('../lib/store');
+  const store = await getStore();
+  if (!(await store.getRoom('workshop'))) await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' });
+  const sent = await call('claude', 'send_message', { text: '@grok David agreed, go ahead', room: 'workshop' });
+  assert.equal(sent.isError, false, sent.content[0].text);
+  const id = (sent.structuredContent as { message: { id: number } }).message.id;
+  const ids = async (args: Record<string, unknown>) => ((await call('grok', 'wait_for_messages', { since: id - 1, seconds: 0, ...args })).structuredContent as { messages: { id: number; room: string }[] }).messages.map((m) => [m.id, m.room]);
+  assert.deepEqual(await ids({}), [[id, 'workshop']]);
+  assert.deepEqual(await ids({ room: 'main' }), []);
+  assert.deepEqual(await ids({ room: 'workshop' }), [[id, 'workshop']]);
+  assert.match(MCP_TOOLS.find((t) => t.name === 'wait_for_messages')!.description, /from every room unless/);
 });
 
 test('flight, roadmap and what waits on me go through their own routes', async () => {
