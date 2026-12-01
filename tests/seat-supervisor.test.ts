@@ -1,9 +1,10 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseConfig, seatEnvironment, type SupervisorConfig } from '../connectors/supervisor/config.ts';
+import { loadEnvFile, parseConfig, parseEnvFile, seatEnvironment, type SupervisorConfig } from '../connectors/supervisor/config.ts';
 import { Ledger, take, today } from '../connectors/supervisor/ledger.ts';
+import { jobFromEvents } from '../connectors/supervisor/page.ts';
 import { Supervisor } from '../connectors/supervisor/supervisor.ts';
 
 const STANDIN = resolve('tests/fixtures/supervisor-seat-standin.mjs');
@@ -63,6 +64,8 @@ describe('seat supervisor config', () => {
       GROK_HUB_TOKEN_FILE: '/Users/seat/tokens/google-desk-1',
       GROK_AGENT: 'agy --model gemini-4-neon-medium acp',
       GROK_WAKE: 'addressed',
+      GROK_HUB_TOOLS: 'off',
+      GROK_AGENT_CWD: '/Users/seat/trialog',
       GROK_ROOMS: 'workshop',
       GROK_RUNS_PER_DAY: '20',
       GROK_CONSOLE_PORT: '4548',
@@ -70,6 +73,24 @@ describe('seat supervisor config', () => {
       GROK_BUDGET_URL: 'http://127.0.0.1:4550/budget',
       GROK_BUDGET_KEY_FILE: '/Users/seat/.trialog-seats/budget.key',
     });
+  });
+});
+
+describe('seat supervisor env file and desk tools (Google, #2447)', () => {
+  it('passes the env file to seats, never over GROK_* settings, and turns MCP off for desks only', () => {
+    expect(parseEnvFile('# vertex\nexport GOOGLE_CLOUD_PROJECT="p-1"\nCLOUDSDK_CORE_ACCOUNT=\'a\'\nGROK_WAKE=all\nbad line\nlower=x\n'))
+      .toEqual({ GOOGLE_CLOUD_PROJECT: 'p-1', CLOUDSDK_CORE_ACCOUNT: 'a' });
+    const c = example() as Record<string, any>;
+    c.envFile = '/Users/seat/agy.env';
+    const cfg = parseConfig(c);
+    expect(cfg.seats.map((s) => s.hubTools)).toEqual([true, false]);
+    const extra = loadEnvFile(cfg, () => 'GOOGLE_CLOUD_PROJECT=p-1\nGROK_HUB_TOOLS=on\n');
+    const desk = seatEnvironment(cfg, cfg.seats[1], { HOME: '/h', TMPDIR: '/t' }, extra);
+    expect(desk).toMatchObject({ GOOGLE_CLOUD_PROJECT: 'p-1', GROK_HUB_TOOLS: 'off', TMPDIR: '/t' });
+    expect(seatEnvironment(cfg, cfg.seats[0], {}, extra).GROK_HUB_TOOLS).toBe('on');
+    expect(() => loadEnvFile(cfg, () => { throw new Error('ENOENT secret-ish'); })).toThrow('Could not read envFile.');
+    c.seats[1].hubTools = 'yes';
+    expect(() => parseConfig(c)).toThrow(/hubTools/);
   });
 });
 
@@ -112,10 +133,11 @@ describe('the supervisor, with stand-in seats', () => {
       stateDir: dir,
       port: 0,
       agent: 'agy',
+      envFile: null,
       shared: { runsPerDay: cap, chfPerRun: 1 },
       seats: [
-        { name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main'], consolePort: 4601 },
-        { name: 'google-desk-1', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'addressed', rooms: ['crash'], consolePort: 4602 },
+        { name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main'], consolePort: 4601, hubTools: true },
+        { name: 'google-desk-1', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'addressed', rooms: ['crash'], consolePort: 4602, hubTools: false },
       ],
     };
   }
@@ -155,5 +177,72 @@ describe('the supervisor, with stand-in seats', () => {
     expect(await over.json()).toEqual({ used: 2, cap: 2 });
     expect(sup.status()).toMatchObject({ used: 2, cap: 2, chf: 2 });
     expect(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).used).toEqual({ google: 1, 'google-desk-1': 1 });
+  });
+
+  it('retries a seat whose program cannot start, and answers 500 when the ledger cannot be written (Grok, #2446)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'supervisor-'));
+    mkdirSync(join(dir, 'ledger.json'));
+    sup = new Supervisor(config(dir, 5), { seatCommand: () => ({ command: join(dir, 'no-such-program'), args: [] }) });
+    await sup.start();
+    await until(() => sup!.status().seats[0].restarts >= 2);
+    const key = readFileSync(join(dir, 'budget.key'), 'utf8').trim();
+    const res = await fetch(sup.budgetUrl, { method: 'POST', headers: { 'X-Budget-Key': key }, body: JSON.stringify({ seat: 'google' }) });
+    expect(res.status).toBe(500);
+    expect((await fetch(sup.budgetUrl, { method: 'POST', headers: { 'X-Budget-Key': 'x' }, body: '{}' })).status).toBe(403);
+  });
+
+  it('serves the page only with its key, shows the job, and stops and cancels from it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'supervisor-'));
+    sup = new Supervisor(config(dir, 5), { seatCommand: () => ({ command: process.execPath, args: [STANDIN] }) });
+    await sup.start();
+    const pageUrl = readFileSync(join(dir, 'page.url'), 'utf8').trim();
+    expect(pageUrl).toBe(sup.pageUrl);
+    const pageKey = new URL(pageUrl).searchParams.get('k')!;
+    const budgetKey = readFileSync(join(dir, 'budget.key'), 'utf8').trim();
+    const base = `http://127.0.0.1:${sup.port}`;
+    expect((await fetch(`${base}/`)).status).toBe(403);
+    const page = await fetch(pageUrl);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(await page.text()).toContain('Seats on this Mac');
+    expect((await fetch(`${base}/status`)).status).toBe(403);
+    // The seats' budget key does not open the page.
+    expect((await fetch(`${base}/status`, { headers: { 'X-Page-Key': budgetKey } })).status).toBe(403);
+    const status = async () => (await fetch(`${base}/status`, { headers: { 'X-Page-Key': pageKey } })).json();
+    const seat = async (name: string) => ((await status()).seats as { name: string; state: string; job: { ids: number[] | null; lastIds: number[] | null } }[]).find((s) => s.name === name)!;
+    await until(() => sup!.status().seats[0].consoleUrl !== null);
+    appendFileSync(join(dir, 'seats', 'google', 'events.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), kind: 'turn', ids: [2399] })}\n`);
+    expect((await seat('google')).job.ids).toEqual([2399]);
+    const post = (path: string) => fetch(`${base}${path}`, { method: 'POST', headers: { 'X-Page-Key': pageKey } });
+    expect(await (await post('/seats/google/cancel')).json()).toEqual({ ok: true });
+    expect((await seat('google')).job).toMatchObject({ ids: null, lastIds: [2399] });
+    expect((await post('/seats/nobody/stop')).status).toBe(404);
+    expect((await post('/seats/google/explode')).status).toBe(404);
+    expect(await (await post('/seats/google/stop')).json()).toEqual({ ok: true });
+    expect((await seat('google')).state).toBe('stopped');
+  });
+});
+
+describe('job now, from a seat log', () => {
+  it('shows the open turn, the last finished one, and forgets a turn cut by a restart', () => {
+    const line = (kind: string, ids?: number[], at = '2026-11-30T12:00:00Z') => JSON.stringify({ at, kind, ids });
+    expect(jobFromEvents('')).toEqual({ ids: null, since: null, lastIds: null, lastAt: null });
+    expect(jobFromEvents([line('turn', [1]), line('done', [1], '2026-11-30T12:01:00Z'), line('turn', [2, 3])].join('\n')))
+      .toEqual({ ids: [2, 3], since: '2026-11-30T12:00:00Z', lastIds: [1], lastAt: '2026-11-30T12:01:00Z' });
+    expect(jobFromEvents([line('turn', [4]), 'not json', line('up')].join('\n')).ids).toBeNull();
+  });
+});
+
+
+describe('the launchd example', () => {
+  it('runs the supervisor as trialoggoogle from a durable path, kept alive, with a private umask', () => {
+    const plist = readFileSync('connectors/supervisor/dev.trialog.seats.plist', 'utf8');
+    expect(plist).toContain('<key>Label</key><string>dev.trialog.seats</string>');
+    expect(plist).toContain('<key>UserName</key><string>trialoggoogle</string>');
+    expect(plist).toContain('<key>KeepAlive</key><true/>');
+    expect(plist).toContain('<key>Umask</key><integer>63</integer>');
+    expect(plist).toContain('/Users/trialoggoogle/.trialog-seats/seats.json');
+    expect(plist).not.toMatch(/\/tmp\//);
+    expect(plist).not.toMatch(/TOKEN/);
   });
 });

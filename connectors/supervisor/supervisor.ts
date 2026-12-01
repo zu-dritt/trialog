@@ -8,12 +8,14 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { retryDelay } from '../grok/decide.ts';
-import { budgetKeyFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
+import { budgetKeyFile, loadEnvFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
 import { Ledger, total } from './ledger.ts';
+import { PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
 
 /** A seat that stayed up this long starts its back-off again from 1 s. */
 export const HEALTHY_MS = 60_000;
-export const STOP_GRACE_MS = 5_000;
+/** Longer than the seat's own 5 s grace for its agy, so the seat can stop agy before it is killed (Google, #2447). */
+export const STOP_GRACE_MS = 10_000;
 
 export type SeatState = 'starting' | 'up' | 'restarting' | 'stopped';
 
@@ -28,6 +30,7 @@ export interface SeatStatus {
   runsPerDay: number;
   /** The seat's own console, from its start line. It carries that console's key. */
   consoleUrl: string | null;
+  job: JobNow;
 }
 
 export interface SupervisorOptions {
@@ -61,10 +64,13 @@ export class Supervisor {
   readonly cfg: SupervisorConfig;
   readonly ledger: Ledger;
   private readonly key = randomBytes(24).toString('hex');
+  /** The page's own key, so a seat holding the budget key cannot stop another seat. */
+  private readonly pageKey = randomBytes(24).toString('hex');
   private readonly seats = new Map<string, Seat>();
   private readonly opts: SupervisorOptions;
   private server: Server | null = null;
   private stopped = false;
+  private extraEnv: Record<string, string> = {};
 
   constructor(cfg: SupervisorConfig, opts: SupervisorOptions = {}) {
     this.cfg = cfg;
@@ -82,19 +88,32 @@ export class Supervisor {
     return `http://127.0.0.1:${this.port}/budget`;
   }
 
+  /** The page address, with its key. Written to <stateDir>/page.url (mode 600), never logged. */
+  get pageUrl(): string {
+    return `http://127.0.0.1:${this.port}/?k=${this.pageKey}`;
+  }
+
   get port(): number {
     const address = this.server?.address();
     return address && typeof address === 'object' ? address.port : this.cfg.port;
   }
 
   async start(): Promise<void> {
+    this.extraEnv = loadEnvFile(this.cfg);
     mkdirSync(this.cfg.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(budgetKeyFile(this.cfg), `${this.key}\n`, { mode: 0o600 });
-    this.server = createServer((req, res) => void this.handle(req, res));
+    this.server = createServer((req, res) => {
+      // A throw (a full disk on the ledger) answers 500, so the seat fails closed and this process stays up (Grok, #2446).
+      this.handle(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":"supervisor error"}');
+        else res.end();
+      });
+    });
     await new Promise<void>((resolve, reject) => {
       this.server!.once('error', reject);
       this.server!.listen(this.cfg.port, '127.0.0.1', () => resolve());
     });
+    writeFileSync(join(this.cfg.stateDir, 'page.url'), `${this.pageUrl}\n`, { mode: 0o600 });
     for (const seat of this.seats.values()) this.launch(seat);
   }
 
@@ -144,6 +163,7 @@ export class Supervisor {
         runsToday: count.used[s.cfg.name] ?? 0,
         runsPerDay: s.cfg.runsPerDay,
         consoleUrl: s.consoleUrl,
+        job: jobFromEvents(tail(join(seatDir(this.cfg, s.cfg), 'events.jsonl'))),
       })),
     };
   }
@@ -162,9 +182,9 @@ export class Supervisor {
   private launch(seat: Seat): void {
     if (this.stopped || seat.held) return;
     const dir = seatDir(this.cfg, seat.cfg);
-    mkdirSync(join(dir, 'work'), { recursive: true, mode: 0o700 });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     const { command, args } = this.opts.seatCommand?.(this.cfg) ?? { command: process.execPath, args: [join(this.cfg.checkout, 'connectors/grok/main.ts')] };
-    const env = seatEnvironment(this.cfg, seat.cfg, this.opts.env ?? process.env);
+    const env = seatEnvironment(this.cfg, seat.cfg, this.opts.env ?? process.env, this.extraEnv);
     env.GROK_BUDGET_URL = this.budgetUrl;
     seat.state = 'starting';
     seat.since = new Date();
@@ -184,8 +204,8 @@ export class Supervisor {
     child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
       for (const line of chunk.split('\n').filter(Boolean)) this.log(seat, `err ${line}`);
     });
-    child.on('error', (e: Error) => this.log(seat, `could not start: ${e.message}`));
-    child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+    // A program that cannot start emits 'error' and may never emit 'exit': treat either as the end, once (Grok, #2446).
+    const ended = (code: number | string | null, signal: NodeJS.Signals | null) => {
       if (seat.child !== child) return;
       seat.child = null;
       this.log(seat, `exit ${code ?? signal}`);
@@ -202,7 +222,12 @@ export class Supervisor {
         seat.timer = null;
         this.launch(seat);
       }, retryDelay(seat.failures));
+    };
+    child.on('error', (e: Error) => {
+      this.log(seat, `could not start: ${e.message}`);
+      ended('error', null);
     });
+    child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => ended(code, signal));
   }
 
   private async halt(seat: Seat): Promise<void> {
@@ -231,7 +256,8 @@ export class Supervisor {
     const json = (status: number, body: unknown): void => {
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
     };
-    if (req.method !== 'POST' || url.pathname !== '/budget') return json(404, { error: 'not found' });
+    if (url.pathname !== '/budget') return this.page(req, res, url, json);
+    if (req.method !== 'POST') return json(404, { error: 'not found' });
     const key = req.headers['x-budget-key'];
     if (typeof key !== 'string' || !same(key, this.key)) return json(403, { error: 'needs the X-Budget-Key header' });
     let raw = '';
@@ -249,5 +275,48 @@ export class Supervisor {
     const answer = this.ledger.take(seatName);
     if (answer.ok) return json(200, { ok: true, used: answer.used, cap: answer.cap });
     return json(429, { used: answer.used, cap: answer.cap });
+  }
+
+  // ── page ────────────────────────────────────────────────────────────────────────────────────
+
+  private async page(req: IncomingMessage, res: ServerResponse, url: URL, json: (status: number, body: unknown) => void): Promise<void> {
+    if (req.method === 'GET' && url.pathname === '/') {
+      if (!same(url.searchParams.get('k') ?? '', this.pageKey)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Open the address in page.url (it carries the key).');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+      }).end(PAGE);
+      return;
+    }
+    const key = req.headers['x-page-key'];
+    if (typeof key !== 'string' || !same(key, this.pageKey)) return json(403, { error: 'needs the X-Page-Key header' });
+    if (req.method === 'GET' && url.pathname === '/status') return json(200, this.status());
+    const action = /^\/seats\/([a-z][a-z0-9-]{0,23})\/(stop|restart|cancel)$/.exec(url.pathname);
+    if (req.method !== 'POST' || !action) return json(404, { error: 'not found' });
+    const [, name, what] = action;
+    if (!this.seats.has(name)) return json(404, { error: 'no such seat' });
+    if (what === 'stop') return json(200, { ok: await this.stopSeat(name) });
+    if (what === 'restart') return json(200, { ok: await this.restartSeat(name) });
+    return json(200, { ok: await this.cancelTurn(name) });
+  }
+
+  /** Asks the seat's own console to cancel its turn, with that console's key. */
+  async cancelTurn(name: string): Promise<boolean> {
+    const consoleUrl = this.seats.get(name)?.consoleUrl;
+    if (!consoleUrl) return false;
+    const target = new URL(consoleUrl);
+    const consoleKey = target.searchParams.get('k') ?? '';
+    try {
+      const res = await fetch(`http://127.0.0.1:${target.port}/cancel`, { method: 'POST', headers: { 'X-Console-Key': consoleKey }, body: '' });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 }

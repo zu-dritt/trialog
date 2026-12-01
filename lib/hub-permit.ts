@@ -5,22 +5,26 @@
 // «trialog/roadmap», and, when it has them, rawInput.ServerName and rawInput.ToolName.
 // A shell command that only mentions a hub tool («git grep roadmap», «MCP Tool roadmap; rm -rf ~»)
 // is not that tool. Execute, edit, delete and move stay refused, except the hub tools below: the
-// reads (messages, the roadmap), Agree or Object on a decision card, and merging a pull request the
-// seat approved. Nothing beyond the hub's own tools is ever allowed this way.
+// reads (messages, their images, what waits on you, the roadmap, a pull request), Agree or Object on
+// a decision card, and merging a pull request the seat approved. Nothing beyond the hub's own tools
+// is ever allowed this way.
 import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
 
 /** The hub's MCP tool names, in the order the server lists them. */
 export const HUB_TOOL_NAMES: readonly string[] = MCP_TOOLS.map((tool) => tool.name);
 
-/** Hub tools that only read, which a seat may run when the agent marks the call as execute. */
-export const READ_ONLY_HUB_TOOLS = ['read_messages', 'roadmap'] as const;
+/**
+ * Hub tools that only read, which a seat may run when the agent marks the call as execute (agy marks
+ * every MCP call so, hub #2212, #2215).
+ */
+export const READ_ONLY_HUB_TOOLS = ['read_messages', 'get_attachment', 'what_waits_on_me', 'roadmap', 'pull_request'] as const;
 
 /**
  * Hub tools that write, which a seat may still run marked execute. decide: Agree or Object on a
  * decision card; the server still refuses an agent's Agree on a decision addressed only to a human.
  * merge_pr: merge a pull request the seat approved (playground #2243); the server decides whether it
  * may (lib/pr-merge.ts). Not here, so refused when marked execute: send_message, propose_decision,
- * set_flight, and the rest.
+ * set_flight, wait_for_messages, and the rest.
  */
 export const SEAT_WRITE_HUB_TOOLS = ['decide', 'merge_pr'] as const;
 
