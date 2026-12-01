@@ -804,6 +804,63 @@ test('the workflow hands each seat token secret to the mask and deploy steps, an
     for (const l of lines) assert.equal(l.trim(), `${name}: \${{ secrets.${name} }}`);
   }
 });
+// merge_pr's GitHub token (roadmap card rm_f899adb0e13a7798): optional, passed by name only when set.
+const MERGE = 'MERGE-TOKEN-SENTINEL-github-0123456789';
+
+test('the merge token is passed by name when set, not when blank, and never on argv', async () => {
+  const deploy = (await deployModule()) as DeployModule & { MERGE_TOKEN_NAME: string; mergeTokenToPass: (env: Record<string, string>) => string[] };
+  assert.equal(deploy.MERGE_TOKEN_NAME, 'TRIALOG_GITHUB_MERGE_TOKEN');
+  assert.deepEqual(deploy.mergeTokenToPass({ TRIALOG_GITHUB_MERGE_TOKEN: MERGE }), ['TRIALOG_GITHUB_MERGE_TOKEN']);
+  assert.deepEqual(deploy.mergeTokenToPass({ TRIALOG_GITHUB_MERGE_TOKEN: '  ' }), []);
+  assert.deepEqual(deploy.mergeTokenToPass({}), []);
+
+  const printed = run(['print-deploy-args'], { input: JSON.stringify({ sha: SHA, message: SUBJECT }), env: { PARTICIPANTS: ROSTER, TRIALOG_GITHUB_MERGE_TOKEN: MERGE } });
+  assert.equal(printed.status, 0, printed.text);
+  const args = JSON.parse(printed.stdout) as string[];
+  assert.ok(args.some((a, i) => a === 'TRIALOG_GITHUB_MERGE_TOKEN' && args[i - 1] === '--env'), 'passed by name');
+  assert.equal(printed.text.includes(MERGE), false, 'never the value');
+  assert.equal(args.some((a) => a.startsWith('TRIALOG_GITHUB_MERGE_TOKEN=')), false);
+  assert.ok(args.includes('TRIALOG_REPO=zu-dritt/trialog'), 'the repository is already set by the script');
+  assert.equal(args.some((a) => a.includes('MERGE_PR_AGENTS')), false, 'MERGE_PR_AGENTS stays unset: google by default');
+
+  for (const blank of [{}, { TRIALOG_GITHUB_MERGE_TOKEN: '' }] as Record<string, string>[]) {
+    const none = JSON.parse(run(['print-deploy-args'], { input: JSON.stringify({ sha: SHA, message: SUBJECT }), env: { PARTICIPANTS: ROSTER, ...blank } }).stdout) as string[];
+    assert.equal(none.includes('TRIALOG_GITHUB_MERGE_TOKEN'), false, 'absent when blank');
+  }
+  assert.throws(() => deploy.assertPreviewDeployArgs([...deploy.deployArgs({ sha: SHA, message: SUBJECT }), '--env', `TRIALOG_GITHUB_MERGE_TOKEN=${MERGE}`]), /TRIALOG_GITHUB_MERGE_TOKEN value on argv/);
+});
+
+test('the merge token is masked, redacted, logged by name only, and checked before the alias', () => {
+  const masked = run(['mask'], { env: { VERCEL_TOKEN: SECRET, PARTICIPANTS: ROSTER, TRIALOG_GITHUB_MERGE_TOKEN: MERGE } });
+  assert.equal(masked.status, 0, masked.text);
+  assert.match(masked.stdout, new RegExp(`::add-mask::${MERGE}\n`));
+  const leaked = run(['print-deploy-args'], { input: JSON.stringify({ sha: SHA, message: `note ${MERGE}` }), env: { TRIALOG_GITHUB_MERGE_TOKEN: MERGE } });
+  assert.equal(leaked.status, 1, leaked.text);
+  assert.equal(leaked.text.includes(MERGE), false, 'redacted from what the script prints');
+
+  const actionEnv = { APNS_KEY_ID: 'KEYIDVALUE1', APNS_TEAM_ID: 'TEAMIDVALUE', APNS_KEY_P8: PEM, PARTICIPANTS: ROSTER };
+  const beforeDeploy = (extra: Record<string, string>) => run(['before-deploy-verdict'], { input: JSON.stringify({ env: { ...actionEnv, ...extra }, sha: SHA, message: SUBJECT }) });
+  const set = beforeDeploy({ TRIALOG_GITHUB_MERGE_TOKEN: MERGE });
+  assert.equal(set.status, 0, set.text);
+  assert.match(set.stdout, /^merge token: from GitHub$/m);
+  assert.equal(set.text.includes(MERGE), false);
+  assert.match(beforeDeploy({}).stdout, /^merge token: none$/m);
+  assert.match(beforeDeploy({ TRIALOG_GITHUB_MERGE_TOKEN: ' ' }).stdout, /^merge token: none$/m);
+
+  const missing = preAlias({ deployment: deployment(), sha: SHA, seatTokens: ['TRIALOG_GITHUB_MERGE_TOKEN'] });
+  assert.equal(missing.status, 1, missing.text);
+  assert.match(missing.stdout, /runtime env is missing TRIALOG_GITHUB_MERGE_TOKEN/);
+  const there = preAlias({ deployment: deployment({ env: [...(deployment().env as string[]), 'TRIALOG_GITHUB_MERGE_TOKEN'] }), sha: SHA, seatTokens: ['TRIALOG_GITHUB_MERGE_TOKEN'] });
+  assert.equal(there.status, 0, there.text);
+});
+
+test('the workflow hands the merge token to the mask and deploy steps, and nowhere else', () => {
+  const workflow = readFileSync(path.resolve(root, '.github/workflows/playground-deploy.yml'), 'utf8');
+  const lines = workflow.split('\n').filter((l) => l.includes('secrets.TRIALOG_GITHUB_MERGE_TOKEN'));
+  assert.equal(lines.length, 2);
+  for (const l of lines) assert.equal(l.trim(), 'TRIALOG_GITHUB_MERGE_TOKEN: ${{ secrets.TRIALOG_GITHUB_MERGE_TOKEN }}');
+});
+
 // Tokens unique before the alias (1 Dec): the new deployment's hub is asked without a token.
 test('hub-config: the hub\'s configuration error refuses the alias; its 401 passes; anything else is logged as not checked', async () => {
   const { HUB_MISCONFIGURED, hubConfigVerdict } = (await import(/* @vite-ignore */ script)) as { HUB_MISCONFIGURED: string; hubConfigVerdict: (r: { status: number | null; body: unknown }) => { ok: boolean; line: string } };

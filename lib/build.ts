@@ -15,8 +15,14 @@ export const BUILD_ID: string = process.env.TRIALOG_BUILD_ID || 'dev';
  */
 export const VERSION: string = process.env.TRIALOG_VERSION || '';
 
-/** The pull request this build was made from, its «build» number: «51». Empty when unknown. */
+/**
+ * The build number: «285». On the Playground, the count of commits on playground, which only goes up
+ * (scripts/playground-deploy.js); elsewhere the pull request number, as before. Empty when unknown.
+ */
 export const BUILD_NUMBER: string = process.env.TRIALOG_BUILD_NUMBER || '';
+
+/** The pull request this build was made from: «190». Empty when unknown. */
+export const PR_NUMBER: string = process.env.TRIALOG_PR_NUMBER || '';
 
 /** «v0.3», «v0.3.1» → «v0.3» and «v0.3.1»; a patch of 0 is left out. */
 export function versionLabel(packageVersion: string): string {
@@ -36,9 +42,14 @@ export function pullRequestOf(commitMessage: string): string {
 }
 
 /** What the page shows under the message box: «Trialog v0.3 · build 51», or less when less is known. */
-export function buildLabel(version: string, build: string): string {
+export function buildLabel(version: string, build: string, pr = ''): string {
   if (!version) return '';
-  return `Trialog ${version}${build ? ` · build ${build}` : ''}`;
+  return `Trialog ${version}${build ? ` · build ${build}` : ''}${prLabel(build, pr)}`;
+}
+
+/** « · PR 190», when the pull request is known and isn't the build number already. */
+export function prLabel(build: string, pr: string): string {
+  return pr && pr !== build ? ` · PR ${pr}` : '';
 }
 
 /**

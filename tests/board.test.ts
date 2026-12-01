@@ -133,6 +133,9 @@ test('the report: tiles, red first, and a decision to a human that names nothing
     ],
   });
   assert.deepEqual(report.tiles, { merged_today: { count: 2, date: '2026-11-30', fetched_at: new Date(NOW).toISOString() }, live: { version: 'v0.3', build: '258' }, now_cards: 2, runs_left: [] });
+  const empty = { now: NOW, roster, repo: REPO, flights: [], statuses: [], prsDay: prsDay(), roadmap: [], health: health(), decisions: [] };
+  assert.deepEqual(boardReport({ ...empty, build: { version: 'v0.3', build: '285', pr: '190' } }).tiles.live, { version: 'v0.3', build: '285', pr: '190' }, 'the Playground: the PR beside the build');
+  assert.deepEqual(boardReport({ ...empty, build: { version: 'v0.3', build: '190', pr: '190' } }).tiles.live, { version: 'v0.3', build: '190' }, 'the live hub: the build is the PR');
   assert.deepEqual(report.items.map((i) => [i.key, i.dot, i.waits_on]), [
     ['pr-250', 'red', 'Orchestrator'],
     ['decision-dc_2', 'red', 'Orchestrator'],

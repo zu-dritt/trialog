@@ -141,7 +141,7 @@ export function parseRecipient(value: unknown, names: readonly string[]): Sender
 export const recipientHint = (names: readonly string[]): string => `"to" must be one of ${names.join(', ')} (or left out for everyone).`;
 
 export type ParsedInput =
-  | { ok: true; text: string; recipient: Sender | null; pinned: boolean; attachments: string[]; replyTo: number | null; room: string | null }
+  | { ok: true; text: string; recipient: Sender | null; pinned: boolean; attachments: string[]; replyTo: number | null; room: string | null; again: boolean }
   | { ok: false; status: number; error: string };
 
 /** What a room id that can't be one is answered with. */
@@ -217,6 +217,9 @@ export function parseMessageInput(body: unknown, names: readonly string[]): Pars
   if (replyTo === undefined) return { ok: false, status: 400, error: '"reply_to" must be the id of a message (a whole number).' };
   const room = parseRoomId((body as { room?: unknown }).room);
   if (room === undefined) return { ok: false, status: 400, error: ROOM_ID_HINT };
+  // A second reply to the same message, on purpose (lib/store.ts, ReplyOnceError).
+  const again = (body as { again?: unknown }).again;
+  if (again !== undefined && typeof again !== 'boolean') return { ok: false, status: 400, error: '"again" must be true or false.' };
   // With an image the text is optional, so a client may leave it out or send null.
   const given = (body as { text?: unknown }).text;
   const text = attachments.length && (given === undefined || given === null) ? '' : given;
@@ -233,7 +236,7 @@ export function parseMessageInput(body: unknown, names: readonly string[]): Pars
     const m = mention.exec(text);
     if (m) recipient = m[1].toLowerCase();
   }
-  return { ok: true, text, recipient, pinned: decision.test(text), attachments, replyTo, room };
+  return { ok: true, text, recipient, pinned: decision.test(text), attachments, replyTo, room, again: again === true };
 }
 
 

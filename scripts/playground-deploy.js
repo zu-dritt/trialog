@@ -12,7 +12,12 @@
 // The deploy target is always an exact SHA on origin/playground. The checkout keeps .git so
 // `git log -1` can read the subject. That subject is passed as --meta githubCommitMessage,
 // which is what Vercel copies into VERCEL_GIT_COMMIT_MESSAGE. next.config.ts reads that (or
-// git log -1) and pullRequestOf turns a squash title's «(#n)» into TRIALOG_BUILD_NUMBER.
+// git log -1) and pullRequestOf turns a squash title's «(#n)» into TRIALOG_PR_NUMBER.
+//
+// The build number is the count of commits up to the SHA (buildNumberOf), passed as the build env
+// TRIALOG_BUILD_NUMBER. It only goes up: playground is never force-pushed and every merge adds a
+// commit. The «(#n)» went backwards whenever an older pull request merged (1 Dec: «build 190 (was
+// 279)»), so it is shown beside the build as «PR n», no longer as the build.
 // The subject is not a secret; the environment secrets are, and this script never prints them.
 //
 // The hub's seat tokens (GROK_TOKEN … GOOGLE_DESK_2_TOKEN, SEAT_TOKEN_NAMES) usually come from the
@@ -20,6 +25,10 @@
 // deployment like PARTICIPANTS (runtime `--env NAME`), masked and redacted like the other secrets;
 // one not set is not passed, so the project value applies. Vercel's docs and `vercel deploy --help`
 // (CLI 68) don't say whether a deployment's `--env` wins over a project variable of the same name.
+//
+// TRIALOG_GITHUB_MERGE_TOKEN (merge_pr, lib/pr-merge.ts: an approver merges what it approved) is
+// passed the same way when the «playground» environment has it, and only then; its value is never
+// printed, only «merge token: from GitHub» or «merge token: none» (roadmap card rm_f899adb0e13a7798).
 //
 // Vercel CLI 68: `--env NAME` with no equals sign reads the value from the process environment,
 // so the PEM and the token are not command-line arguments. `--environment preview` only.
@@ -64,7 +73,10 @@ export const tokenEnvName = (name) => `${name.toUpperCase().replace(/-/g, '_')}_
  */
 export const SEAT_TOKEN_NAMES = EXPECTED_PARTICIPANTS.split(',').map((entry) => tokenEnvName(entry.split(':')[0]));
 
-const SECRET_NAMES = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', ...SEAT_TOKEN_NAMES];
+/** The GitHub token merge_pr uses on the hub (lib/pr-merge.ts). Optional: passed only when set. */
+export const MERGE_TOKEN_NAME = 'TRIALOG_GITHUB_MERGE_TOKEN';
+
+const SECRET_NAMES = ['VERCEL_TOKEN', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS', ...SEAT_TOKEN_NAMES, MERGE_TOKEN_NAME];
 const RUNTIME_NAMES = ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'PARTICIPANTS'];
 
 /** The shortest token the hub accepts (MIN_TOKEN_LENGTH in lib/participants.ts; a test keeps the two equal). */
@@ -73,6 +85,17 @@ export const MIN_TOKEN_LENGTH = 16;
 /** The seat tokens set (non-empty) in `env`, in roster order: the ones this deploy passes. Names only. */
 export function seatTokensToPass(env = process.env) {
   return SEAT_TOKEN_NAMES.filter((name) => typeof env[name] === 'string' && env[name].trim() !== '');
+}
+
+/** [MERGE_TOKEN_NAME] when `env` has it (non-empty), else []. Names only. */
+export function mergeTokenToPass(env = process.env) {
+  const value = env[MERGE_TOKEN_NAME];
+  return typeof value === 'string' && value.trim() !== '' ? [MERGE_TOKEN_NAME] : [];
+}
+
+/** Every optional secret this deploy passes by name: the seat tokens set, then the merge token if set. */
+export function optionalSecretsToPass(env = process.env) {
+  return [...seatTokensToPass(env), ...mergeTokenToPass(env)];
 }
 const GIT_NAMES = ['VERCEL_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_MESSAGE'];
 const PUBLIC_ENV = {
@@ -248,7 +271,22 @@ function driftBetween(live, target) {
   });
 }
 
-export function deployArgs({ sha, message, env = process.env }) {
+/**
+ * The Playground's build number: how many commits lead up to `sha` (`git rev-list --count`), «285».
+ * Each merge into playground adds at least one commit and playground is never force-pushed, so a
+ * newer playground commit always has a larger number; a rollback names an older commit and gets its
+ * older, smaller number, which is what it is. Empty when git can't count or the checkout is shallow
+ * (a shallow history would count too few, and the build would seem to go back); run() refuses then.
+ */
+export function buildNumberOf(sha, run = git) {
+  const shallow = run(['rev-parse', '--is-shallow-repository']);
+  if (shallow.status !== 0 || String(shallow.stdout).trim() !== 'false') return '';
+  const counted = run(['rev-list', '--count', sha]);
+  const n = counted.status === 0 ? String(counted.stdout).trim() : '';
+  return /^[1-9]\d{0,6}$/.test(n) ? n : '';
+}
+
+export function deployArgs({ sha, message, build = '', env = process.env }) {
   const args = [
     'deploy', '--yes', '--scope', SCOPE, '--environment', 'preview',
     '--meta', 'githubCommitRef=playground',
@@ -261,10 +299,12 @@ export function deployArgs({ sha, message, env = process.env }) {
   for (const [key, value] of Object.entries(PUBLIC_ENV)) {
     args.push('--build-env', `${key}=${value}`, '--env', `${key}=${value}`);
   }
+  // Written into the code at build time (next.config.ts), so a build env is enough.
+  if (/^[1-9]\d{0,6}$/.test(String(build))) args.push('--build-env', `TRIALOG_BUILD_NUMBER=${build}`);
   for (const name of RUNTIME_NAMES) args.push('--env', name);
   // A seat token is passed only when GitHub has it, by name: `--env NAME` reads the value from this
   // process, so it is never an argument.
-  for (const name of seatTokensToPass(env)) args.push('--env', name);
+  for (const name of optionalSecretsToPass(env)) args.push('--env', name);
   return args;
 }
 
@@ -275,7 +315,7 @@ export function assertPreviewDeployArgs(args, secrets = []) {
   if (args[environmentAt + 1] !== 'preview') problems.push('environment');
   if (args.includes('--token')) problems.push('token flag');
   if (args.some((arg) => arg.includes('REFEREE'))) problems.push('referee');
-  for (const name of [...RUNTIME_NAMES, ...SEAT_TOKEN_NAMES, 'VERCEL_TOKEN']) {
+  for (const name of [...RUNTIME_NAMES, ...SEAT_TOKEN_NAMES, MERGE_TOKEN_NAME, 'VERCEL_TOKEN']) {
     if (args.some((arg) => arg.startsWith(`${name}=`))) problems.push(`${name} value on argv`);
   }
   for (const key of ['githubCommitRef=playground', 'githubCommitOrg=zu-dritt', 'githubCommitRepo=trialog']) {
@@ -441,6 +481,7 @@ export function actionEnvVerdict(env) {
   // here, before a deploy that would answer 500 for every request.
   const passed = seatTokensToPass(source);
   lines.push(`seat tokens: ${passed.length ? `${passed.join(', ')} from GitHub` : 'none from GitHub'}; the rest from the Vercel project`);
+  lines.push(`merge token: ${mergeTokenToPass(source).length ? 'from GitHub' : 'none'}`);
   const short = passed.find((name) => source[name].length < MIN_TOKEN_LENGTH);
   if (short) return fail(`${short} is shorter than ${MIN_TOKEN_LENGTH} characters`);
   return { ok: true, reason: 'action env', lines };
@@ -736,7 +777,10 @@ async function run() {
   process.env.VERCEL_ORG_ID = ORG_ID;
   process.env.VERCEL_PROJECT_ID = PROJECT_ID;
 
-  const args = deployArgs({ sha, message: subject });
+  const build = buildNumberOf(sha);
+  if (!build) refuse('refusing: git cannot count the commits up to the SHA (a shallow checkout?), so the build number is unknown');
+  console.log(`build: ${build}`);
+  const args = deployArgs({ sha, message: subject, build });
   assertPreviewDeployArgs(args, secretValues());
   console.log('vercel: deploying preview');
   const deployed = await runVercel(args);
@@ -759,7 +803,7 @@ async function run() {
   if (!deploymentUrl) refuse('vercel: deployment URL is not a preview host; not moving the alias');
   console.log(`vercel: deployment ${deployment.id} is Ready`);
 
-  const verdict = preAliasVerdict({ deployment, sha, seatTokens: seatTokensToPass() });
+  const verdict = preAliasVerdict({ deployment, sha, seatTokens: optionalSecretsToPass() });
   for (const line of verdict.lines) console.log(line);
   if (!verdict.ok) refuse('pre-alias checks failed; the Playground alias was not moved');
   const hubConfig = await probeHubConfig(deploymentUrl);
@@ -805,7 +849,7 @@ async function command(name) {
     if (shape) refuse(shape);
     const gitNames = gitNamesVerdict(sha, input.message);
     if (!gitNames.ok) refuse(`refusing: ${gitNames.reason}`);
-    const args = deployArgs({ sha, message: input.message });
+    const args = deployArgs({ sha, message: input.message, build: input.build });
     assertPreviewDeployArgs(args, secretValues());
     console.log(JSON.stringify(args));
     return 0;
@@ -914,7 +958,7 @@ async function command(name) {
   }
   if (name === 'pre-alias-verdict') {
     const input = parseJson(await readStdin());
-    const seatTokens = Array.isArray(input.seatTokens) ? input.seatTokens.filter((name) => SEAT_TOKEN_NAMES.includes(name)) : [];
+    const seatTokens = Array.isArray(input.seatTokens) ? input.seatTokens.filter((name) => SEAT_TOKEN_NAMES.includes(name) || name === MERGE_TOKEN_NAME) : [];
     const verdict = preAliasVerdict({ deployment: input.deployment, sha: normalizeSha(input.sha), seatTokens });
     for (const line of verdict.lines) console.log(line);
     return verdict.ok ? 0 : 1;

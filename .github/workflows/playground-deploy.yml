@@ -84,6 +84,8 @@ jobs:
           GROK_DESK_2_TOKEN: ${{ secrets.GROK_DESK_2_TOKEN }}
           GOOGLE_DESK_1_TOKEN: ${{ secrets.GOOGLE_DESK_1_TOKEN }}
           GOOGLE_DESK_2_TOKEN: ${{ secrets.GOOGLE_DESK_2_TOKEN }}
+          # merge_pr's GitHub token (lib/pr-merge.ts), optional: passed by name only when set here.
+          TRIALOG_GITHUB_MERGE_TOKEN: ${{ secrets.TRIALOG_GITHUB_MERGE_TOKEN }}
         run: node scripts/playground-deploy.js mask
 
       - name: Decide whether to deploy
@@ -126,4 +128,6 @@ jobs:
           GROK_DESK_2_TOKEN: ${{ secrets.GROK_DESK_2_TOKEN }}
           GOOGLE_DESK_1_TOKEN: ${{ secrets.GOOGLE_DESK_1_TOKEN }}
           GOOGLE_DESK_2_TOKEN: ${{ secrets.GOOGLE_DESK_2_TOKEN }}
+          # merge_pr's GitHub token (lib/pr-merge.ts), optional: passed by name only when set here.
+          TRIALOG_GITHUB_MERGE_TOKEN: ${{ secrets.TRIALOG_GITHUB_MERGE_TOKEN }}
         run: node scripts/playground-deploy.js run
