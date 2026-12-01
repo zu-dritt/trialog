@@ -184,6 +184,51 @@ export function parseProgress(body: unknown): { ok: true; progress: number | nul
   return { ok: true, progress: p as number | null, status };
 }
 
+/** PUT /api/roadmap/<id>/brain {"brain": "Opus 5.5 · High"}: plain text up to BRAIN_MAX characters; '' clears it. */
+export function parseBrain(body: unknown): { ok: true; brain: string } | Fail {
+  const b = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null;
+  if (!b || !('brain' in b)) return { ok: false, status: 400, error: `Body must be {"brain": "Opus 5.5 · High"} (at most ${BRAIN_MAX} characters; "" clears it).` };
+  const brain = line(b.brain, 'brain', 0, BRAIN_MAX);
+  return typeof brain === 'string' ? { ok: true, brain } : brain;
+}
+
+/** The most a cost line may say: the column is NUMERIC(12, 3), below a million (migrations/024). */
+export const COST_MAX = 999_999.999;
+
+export interface CostLine { participant: string; kind: CostKind; unit: CostUnit; amount: number | null }
+
+/**
+ * PUT /api/roadmap/<id>/costs {"participant", "kind": "estimate"|"actual", "unit", "amount"}: one cost
+ * line. The amount is 0 to COST_MAX, kept to three decimals; null removes the line.
+ */
+export function parseCost(body: unknown, names: readonly string[]): { ok: true; cost: CostLine } | Fail {
+  const b = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null;
+  const shape = `Body must be {"participant": "claude", "kind": "estimate" or "actual", "unit": one of ${COST_UNITS.join(', ')}, "amount": a number or null}.`;
+  if (!b) return { ok: false, status: 400, error: shape };
+  if (typeof b.participant !== 'string' || !names.includes(b.participant)) return { ok: false, status: 400, error: `"participant" must be one of ${names.join(', ')}.` };
+  if (b.kind !== 'estimate' && b.kind !== 'actual') return { ok: false, status: 400, error: '"kind" must be "estimate" or "actual".' };
+  if (typeof b.unit !== 'string' || !(COST_UNITS as readonly string[]).includes(b.unit)) return { ok: false, status: 400, error: `"unit" must be one of ${COST_UNITS.join(', ')} (% of a weekly plan, runs, US dollars, minutes).` };
+  if (!('amount' in b)) return { ok: false, status: 400, error: shape };
+  if (b.amount === null) return { ok: true, cost: { participant: b.participant, kind: b.kind, unit: b.unit as CostUnit, amount: null } };
+  if (typeof b.amount !== 'number' || !Number.isFinite(b.amount)) return { ok: false, status: 400, error: '"amount" must be a number, or null to remove the line.' };
+  const amount = Math.round(b.amount * 1000) / 1000;
+  if (amount < 0 || amount > COST_MAX) return { ok: false, status: 400, error: `"amount" must be from 0 to ${COST_MAX}.` };
+  return { ok: true, cost: { participant: b.participant, kind: b.kind, unit: b.unit as CostUnit, amount } };
+}
+
+/**
+ * Who may set what (Kosten pro Karte): a card's brain, its owner or a human; a cost line, a human for
+ * anyone, an agent for itself only. Null when allowed, else the reason.
+ */
+export function mayChangeBrain(me: string, human: boolean, owner: string | null): string | null {
+  if (human || owner === me) return null;
+  return owner ? `It is ${owner}'s card: only its owner or the orchestrator sets its brain.` : 'Only the card\'s owner or the orchestrator sets its brain: claim the card first.';
+}
+export function mayChangeCost(me: string, human: boolean, participant: string): string | null {
+  if (human || participant === me) return null;
+  return `Agents set only their own cost lines: ${me}, not ${participant}.`;
+}
+
 /** Where «Next» is cut by what we likely still finish today, and the numbers behind it. */
 export interface TodayLine {
   /** How many cards at the top of «Next» are likely done today. */
