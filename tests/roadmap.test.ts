@@ -557,7 +557,8 @@ async function picksLeaveRules(store: Store) {
   assert.equal((await store.listRoadmapPicks()).length, 1);
 }
 
-async function brainAndCostRules(store: Store) {
+/** The card's id, deleted at the end, so a caller can look for what was left of it. */
+async function brainAndCostRules(store: Store): Promise<string> {
   const card = (await store.addRoadmapItem({ column: 'next', title: 'Cost me', note: '', owner: null, by: 'david' }))!;
   assert.equal(card.brain, '');
   assert.deepEqual(card.costs, []);
@@ -580,7 +581,14 @@ async function brainAndCostRules(store: Store) {
   const listed = (await store.listRoadmap()).find((i) => i.id === card.id)!;
   assert.equal(listed.brain, 'Opus 5.5 · High');
   assert.equal(listed.costs.length, 3);
+  // A brain is cleared with '' (Google's nit on PR 190), as the page sends it; the costs stay.
+  const cleared = await store.updateRoadmapItem(card.id, { brain: '' }, 'david');
+  assert.equal(cleared?.brain, '');
+  assert.equal(cleared?.costs.length, 3);
+  assert.equal((await store.listRoadmap()).find((i) => i.id === card.id)?.brain, '');
   assert.equal(await store.deleteRoadmapItem(card.id), true, 'costs go with their card');
+  assert.equal((await store.listRoadmap()).some((i) => i.id === card.id), false);
+  return card.id;
 }
 
 test('brain and costs (migration 024): set, replaced, removed, listed, gone with the card (memory and PGlite)', async () => {
@@ -588,7 +596,9 @@ test('brain and costs (migration 024): set, replaced, removed, listed, gone with
   const pg = new PGlite();
   const store = createSqlStore(pgliteDb(pg));
   await store.ensure();
-  await brainAndCostRules(store);
+  const deleted = await brainAndCostRules(store);
+  const left = (await pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM roadmap_costs WHERE item_id = $1`, [deleted])).rows[0]?.n;
+  assert.equal(left, 0, 'no cost rows left behind for a deleted card (ON DELETE CASCADE)');
   const card = (await store.addRoadmapItem({ column: 'now', title: 'X', note: '', owner: null, by: 'david' }))!;
   // Real-shaped rows, straight into the table, are taken: a brain as the page shows it, and an
   // estimate and an actual in two units (with a fraction, and the largest amount allowed).

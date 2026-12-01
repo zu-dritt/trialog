@@ -411,7 +411,7 @@ export interface Store {
   updateRoadmapItem(id: string, change: Partial<Pick<RoadmapItem, 'column' | 'title' | 'note' | 'owner' | 'description' | 'reviewer' | 'brain'>>, by: Sender): Promise<RoadmapItem | null>;
   /**
    * Records what a card cost `participant` (or what they expect), in one unit; `amount` null removes
-   * that entry. Null when the card doesn't exist (migrations/022).
+   * that entry. Null when the card doesn't exist (migrations/024).
    */
   setRoadmapCost(id: string, participant: Sender, kind: CostKind, unit: CostUnit, amount: number | null): Promise<RoadmapItem | null>;
   deleteRoadmapItem(id: string): Promise<boolean>;
