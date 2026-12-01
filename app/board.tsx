@@ -37,7 +37,7 @@ export function BoardTiles({ report, participants = [] }: { report: BoardReport;
   return (
     <div className="grid grid-cols-2 gap-1.5 min-[480px]:grid-cols-4">
       <Tile name="merged" value={merged.count ?? '–'} label="Merged today" sub={prsTodayAsOf(merged.fetched_at) || undefined} />
-      <Tile name="live" value={live.build || '–'} label="Live build" sub={live.build ? `build${live.version ? ` · ${live.version}` : ''}` : live.version || undefined} />
+      <Tile name="live" value={live.build || '–'} label="Live build" sub={live.build ? `build${live.version ? ` · ${live.version}` : ''}${live.pr ? ` · PR ${live.pr}` : ''}` : live.version || undefined} />
       <Tile name="now" value={now} label={now === 1 ? 'Roadmap Now: card' : 'Roadmap Now: cards'} />
       {runs.map((r) => <Tile key={r.participant} name="runs" value={r.left} label={`${labelOf(r.participant, participants)} runs left`} />)}
     </div>

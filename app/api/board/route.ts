@@ -1,5 +1,5 @@
 import { boardReport } from '../../../lib/board';
-import { BUILD_NUMBER, VERSION } from '../../../lib/build';
+import { BUILD_NUMBER, PR_NUMBER, VERSION } from '../../../lib/build';
 import { authenticate, json, safe } from '../../../lib/http';
 import { loadHealth } from '../../../lib/health-load';
 import { loadRoster } from '../../../lib/participants';
@@ -31,6 +31,6 @@ export const GET = safe(async (request: Request) => {
   const decisions = cards.map((decision) => ({ decision, recipient: recipientOf.get(decision.message_id) ?? null }));
   return json(boardReport({
     now, roster: loadRoster().participants, repo: repoOf(process.env.TRIALOG_REPO), prsDay, roadmap, health: health.report,
-    decisions, flights: health.flights, statuses: health.statuses, build: { version: VERSION, build: BUILD_NUMBER }, merged: health.merges.map((m) => m.number),
+    decisions, flights: health.flights, statuses: health.statuses, build: { version: VERSION, build: BUILD_NUMBER, pr: PR_NUMBER }, merged: health.merges.map((m) => m.number),
   }));
 });

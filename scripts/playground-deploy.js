@@ -12,7 +12,12 @@
 // The deploy target is always an exact SHA on origin/playground. The checkout keeps .git so
 // `git log -1` can read the subject. That subject is passed as --meta githubCommitMessage,
 // which is what Vercel copies into VERCEL_GIT_COMMIT_MESSAGE. next.config.ts reads that (or
-// git log -1) and pullRequestOf turns a squash title's «(#n)» into TRIALOG_BUILD_NUMBER.
+// git log -1) and pullRequestOf turns a squash title's «(#n)» into TRIALOG_PR_NUMBER.
+//
+// The build number is the count of commits up to the SHA (buildNumberOf), passed as the build env
+// TRIALOG_BUILD_NUMBER. It only goes up: playground is never force-pushed and every merge adds a
+// commit. The «(#n)» went backwards whenever an older pull request merged (1 Dec: «build 190 (was
+// 279)»), so it is shown beside the build as «PR n», no longer as the build.
 // The subject is not a secret; the environment secrets are, and this script never prints them.
 //
 // The hub's seat tokens (GROK_TOKEN … GOOGLE_DESK_2_TOKEN, SEAT_TOKEN_NAMES) usually come from the
@@ -266,7 +271,22 @@ function driftBetween(live, target) {
   });
 }
 
-export function deployArgs({ sha, message, env = process.env }) {
+/**
+ * The Playground's build number: how many commits lead up to `sha` (`git rev-list --count`), «285».
+ * Each merge into playground adds at least one commit and playground is never force-pushed, so a
+ * newer playground commit always has a larger number; a rollback names an older commit and gets its
+ * older, smaller number, which is what it is. Empty when git can't count or the checkout is shallow
+ * (a shallow history would count too few, and the build would seem to go back); run() refuses then.
+ */
+export function buildNumberOf(sha, run = git) {
+  const shallow = run(['rev-parse', '--is-shallow-repository']);
+  if (shallow.status !== 0 || String(shallow.stdout).trim() !== 'false') return '';
+  const counted = run(['rev-list', '--count', sha]);
+  const n = counted.status === 0 ? String(counted.stdout).trim() : '';
+  return /^[1-9]\d{0,6}$/.test(n) ? n : '';
+}
+
+export function deployArgs({ sha, message, build = '', env = process.env }) {
   const args = [
     'deploy', '--yes', '--scope', SCOPE, '--environment', 'preview',
     '--meta', 'githubCommitRef=playground',
@@ -279,6 +299,8 @@ export function deployArgs({ sha, message, env = process.env }) {
   for (const [key, value] of Object.entries(PUBLIC_ENV)) {
     args.push('--build-env', `${key}=${value}`, '--env', `${key}=${value}`);
   }
+  // Written into the code at build time (next.config.ts), so a build env is enough.
+  if (/^[1-9]\d{0,6}$/.test(String(build))) args.push('--build-env', `TRIALOG_BUILD_NUMBER=${build}`);
   for (const name of RUNTIME_NAMES) args.push('--env', name);
   // A seat token is passed only when GitHub has it, by name: `--env NAME` reads the value from this
   // process, so it is never an argument.
@@ -755,7 +777,10 @@ async function run() {
   process.env.VERCEL_ORG_ID = ORG_ID;
   process.env.VERCEL_PROJECT_ID = PROJECT_ID;
 
-  const args = deployArgs({ sha, message: subject });
+  const build = buildNumberOf(sha);
+  if (!build) refuse('refusing: git cannot count the commits up to the SHA (a shallow checkout?), so the build number is unknown');
+  console.log(`build: ${build}`);
+  const args = deployArgs({ sha, message: subject, build });
   assertPreviewDeployArgs(args, secretValues());
   console.log('vercel: deploying preview');
   const deployed = await runVercel(args);
@@ -824,7 +849,7 @@ async function command(name) {
     if (shape) refuse(shape);
     const gitNames = gitNamesVerdict(sha, input.message);
     if (!gitNames.ok) refuse(`refusing: ${gitNames.reason}`);
-    const args = deployArgs({ sha, message: input.message });
+    const args = deployArgs({ sha, message: input.message, build: input.build });
     assertPreviewDeployArgs(args, secretValues());
     console.log(JSON.stringify(args));
     return 0;
