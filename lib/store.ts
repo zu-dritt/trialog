@@ -42,6 +42,12 @@ export interface NewMessage {
   /** The id of an existing message that this one answers. */
   reply_to?: number | null;
   /**
+   * At most one reply by this sender to `reply_to` (hub, 1 Dec: a looping automation posted 28 near-
+   * identical replies to two messages). Set by the route for agents, not for humans, and not when the
+   * sender says `"again": true`. A second reply throws ReplyOnceError; nothing is stored.
+   */
+  replyOnce?: boolean;
+  /**
    * The room the message goes to. Left out or null: the room of the message it answers, and `main`
    * when it answers none. A reply can't go to another room than the message it answers.
    */
@@ -66,6 +72,13 @@ export interface StoredAttachment extends Attachment {
 }
 /** Thrown by add() when an attachment can't be linked. Nothing is stored in that case. */
 /** Thrown by add() when `reply_to` names a message that does not exist. Nothing is stored in that case. */
+/** Thrown when a sender who may reply only once to a message already has (NewMessage.replyOnce). */
+export class ReplyOnceError extends Error {
+  constructor(readonly sender: string, readonly replyTo: number, readonly earlier: number) {
+    super(`${sender} already replied to #${replyTo} (#${earlier}). To reply to it again on purpose, send "again": true.`);
+    this.name = 'ReplyOnceError';
+  }
+}
 export class ReplyTargetError extends Error {
   constructor(readonly messageId: number) {
     super(`Message #${messageId} does not exist, so it can't be replied to.`);
@@ -1325,7 +1338,7 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
 
   return {
     ensure,
-    async add({ sender, recipient, text, pinned, attachments = [], reply_to = null, room = null }, limitPerMin = RATE_LIMIT_PER_MIN) {
+    async add({ sender, recipient, text, pinned, attachments = [], reply_to = null, room = null, replyOnce = false }, limitPerMin = RATE_LIMIT_PER_MIN) {
       await ensure();
       recipient = notToSelf(sender, recipient);
       return db.transaction(async (tx) => {
@@ -1337,6 +1350,15 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
         );
         if ((n as number) >= limitPerMin) return null;
         const inRoom = await roomFor(tx, room, reply_to);
+        // After the lock, so two replies at once are one after the other here and the second sees the
+        // first; after the room, so a reply into the wrong room is told that first.
+        if (replyOnce && reply_to !== null) {
+          const [earlier] = await tx.query(
+            `SELECT id FROM messages WHERE reply_to = $1::bigint AND sender = $2::text ORDER BY id LIMIT 1`,
+            [reply_to, sender],
+          );
+          if (earlier) throw new ReplyOnceError(sender, reply_to, Number(earlier.id));
+        }
         // Checked before the insert, and locked, so two posts can't link the same upload. A failure
         // here throws, which rolls the transaction back: no message, no link.
         const linked: Attachment[] = [];
@@ -2665,12 +2687,17 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
   const noDb = { query: async () => [] }; // the memory blobs don't use a database
   return {
     async ensure() {},
-    async add({ sender, recipient, text, pinned, attachments = [], reply_to = null, room = null }, limitPerMin = RATE_LIMIT_PER_MIN) {
+    async add({ sender, recipient, text, pinned, attachments = [], reply_to = null, room = null, replyOnce = false }, limitPerMin = RATE_LIMIT_PER_MIN) {
       const cutoff = now() - 60_000;
       recipient = notToSelf(sender, recipient);
       const recent = rows.filter((m) => m.sender === sender && Date.parse(m.created_at) > cutoff).length;
       if (recent >= limitPerMin) return null;
       const target = roomFor(room, reply_to);
+      // No await before push: in one process that is the lock. After the room, as in the SQL store.
+      if (replyOnce && reply_to !== null) {
+        const earlier = rows.find((m) => m.reply_to === reply_to && m.sender === sender);
+        if (earlier) throw new ReplyOnceError(sender, reply_to, earlier.id);
+      }
       const linked = attachments.map((id) => {
         const upload = uploads.get(id);
         if (!upload) throw new AttachmentLinkError(id, 'unknown');

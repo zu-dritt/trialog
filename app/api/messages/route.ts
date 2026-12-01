@@ -3,7 +3,7 @@ import { authenticate, error, json, readJson, roomError, roomFromQuery, safe } f
 import { SEARCH_LIMIT, parseQuery } from '../../../lib/search';
 import { waitUntil } from '@vercel/functions';
 import { loadRoster } from '../../../lib/participants';
-import { AttachmentLinkError, ReadError, ReplyTargetError, RoomError, getStore } from '../../../lib/store';
+import { AttachmentLinkError, ReadError, ReplyOnceError, ReplyTargetError, RoomError, getStore } from '../../../lib/store';
 import { postGuardNotice } from '../../../lib/guard-hub';
 import { notifyPushForMessage, schedulePush } from '../../../lib/push';
 import { getWakeup } from '../../../lib/webhook';
@@ -127,11 +127,15 @@ export const POST = safe(async (request: Request) => {
   const store = await getStore();
   let message;
   try {
-    message = await store.add({ sender: me, recipient: input.recipient, text: input.text, pinned: input.pinned, attachments: input.attachments, reply_to: input.replyTo, room: input.room });
+    // One reply per agent per message (1 Dec: a looping automation posted 28 near-identical replies).
+    // A human is never held to it; an agent may reply again on purpose with "again": true.
+    const human = loadRoster().participants.find((p) => p.name === me)?.kind === 'human';
+    message = await store.add({ sender: me, recipient: input.recipient, text: input.text, pinned: input.pinned, attachments: input.attachments, reply_to: input.replyTo, room: input.room, replyOnce: !human && !input.again });
   } catch (e) {
     // Nothing was stored: the message and its links are one transaction.
     if (e instanceof AttachmentLinkError) return error(e.reason === 'already linked' ? 409 : e.reason === 'not yours' ? 403 : 404, e.message);
     if (e instanceof ReplyTargetError) return error(404, e.message);
+    if (e instanceof ReplyOnceError) return error(409, e.message);
     if (e instanceof RoomError) return roomError(e);
     throw e;
   }

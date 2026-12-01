@@ -57,7 +57,7 @@ const fail = (body: unknown) => {
 };
 
 test('parseMessageInput: addressing by "to" or by @prefix', () => {
-  assert.deepEqual(parseMessageInput({ text: 'hi all' }, THREE), { ok: true, text: 'hi all', recipient: null, pinned: false, attachments: [], replyTo: null, room: null });
+  assert.deepEqual(parseMessageInput({ text: 'hi all' }, THREE), { ok: true, text: 'hi all', recipient: null, pinned: false, attachments: [], replyTo: null, room: null, again: false });
   assert.equal(ok({ text: '@grok please review' }).recipient, 'grok');
   assert.equal(ok({ text: '  @Claude: done?' }).recipient, 'claude');
   assert.equal(ok({ text: 'mail @grok later' }).recipient, null);

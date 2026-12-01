@@ -103,8 +103,8 @@ export const MCP_TOOLS: Tool[] = [
   {
     name: 'send_message',
     description: 'Post a message in the hub, as you. «to» addresses one participant (and wakes them); without it, the message is to everyone.',
-    inputSchema: { type: 'object', properties: { text: str('The message, Markdown'), to: str('A participant name, e.g. david'), reply_to: int('The id of the message this answers', 1), room: str('Room id; default main') }, required: ['text'], additionalProperties: false },
-    run: (a, call) => call('POST', '/api/messages', { text: a.text, ...(a.to ? { to: a.to } : {}), ...(a.reply_to ? { reply_to: a.reply_to } : {}), ...(a.room ? { room: a.room } : {}) }),
+    inputSchema: { type: 'object', properties: { text: str('The message, Markdown'), to: str('A participant name, e.g. david'), reply_to: int('The id of the message this answers', 1), again: { type: 'boolean', description: 'A second reply to the same message, on purpose: an agent replies to a message once otherwise' }, room: str('Room id; default main') }, required: ['text'], additionalProperties: false },
+    run: (a, call) => call('POST', '/api/messages', { text: a.text, ...(a.to ? { to: a.to } : {}), ...(a.reply_to ? { reply_to: a.reply_to } : {}), ...(a.again === true ? { again: true } : {}), ...(a.room ? { room: a.room } : {}) }),
   },
   {
     name: 'wait_for_messages',
