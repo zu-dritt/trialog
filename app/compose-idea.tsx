@@ -4,7 +4,7 @@
 // title, a description with line breaks, and pictures, pasted or chosen. It becomes a card at the
 // top of «Later». No message is sent, so nobody is woken. Esc or ✕ closes it; what was typed stays
 // until it is sent, so closing by mistake loses nothing.
-import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type ReactNode } from 'react';
 import { ROADMAP_DESCRIPTION_MAX, ROADMAP_PICTURES_MAX, ROADMAP_TITLE_MAX } from '../lib/roadmap';
 import type { Attachment } from '../lib/shared';
 import { ACCEPT, DraftChips, type Draft } from './attachments';
@@ -154,7 +154,7 @@ export function editState(card: { title: string; description: string; attachment
  * and pictures (#1403: remove one with ×, add with Image or paste), or delete the card. Delete asks
  * once more, since it can't be undone.
  */
-export function EditCard({ card, onSave, onDelete, onClose, busy = false, upload, load }: {
+export function EditCard({ card, onSave, onDelete, onClose, busy = false, upload, load, aside }: {
   card: Omit<CardEdit, 'attachments'> & { id: string; attachments?: readonly Attachment[] };
   onSave: (change: CardEdit) => Promise<boolean>;
   onDelete: () => Promise<boolean>;
@@ -163,6 +163,8 @@ export function EditCard({ card, onSave, onDelete, onClose, busy = false, upload
   /** Uploads a new picture; without it (and `load`), the pictures can't be changed here. */
   upload?: (file: Blob, pasted: boolean) => Promise<Attachment>;
   load?: (id: string) => Promise<string>;
+  /** Read-only facts shown above the form (the board's Brain/Cost box, #2740). */
+  aside?: ReactNode;
 }) {
   const [title, setTitle] = useState(card.title);
   const [description, setDescription] = useState(card.description);
@@ -224,6 +226,7 @@ export function EditCard({ card, onSave, onDelete, onClose, busy = false, upload
         <span className="text-sm font-semibold">Edit card · wakes no one</span>
         <button type="button" onClick={onClose} aria-label="Close without saving" title="Close without saving" className="cursor-pointer rounded px-1.5 text-muted hover:text-fg">✕</button>
       </div>
+      {aside && <div className="px-3 pt-3">{aside}</div>}
       <form onSubmit={(e) => { void submit(e); }} className="flex min-h-0 flex-1 flex-col gap-2 p-3">
         <input ref={titleRef} value={title} onChange={(e) => setTitle(e.target.value)} maxLength={ROADMAP_TITLE_MAX}
           aria-label="Title of the card" className="rounded-md border border-line bg-bg px-2 py-1.5 text-sm font-semibold" />

@@ -26,7 +26,7 @@ test('the board: four columns, numbered cards, owners, and the controls only whe
   const items = [card('rm_aaaaaaaa', 'next', 0, { title: 'Deploy button', owner: 'grok', note: 'one click' }), card('rm_bbbbbbbb', 'next', 1, { title: 'Hovercard' })];
   const view = renderToStaticMarkup(<RoadmapBoard items={items} />);
   assert.deepEqual([...view.matchAll(/data-column="([a-z]+)"/g)].map((m) => m[1]), ['done', 'now', 'next', 'later']);
-  assert.match(view, /Deploy button<\/div><div class="mt-0\.5 text-xs text-muted"><span data-role="owner" class="font-semibold"[^>]*>Grok<\/span> builds · one click/);
+  assert.match(view, /Deploy button<\/button><\/div><div class="mt-0\.5 text-xs text-muted"><span data-role="owner" class="font-semibold"[^>]*>Grok<\/span> builds · one click/);
   assert.ok(!view.includes('↑') && !view.includes('draggable="true"'), 'read-only without actions');
   const live = renderToStaticMarkup(<RoadmapBoard items={items} actions={{ place: () => {} }} />);
   assert.equal(live.match(/draggable="true"/g)?.length, 2);
@@ -330,13 +330,14 @@ test('a card in Now opens read-only: title, who is on it, note, PRs, progress, d
   assert.ok(!/<input|<textarea|Delete/.test(html), 'nothing to change');
 });
 
-test('on the board, a Now card\'s title opens the window; Next and Later keep ✎ edit; Done stays plain', () => {
+test('on the board, a Now card\'s title opens the window; Next and Later keep ✎ edit; Done opens read-only (#2740)', () => {
   const items = [card('rm_n', 'now', 0, { owner: 'claude' }), card('rm_x', 'next', 0), card('rm_l', 'later', 0), card('rm_d', 'done', 0)];
   const html = renderToStaticMarkup(<RoadmapBoard items={items} actions={{ place: () => {}, edit: async () => true, remove: async () => true }} />);
   assert.match(html, /data-view="rm_n"/);
   assert.match(html, /data-edit="rm_x"/);
   assert.match(html, /data-edit="rm_l"/, 'Later keeps ✎ too (Grok\'s nit on PR 170)');
-  assert.ok(!/data-view="rm_x"|data-view="rm_l"|data-view="rm_d"|data-edit="rm_d"/.test(html));
+  assert.ok(!/data-view="rm_x"|data-view="rm_l"|data-edit="rm_d"/.test(html));
+  assert.match(html, /data-view="rm_d"/, 'Done opens read-only, for its brain and cost (#2740)');
   assert.match(renderToStaticMarkup(<RoadmapBoard items={items} />), /data-view="rm_n"/, 'viewing needs no rights');
 });
 
