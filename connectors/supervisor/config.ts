@@ -1,6 +1,7 @@
 // The seat supervisor's config: one JSON file that says which seats run on this Mac, with which
 // model, wake rule, rooms and daily runs, and the cap all of them share (hub #2437). Parsing is
 // pure, so a wrong file is refused with a message that names the field, before anything starts.
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NAME_PATTERN } from '../../lib/shared.ts';
 
@@ -15,6 +16,8 @@ export interface SeatConfig {
   wake: 'all' | 'addressed';
   rooms: string[];
   consolePort: number;
+  /** MCP tools for the agent (GROK_HUB_TOOLS). Default: on for wake «all» (the coordinator), off for a desk. */
+  hubTools: boolean;
 }
 
 export interface SupervisorConfig {
@@ -27,6 +30,8 @@ export interface SupervisorConfig {
   port: number;
   /** The agent command; the seat's model goes in between: `<agent> --model <model> acp`. */
   agent: string;
+  /** Optional KEY=VALUE file passed to every seat (agy's Vertex settings, e.g. GOOGLE_CLOUD_PROJECT). */
+  envFile: string | null;
   shared: { runsPerDay: number; chfPerRun: number };
   seats: SeatConfig[];
 }
@@ -107,6 +112,7 @@ export function parseConfig(raw: unknown): SupervisorConfig {
     const rooms = seat.rooms === undefined ? ['workshop'] : seat.rooms;
     if (!Array.isArray(rooms) || !rooms.length || !rooms.every((r) => typeof r === 'string' && ROOM.test(r))) fail(`${field}.rooms must list room ids.`);
     const consolePort = port(seat.consolePort, `${field}.consolePort`);
+    if (seat.hubTools !== undefined && typeof seat.hubTools !== 'boolean') fail(`${field}.hubTools must be true or false.`);
     if (ports.has(consolePort)) fail(`${field}.consolePort ${consolePort} is already used.`);
     ports.add(consolePort);
     return {
@@ -117,6 +123,7 @@ export function parseConfig(raw: unknown): SupervisorConfig {
       wake,
       rooms: rooms as string[],
       consolePort,
+      hubTools: typeof seat.hubTools === 'boolean' ? seat.hubTools : wake === 'all',
     };
   });
   return {
@@ -125,9 +132,42 @@ export function parseConfig(raw: unknown): SupervisorConfig {
     stateDir: absolute(c.stateDir, 'stateDir'),
     port: supervisorPort,
     agent,
+    envFile: c.envFile === undefined ? null : absolute(c.envFile, 'envFile'),
     shared,
     seats,
   };
+}
+
+const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
+
+/**
+ * Reads a KEY=VALUE file (`export`, quotes and # comments allowed). GROK_* names are ignored, so
+ * the file cannot change a seat's own settings. Values are never logged or returned in an error.
+ */
+export function parseEnvFile(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^export\s+/, '');
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const name = line.slice(0, eq).trim();
+    if (!ENV_NAME.test(name) || name.startsWith('GROK_')) continue;
+    let value = line.slice(eq + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    out[name] = value;
+  }
+  return out;
+}
+
+/** The env file's values, or none when there is no file. A file that can't be read is an error that names only the setting. */
+export function loadEnvFile(cfg: SupervisorConfig, read: (path: string) => string = (path) => readFileSync(path, 'utf8')): Record<string, string> {
+  if (!cfg.envFile) return {};
+  try {
+    return parseEnvFile(read(cfg.envFile));
+  } catch {
+    throw new SupervisorConfigError('Could not read envFile.');
+  }
 }
 
 /** Where one seat keeps its state, log and agent working folder. */
@@ -144,10 +184,15 @@ export function budgetKeyFile(cfg: SupervisorConfig): string {
  * The environment a seat starts with. Only what connectors/grok needs, plus HOME, PATH, USER and
  * LANG from the supervisor's own environment, so nothing else (no other secret) is passed on.
  */
-export function seatEnvironment(cfg: SupervisorConfig, seat: SeatConfig, base: Readonly<Record<string, string | undefined>>): Record<string, string> {
+export function seatEnvironment(
+  cfg: SupervisorConfig,
+  seat: SeatConfig,
+  base: Readonly<Record<string, string | undefined>>,
+  extra: Readonly<Record<string, string>> = {},
+): Record<string, string> {
   const dir = seatDir(cfg, seat);
-  const env: Record<string, string> = {};
-  for (const key of ['HOME', 'PATH', 'USER', 'LANG']) {
+  const env: Record<string, string> = { ...extra };
+  for (const key of ['HOME', 'PATH', 'USER', 'LANG', 'TMPDIR']) {
     const value = base[key];
     if (value) env[key] = value;
   }
@@ -157,9 +202,12 @@ export function seatEnvironment(cfg: SupervisorConfig, seat: SeatConfig, base: R
     GROK_HUB_TOKEN_FILE: seat.tokenFile,
     GROK_ROOMS: seat.rooms.join(','),
     GROK_AGENT: `${cfg.agent} --model ${seat.model} acp`,
-    GROK_AGENT_CWD: join(dir, 'work'),
+    // The checkout, so agy finds the repository (.git, GEMINI.md) and can read around a diff (Google, #2447).
+    // Diffs land in reviews/<message id>.diff there, one file per message.
+    GROK_AGENT_CWD: cfg.checkout,
     GROK_RUNS_PER_DAY: String(seat.runsPerDay),
     GROK_WAKE: seat.wake,
+    GROK_HUB_TOOLS: seat.hubTools ? 'on' : 'off',
     GROK_STATE: join(dir, 'state.json'),
     GROK_LOG: join(dir, 'events.jsonl'),
     GROK_CONSOLE_PORT: String(seat.consolePort),
