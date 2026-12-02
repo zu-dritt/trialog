@@ -54,3 +54,19 @@ test('the header links the demo hub only for an https address, and never on the 
   }
   assert.equal(demoLink('https://demo.example', true), null);
 });
+
+test('the «⋯» menu links the seat supervisor only for a bare http address on this machine', async () => {
+  const { supervisorLink } = await import('../lib/demo');
+  assert.equal(supervisorLink('http://127.0.0.1:4550', false), 'http://127.0.0.1:4550/');
+  assert.equal(supervisorLink(' http://localhost:4550/ ', false), 'http://localhost:4550/');
+  for (const v of [undefined, '', 'https://127.0.0.1:4550', 'http://127.0.0.1', 'http://example.com:4550', 'http://127.0.0.1:4550/?k=abc', 'http://127.0.0.1:4550/x', 'http://u:p@127.0.0.1:4550', 'javascript:alert(1)']) {
+    assert.equal(supervisorLink(v, false), null, String(v));
+  }
+  assert.equal(supervisorLink('http://127.0.0.1:4550', true), null, 'never on the demo hub');
+  const page = (await import('node:fs')).readFileSync('app/page.tsx', 'utf8');
+  assert.match(page, /label: 'Google supervisor', href: SUPERVISOR_LINK, target: 'trialog-supervisor'/);
+  // The build writes in only the checked address: a pasted page.url (with its key) never reaches the client bundle (Google, hub #2820).
+  const config = (await import('node:fs')).readFileSync('next.config.ts', 'utf8');
+  assert.match(config, /TRIALOG_SUPERVISOR_URL: supervisorLink\(process\.env\.TRIALOG_SUPERVISOR_URL, process\.env\.TRIALOG_DEMO === '1'\) \?\? ''/);
+  assert.doesNotMatch(config, /TRIALOG_SUPERVISOR_URL: process\.env\.TRIALOG_SUPERVISOR_URL \?\?/);
+});

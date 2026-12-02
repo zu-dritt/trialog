@@ -102,6 +102,8 @@ const PUBLIC_ENV = {
   HUB_NAME: 'Trialog Playground',
   TRIALOG_REPO: 'zu-dritt/trialog',
   TRIALOG_DEMO_URL: 'https://trialog-demo.vercel.app',
+  // The seat supervisor's page on the Mac that runs the seats; the link only opens there.
+  TRIALOG_SUPERVISOR_URL: 'http://127.0.0.1:4550/',
 };
 const SCHEMA_CONSTANTS = ['NAME_PATTERN', 'MAIN_ROOM', 'MAX_ATTACHMENT_BYTES'];
 const SKIP_LINE = 'skip: PLAYGROUND_AUTODEPLOY is not true, so this push does not deploy Playground';

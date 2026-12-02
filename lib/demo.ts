@@ -33,3 +33,21 @@ export const DEMO_PARTICIPANTS = [
   { name: 'claude', label: 'Claude', token: 'demo-claude-public-token' },
   { name: 'grok', label: 'Grok', token: 'demo-grok-public-token' },
 ] as const;
+
+/**
+ * Where the seat supervisor's page is, for a link in the «⋯» menu (TRIALOG_SUPERVISOR_URL, written in
+ * at build time). The page only listens on the Mac that runs the seats, so only an http address on
+ * 127.0.0.1 or localhost counts, with a port and nothing else: no path, no query (the page's key is
+ * never in the hub), no sign-in. Anything else, and the demo hub, gets no link.
+ */
+export function supervisorLink(value: string | undefined = process.env.TRIALOG_SUPERVISOR_URL, demo: boolean = DEMO_BUILD): string | null {
+  if (demo || !value) return null;
+  try {
+    const url = new URL(value.trim());
+    const local = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
+    const bare = url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
+    return url.protocol === 'http:' && local && url.port && bare ? url.href : null;
+  } catch {
+    return null;
+  }
+}
