@@ -19,7 +19,11 @@
 // - the pull request is open and not a draft, goes into playground, its head is the commit the
 //   caller approved, and GitHub says it can be merged;
 // - every check run on that head has concluded success, and there is at least one;
-// - no changed file is one that stays with Grok and the human orchestrator (PROTECTED_PATHS);
+// - no changed file is one that stays with Grok and the human orchestrator (PROTECTED_PATHS). The
+//   connectors (connectors/) are not among them since playground decision #2952: Google merges a
+//   connectors/ pull request it reviewed;
+// - the description has no line «Second read: …». With it the author asks for a second reader (for
+//   code that runs commands, handles a key or sets a sandbox, say), and Grok or the orchestrator merges;
 // - at most MERGES_PER_HOUR merges went through this route in the last hour.
 //
 // Then it squash-merges at that commit, with «<title> (#n)» as the title (the «PR n» shown beside the
@@ -63,8 +67,10 @@ export function isSchemaPath(path: string): boolean {
 
 /**
  * Files a merge through the hub may not touch. These stay with Grok and the orchestrator: the
- * database, CI, the deploy scripts, the seats (connectors/, bridge/) and their permit, and this
- * route and its tool themselves.
+ * database, CI, the deploy scripts, the bridge, the seats' permit, and this route and its tool
+ * themselves. connectors/ left this list with playground decision #2952 (2 Dec 2026): a day of
+ * supervisor pull requests showed the second read added little there, and the wait a lot. An
+ * author who wants one still gets it with a «Second read:» line (asksSecondRead).
  */
 export const PROTECTED_PATHS: readonly { test: (path: string) => boolean; label: string }[] = [
   { label: 'migrations/', test: (p) => p.startsWith('migrations/') },
@@ -75,7 +81,6 @@ export const PROTECTED_PATHS: readonly { test: (path: string) => boolean; label:
   // MAX_ATTACHMENT_BYTES in lib/shared.ts. Any change to either file stays with Grok and the orchestrator.
   { label: 'a schema file (lib/store.ts)', test: (p) => p === 'lib/store.ts' },
   { label: 'a schema file (lib/shared.ts)', test: (p) => p === 'lib/shared.ts' },
-  { label: 'connectors/', test: (p) => p.startsWith('connectors/') },
   { label: 'bridge/', test: (p) => p.startsWith('bridge/') },
   { label: '.github/', test: (p) => p.startsWith('.github/') },
   { label: 'scripts/*deploy*', test: (p) => p.startsWith('scripts/') && p.slice('scripts/'.length).includes('deploy') },
@@ -189,6 +194,15 @@ export function authorAgent(body: unknown): string | null {
   if (typeof body !== 'string') return null;
   const names = new Set([...body.matchAll(AUTHOR_LINE)].map((m) => m[1].toLowerCase()));
   return names.size === 1 ? [...names][0] : null;
+}
+
+/** With this line in the description, the author asks for a second reader: «Second read: runs git on the Mac». */
+export const SECOND_READ_MARKER = 'Second read:';
+const SECOND_READ_LINE = /^[ \t>*_-]*Second read:/im;
+
+/** True when the description has a «Second read:» line, whatever follows it: the hub then leaves the merge to Grok or the orchestrator. */
+export function asksSecondRead(body: unknown): boolean {
+  return typeof body === 'string' && SECOND_READ_LINE.test(body);
 }
 const short = (sha: string) => sha.slice(0, 7);
 /** A title on one line, at most TITLE_MAX characters. */
@@ -338,6 +352,8 @@ export async function mergePullRequest(store: Store, req: MergeRequest, settings
   }
   if (pr.mergeable === null || pr.mergeable === undefined) return refuse(409, `GitHub is still working out whether PR ${n} can be merged. Try again in a minute.`);
   if (pr.mergeable !== true) return refuse(409, `GitHub says PR ${n} can't be merged (a conflict, or a branch rule).`);
+
+  if (asksSecondRead(pr.body)) return refuse(403, `PR ${n} asks for a second read (a «${SECOND_READ_MARKER}» line in its description). Grok or the human orchestrator merges it after that read.`);
 
   const files = await changedFiles(gh, n, Number(pr.changed_files ?? 0));
   if ('error' in files) return files.error;

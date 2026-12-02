@@ -7,8 +7,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { currentGuard } from '../lib/guard-hub';
 import { parseParticipants } from '../lib/participants';
 import {
-  MERGES_PER_HOUR, MERGE_LINE_PREFIX, approvedInHub, authorAgent, mergeCommit, mergeLine, mergePullRequest, mergeSettings, protectedBy, signedBy, type MergeSettings,
-} from '../lib/pr-merge';
+  MERGES_PER_HOUR, MERGE_LINE_PREFIX, approvedInHub, authorAgent, mergeCommit, mergeLine, mergePullRequest, mergeSettings, protectedBy, signedBy, type MergeSettings, asksSecondRead } from '../lib/pr-merge';
 import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 
 const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -91,11 +90,13 @@ test('the settings: google by default, the merge token alone, the repository and
   assert.equal(mergeSettings({ TRIALOG_GITHUB_TOKEN: TOKEN }).token, null, 'never the read token');
 });
 
-test('protected paths: the database, CI, deploy scripts, the seats and their permit, and the merge route and tool', () => {
-  for (const path of ['lib/http.ts', 'lib/participants.ts', 'app/links.ts', 'lib/store.ts', 'lib/shared.ts', 'Lib/Store.ts', 'connectors/grok/decide.ts', 'bridge/core.ts', 'lib/extra.sql', 'docs/seed.sql', 'drizzle.config.ts', 'drizzle/0001.sql', 'lib/schema.ts', 'migrations/024_x.sql', 'Migrations/024.sql', 'schema.sql', '.github/workflows/ci.yml', 'scripts/playground-deploy.sh', 'scripts/sub/deploy.ts',
+test('protected paths: the database, CI, deploy scripts, the bridge, the permit, and the merge route and tool', () => {
+  for (const path of ['lib/http.ts', 'lib/participants.ts', 'app/links.ts', 'lib/store.ts', 'lib/shared.ts', 'Lib/Store.ts', 'bridge/core.ts', 'lib/extra.sql', 'docs/seed.sql', 'drizzle.config.ts', 'drizzle/0001.sql', 'lib/schema.ts', 'migrations/024_x.sql', 'Migrations/024.sql', 'schema.sql', '.github/workflows/ci.yml', 'scripts/playground-deploy.sh', 'scripts/sub/deploy.ts',
     'lib/hub-permit.ts', 'lib/pr-merge.ts', 'app/api/pr/[n]/merge/route.ts', 'lib/mcp.ts', 'app/api/mcp/route.ts', './schema.sql']) {
     assert.notEqual(protectedBy(path), null, path);
   }
+  // Since playground decision #2952 the connectors are merged by the reviewer, like any other file.
+  for (const path of ['connectors/grok/decide.ts', 'connectors/supervisor/page.ts', 'Connectors/supervisor/update.ts']) assert.equal(protectedBy(path), null, path);
   for (const path of ['lib/decision.ts', 'tests/schema-before-any-participants.sql', 'tests/fixtures/x.sql', 'docs/connectors.md', 'lib/store-extra.ts', 'lib/shared-ui.ts', 'tests/store.test.ts', 'docs/api.md', 'scripts/check-addresses.mjs', 'app/api/pr/[n]/route.ts', 'lib/mcp-extra.ts', 'docs/migrations.md']) {
     assert.equal(protectedBy(path), null, path);
   }
@@ -158,6 +159,19 @@ for (const [name, make] of stores) {
       await age(one!.id);
       assert.equal(await store.hubNoticesInLastHour('workshop', MERGE_LINE_PREFIX), 1, 'a line older than an hour no longer counts');
     }
+  });
+
+  test(`${name}: a connectors/ pull request merges like any other (decision #2952), unless it asks for a second read`, async () => {
+    const { store } = await make();
+    await withWorkshop(store);
+    const gh = fakeGitHub({ files: [{ filename: 'connectors/supervisor/page.ts' }, { filename: 'tests/supervisor-update.test.ts' }] });
+    const res = await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), gh.fetch);
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(merges(gh).length, 1);
+    assert.equal(asksSecondRead('Author agent: claude\n\nSecond read: runs git on the Mac'), true);
+    assert.equal(asksSecondRead('> **Second read:** yes'), true);
+    assert.equal(asksSecondRead('No second read is needed here.'), false);
+    assert.equal(asksSecondRead(null), false);
   });
 
   test(`${name}: the happy path squashes at the approved commit and posts one Workshop line that counts for no guard`, async () => {
@@ -235,7 +249,8 @@ test('refusals: each rule, with a clear text, and no merge', async () => {
     ['an unknown author', { pr: open({ body: 'Author agent: mallory' }) }, {}, {}, 403, /names mallory as its author, who is no agent of this hub \(grok, claude, google\)/],
     ['a human named as author', { pr: open({ body: 'Author agent: david' }) }, {}, {}, 403, /names david as its author, who is no agent/],
     ['a draft', { pr: open({ draft: true }) }, {}, {}, 409, /PR 215 is a draft/],
-    ['connectors/', { files: [{ filename: 'connectors/grok/decide.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /connectors\/grok\/decide\.ts/],
+    ['the author asks for a second read', { pr: open({ body: `${BODY}\nSecond read: runs git on the Mac` }), files: [{ filename: 'connectors/supervisor/update.ts' }] }, {}, {}, 403, /PR 215 asks for a second read \(a «Second read:» line in its description\)\. Grok or the human orchestrator merges it/],
+    ['a second read asked in a list item', { pr: open({ body: `${BODY}\n- **Second read:** please` }) }, {}, {}, 403, /asks for a second read/],
     ['bridge/', { files: [{ filename: 'bridge/core.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /bridge\/core\.ts/],
     ['lib/http.ts', { files: [{ filename: 'lib/http.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /\(lib\/http\.ts\)/],
     ['lib/participants.ts', { files: [{ filename: 'lib/participants.ts' }, { filename: 'lib/x.ts' }] }, {}, {}, 403, /\(lib\/participants\.ts\)/],
