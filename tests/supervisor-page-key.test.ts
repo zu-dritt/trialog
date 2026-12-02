@@ -27,8 +27,8 @@ function config(dir: string): SupervisorConfig {
 const mode = (path: string) => statSync(path).mode & 0o777;
 
 describe('the supervisor page: title and address', () => {
-  it('is titled «Trialog - Google supervisor» and leaves the key in the address', () => {
-    expect(PAGE).toContain('<title>Trialog - Google supervisor</title>');
+  it('is titled «Trialog · Google supervisor» and leaves the key in the address', () => {
+    expect(PAGE).toContain('<title>Trialog · Google supervisor</title>');
     expect(PAGE).not.toContain('replaceState');
   });
 
