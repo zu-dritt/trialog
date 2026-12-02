@@ -377,3 +377,9 @@ CREATE TABLE IF NOT EXISTS roadmap_costs (
      updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
      PRIMARY KEY (item_id, participant, kind, unit)
    );
+
+CREATE TABLE IF NOT EXISTS seat_stops (
+     participant TEXT PRIMARY KEY CONSTRAINT seat_stops_participant_shape CHECK (participant ~ '^[a-z][a-z0-9-]{0,23}$'),
+     stopped_by  TEXT NOT NULL CONSTRAINT seat_stops_stopped_by_shape CHECK (stopped_by ~ '^[a-z][a-z0-9-]{0,23}$'),
+     stopped_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+   );

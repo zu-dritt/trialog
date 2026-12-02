@@ -83,6 +83,7 @@ const SHAPE_CHECKS = [
   /^read_positions\.read_positions_participant_shape: CHECK \(\(participant ~ /,
   /^roadmap_costs\.roadmap_costs_participant_shape: CHECK \(\(participant ~ /,
   /^roadmap_picks\.roadmap_picks_participant_shape: CHECK \(\(participant ~ /,
+  /^seat_stops\.seat_stops_participant_shape: CHECK \(\(participant ~ /,
   /^streak_breaks\.streak_breaks_participant_shape: CHECK \(\(participant ~ /,
   /^wake_deliveries\.wake_deliveries_participant_shape: CHECK \(\(participant ~ /,
   /^wake_targets\.wake_targets_participant_shape: CHECK \(\(participant ~ /,
@@ -197,15 +198,16 @@ test('the migration files applied by hand, in order, to an old database end with
   assert.ok(files.indexOf('007-any-participants.sql') > files.indexOf('006-attachment-scale.sql'), 'it runs after every table that listed names exists');
   assert.ok(files.includes('009-decision-cards.sql'));
   assert.ok(files.indexOf('010-read-markers.sql') > files.indexOf('009-decision-cards.sql'), 'read markers come after decision cards, with the same name check');
-  assert.equal(files.at(-1), '024-roadmap-brain-costs.sql', 'brain and costs on roadmap cards come last');
-  assert.equal(files.at(-2), '023-decision-close.sql', 'closing decision cards before it');
-  assert.equal(files.at(-3), '021-roadmap-moves-picks.sql', 'moves and picks on roadmap cards before that');
-  assert.equal(files.at(-4), '020-push-devices.sql', 'iPhone push device tokens before that');
-  assert.equal(files.at(-5), '019-roadmap-raised-by.sql', 'who raised each roadmap card before that');
-  assert.equal(files.at(-6), '018-roadmap-details.sql', 'descriptions and pictures on roadmap cards before that');
-  assert.equal(files.at(-7), '017-roadmap-progress.sql', 'progress on roadmap cards before that');
-  assert.equal(files.at(-8), '016-roadmap.sql', 'the roadmap before that');
-  assert.equal(files.at(-9), '015-streak-breaks.sql', 'the streak before the roadmap');
+  assert.equal(files.at(-1), '025-seat-stops.sql', 'the stop switch per seat comes last');
+  assert.equal(files.at(-2), '024-roadmap-brain-costs.sql', 'brain and costs on roadmap cards before it');
+  assert.equal(files.at(-3), '023-decision-close.sql', 'closing decision cards before that');
+  assert.equal(files.at(-4), '021-roadmap-moves-picks.sql', 'moves and picks on roadmap cards before that');
+  assert.equal(files.at(-5), '020-push-devices.sql', 'iPhone push device tokens before that');
+  assert.equal(files.at(-6), '019-roadmap-raised-by.sql', 'who raised each roadmap card before that');
+  assert.equal(files.at(-7), '018-roadmap-details.sql', 'descriptions and pictures on roadmap cards before that');
+  assert.equal(files.at(-8), '017-roadmap-progress.sql', 'progress on roadmap cards before that');
+  assert.equal(files.at(-9), '016-roadmap.sql', 'the roadmap before that');
+  assert.equal(files.at(-10), '015-streak-breaks.sql', 'the streak before the roadmap');
   assert.ok(files.includes('008-reactions.sql'));
   assert.ok(files.includes('010-read-markers.sql'));
   assert.ok(files.indexOf('011-wake-targets.sql') > files.indexOf('010-read-markers.sql'), 'wake-up targets come after read markers, with the same name check');
