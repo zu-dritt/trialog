@@ -78,8 +78,16 @@ button:hover{background:#f3f4f6}.bar{height:6px;background:#e5e7eb;border-radius
 <table><thead><tr><th>Seat</th><th>State</th><th>Job now</th><th>Runs today</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 <p class="sub" id="msg"></p>
 <script>
-const key = new URLSearchParams(location.search).get('k') || '';
+// The key comes from ?k=, else from this page's own storage (scoped to this address and port).
+// It is saved only after /status accepted it, so a bad ?k= never replaces a good saved key.
+const STORE = 'trialogSupervisorKey';
+const fromUrl = new URLSearchParams(location.search).get('k') || '';
+let saved = '';
+try { saved = localStorage.getItem(STORE) || ''; } catch (e) { /* a private window: no storage */ }
+const key = fromUrl || saved;
 const H = { 'X-Page-Key': key };
+const OPEN = 'Open the address the supervisor wrote to page.url, and bookmark that one.';
+const needKey = (why) => { document.getElementById('sum').innerHTML = '<span class="err">' + why + ' ' + OPEN + '</span>'; };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const hm = (iso) => iso ? new Date(iso).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 const pad = (n) => String(n).padStart(2, '0');
@@ -110,8 +118,17 @@ async function act(name, what) {
   load();
 }
 async function load() {
+  if (!key) { needKey('This browser has no page key yet.'); return; }
   const r = await fetch('/status', { headers: H });
-  if (!r.ok) { document.getElementById('sum').innerHTML = '<span class="err">The page key was refused. Open the address the supervisor wrote to page.url, and bookmark that one.</span>'; return; }
+  if (r.status === 403 && !fromUrl && saved) {
+    saved = '';
+    try { localStorage.removeItem(STORE); } catch (e) { /* no storage */ }
+  }
+  if (!r.ok) { needKey('The page key was refused.'); return; }
+  if (key !== saved) {
+    saved = key;
+    try { localStorage.setItem(STORE, key); } catch (e) { /* no storage */ }
+  }
   const s = await r.json();
   document.getElementById('sum').textContent = 'All seats: ' + s.used + ' of ' + s.cap + ' runs today · ≈ CHF ' + s.chf.toFixed(2) + ' · day ' + s.day;
   document.getElementById('fill').style.width = Math.min(100, s.cap ? 100 * s.used / s.cap : 0) + '%';

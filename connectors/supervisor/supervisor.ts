@@ -93,15 +93,6 @@ export function lastingPageKey(file: string): string {
   return key;
 }
 
-/** The value of the `sv` cookie in a Cookie header, or ''. */
-function pageCookie(header: string | undefined): string {
-  for (const part of (header ?? '').split(';')) {
-    const at = part.indexOf('=');
-    if (at > 0 && part.slice(0, at).trim() === 'sv') return part.slice(at + 1).trim();
-  }
-  return '';
-}
-
 export class Supervisor {
   readonly cfg: SupervisorConfig;
   readonly ledger: Ledger;
@@ -381,27 +372,19 @@ export class Supervisor {
 
   private async page(req: IncomingMessage, res: ServerResponse, url: URL, json: (status: number, body: unknown) => void): Promise<void> {
     if (req.method === 'GET' && url.pathname === '/') {
-      if (!url.searchParams.has('k') && same(pageCookie(req.headers.cookie), this.pageKey)) {
-        // A plain link from another page in the same browser: the cookie only leads to the keyed address.
-        res.writeHead(302, { Location: `/?k=${this.pageKey}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).end();
-        return;
-      }
-      if (!same(url.searchParams.get('k') ?? '', this.pageKey)) {
-        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Open the address in page.url (it carries the key).');
-        return;
-      }
+      // The page itself is static: no secret and no seat data. It is served with or without ?k=, and its
+      // script sends the key (from ?k=, else from the page's own storage) as X-Page-Key. No cookie: a
+      // cookie is not scoped by port, so every other 127.0.0.1 listener would receive the key (hub #2819, #2821).
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer',
         'X-Frame-Options': 'DENY',
         'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
-        // No Secure: the page is http on 127.0.0.1. The cookie never authorises /status or an action.
-        'Set-Cookie': `sv=${this.pageKey}; HttpOnly; SameSite=Lax; Path=/`,
       }).end(PAGE);
       return;
     }
-    // Only the header counts here, never the cookie: another site cannot set a header (the CSRF guard).
+    // Everything below needs the header: another site cannot set it (the CSRF guard), and nothing is readable without the key.
     const key = req.headers['x-page-key'];
     if (typeof key !== 'string' || !same(key, this.pageKey)) return json(403, { error: 'needs the X-Page-Key header' });
     if (req.method === 'GET' && url.pathname === '/status') return json(200, this.status());

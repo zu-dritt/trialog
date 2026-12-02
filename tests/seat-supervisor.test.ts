@@ -201,7 +201,8 @@ describe('the supervisor, with stand-in seats', () => {
     const pageKey = new URL(pageUrl).searchParams.get('k')!;
     const budgetKey = readFileSync(join(dir, 'budget.key'), 'utf8').trim();
     const base = `http://127.0.0.1:${sup.port}`;
-    expect((await fetch(`${base}/`)).status).toBe(403);
+    // The page is static and holds nothing; what it shows needs the key.
+    expect((await fetch(`${base}/`)).status).toBe(200);
     const page = await fetch(pageUrl);
     expect(page.status).toBe(200);
     expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");

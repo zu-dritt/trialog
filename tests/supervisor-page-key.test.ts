@@ -31,6 +31,19 @@ describe('the supervisor page: title and address', () => {
     expect(PAGE).toContain('<title>Trialog - Google supervisor</title>');
     expect(PAGE).not.toContain('replaceState');
   });
+
+  it('remembers the key in its own storage, only once /status accepted it, and forgets a refused one', () => {
+    expect(PAGE).toContain("const STORE = 'trialogSupervisorKey';");
+    expect(PAGE).toContain('localStorage.getItem(STORE)');
+    expect(PAGE).toContain('localStorage.setItem(STORE, key)');
+    expect(PAGE).toContain('localStorage.removeItem(STORE)');
+    // ?k= wins over the saved key, and the key is saved after the status check, not before.
+    expect(PAGE).toContain('const key = fromUrl || saved;');
+    expect(PAGE.indexOf('localStorage.setItem')).toBeGreaterThan(PAGE.indexOf("if (!r.ok) { needKey('The page key was refused.'); return; }"));
+    // Every storage call sits in a try (a private window may refuse it).
+    for (const line of PAGE.split('\n').filter((l) => l.includes('localStorage.'))) expect(line).toMatch(/try \{ .*localStorage\..*\} catch/);
+    expect(PAGE).not.toContain('document.cookie');
+  });
 });
 
 describe('the lasting page key file', () => {
@@ -98,58 +111,42 @@ describe('the supervisor page key, served', () => {
     expect(mode(join(dir, 'page.key'))).toBe(0o600);
   });
 
-  it('sets the cookie on a keyed GET, and a keyless GET with it redirects to the keyed address', async () => {
+  it('serves the static page with or without the key, and never sets a cookie', async () => {
     const s = await begin(mkdtempSync(join(tmpdir(), 'supervisor-')));
     const key = keyOf(s);
     const base = `http://127.0.0.1:${s.port}`;
-    const page = await fetch(s.pageUrl);
-    expect(page.status).toBe(200);
-    expect(page.headers.get('set-cookie')).toBe(`sv=${key}; HttpOnly; SameSite=Lax; Path=/`);
-    expect(page.headers.get('content-security-policy')).toContain("default-src 'none'");
-    expect(page.headers.get('x-frame-options')).toBe('DENY');
-    expect(page.headers.get('referrer-policy')).toBe('no-referrer');
-    expect(await page.text()).toContain('<title>Trialog - Google supervisor</title>');
-
-    const plain = await fetch(`${base}/`, { headers: { Cookie: `other=1; sv=${key}` }, redirect: 'manual' });
-    expect(plain.status).toBe(302);
-    expect(plain.headers.get('location')).toBe(`/?k=${key}`);
-    expect(plain.headers.get('cache-control')).toBe('no-store');
-    expect(plain.headers.get('set-cookie')).toBeNull();
-    // Followed, it lands on the page.
-    const followed = await fetch(`${base}/`, { headers: { Cookie: `sv=${key}` } });
-    expect(followed.status).toBe(200);
-    expect(followed.url).toBe(s.pageUrl);
-  });
-
-  it('answers 403 to a keyless GET with no cookie or a wrong one, and to a wrong key even with the cookie', async () => {
-    const s = await begin(mkdtempSync(join(tmpdir(), 'supervisor-')));
-    const key = keyOf(s);
-    const base = `http://127.0.0.1:${s.port}`;
-    const get = (path: string, cookie?: string) => fetch(`${base}${path}`, { headers: cookie ? { Cookie: cookie } : {}, redirect: 'manual' });
-    const none = await get('/');
-    expect(none.status).toBe(403);
-    expect(await none.text()).toBe('Open the address in page.url (it carries the key).');
-    expect(none.headers.get('set-cookie')).toBeNull();
-    for (const cookie of [`sv=${'0'.repeat(48)}`, 'sv=', `sv=${key}x`, `svx=${key}`, `k=${key}`]) {
-      const res = await get('/', cookie);
-      expect(res.status).toBe(403);
-      expect(res.headers.get('set-cookie')).toBeNull();
+    for (const address of [`${base}/`, s.pageUrl, `${base}/?k=wrong`]) {
+      const page = await fetch(address, { headers: { Cookie: `sv=${key}` }, redirect: 'manual' });
+      expect(page.status).toBe(200);
+      expect(page.headers.get('set-cookie')).toBeNull();
+      expect(page.headers.get('cache-control')).toBe('no-store');
+      expect(page.headers.get('content-security-policy')).toBe("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'");
+      expect(page.headers.get('x-frame-options')).toBe('DENY');
+      expect(page.headers.get('referrer-policy')).toBe('no-referrer');
+      const html = await page.text();
+      expect(html).toBe(PAGE);
+      expect(html).not.toContain(key);
     }
-    expect((await get('/?k=wrong', `sv=${key}`)).status).toBe(403);
   });
 
-  it('never takes the cookie for /status or an action: they need the X-Page-Key header', async () => {
+  it('answers /status and the actions only with the X-Page-Key header, never a cookie or ?k=', async () => {
     const s = await begin(mkdtempSync(join(tmpdir(), 'supervisor-')));
     const key = keyOf(s);
     const base = `http://127.0.0.1:${s.port}`;
     const cookie = { Cookie: `sv=${key}` };
+    expect((await fetch(`${base}/status`)).status).toBe(403);
+    expect((await fetch(`${base}/status?k=${key}`, { headers: cookie })).status).toBe(403);
+    expect((await fetch(`${base}/status`, { headers: { 'X-Page-Key': '0'.repeat(48) } })).status).toBe(403);
+    const ok = await fetch(`${base}/status`, { headers: { 'X-Page-Key': key } });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('set-cookie')).toBeNull();
     for (const what of ['stop', 'restart', 'cancel']) {
-      const res = await fetch(`${base}/seats/google/${what}`, { method: 'POST', headers: cookie });
-      expect(res.status).toBe(403);
-      expect(await res.json()).toEqual({ error: 'needs the X-Page-Key header' });
+      for (const headers of [{}, cookie]) {
+        const res = await fetch(`${base}/seats/google/${what}?k=${key}`, { method: 'POST', headers });
+        expect(res.status).toBe(403);
+        expect(await res.json()).toEqual({ error: 'needs the X-Page-Key header' });
+      }
     }
-    expect((await fetch(`${base}/seats/google/stop?k=${key}`, { method: 'POST', headers: cookie })).status).toBe(403);
-    expect((await fetch(`${base}/status`, { headers: cookie })).status).toBe(403);
     expect(s.status().seats[0].state).not.toBe('stopped');
     const withHeader = await fetch(`${base}/seats/google/stop`, { method: 'POST', headers: { 'X-Page-Key': key } });
     expect(await withHeader.json()).toEqual({ ok: true });
