@@ -9,7 +9,7 @@ export interface QuotaRow {
   limit: 'weekly' | 'five-hour';
   /** Percent remaining, 0–100. */
   remaining: number;
-  /** The refresh time as printed («2026-12-02 11:21 CET»), with no zone offset guessed; null when none is given (a 1970 date). */
+  /** The refresh time: as printed on a terminal («2026-12-02 11:21 CET»), or this Mac's local time («2026-12-02 11:21») for the piped ISO UTC form; null when none is given (a 1970 date). */
   refreshes: string | null;
 }
 
@@ -31,13 +31,34 @@ export const QUOTA_PACE_WARN_MINUTES = 60;
 export const QUOTA_TIMEOUT_MS = 30_000;
 
 // model group, two or more spaces, limit name, percent, the rest (refresh time).
-const LINE = /^(\S.*?)\s{2,}(\S.*?)\s+(\d{1,3}(?:\.\d+)?)\s*%\s*(.*)$/;
+// On a terminal the columns are padded with spaces; piped, they may be split by a tab.
+const LINE = /^(\S.*?)(?:\s{2,}|\t)(\S.*?)\s+(\d{1,3}(?:\.\d+)?)\s*%\s*(.*)$/;
 const GROUP = /^[\p{L}\p{N} ._/()+-]{1,60}$/u;
 const REFRESH = /^\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?(?: [A-Za-z0-9+:-]{1,9})?$/;
+// Piped (which is how the supervisor reads it), agy prints the refresh as ISO UTC: «2026-12-02T10:21:36Z».
+const ISO_UTC = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?(?:\.\d+)?Z$/;
+const two = (n: number): string => String(n).padStart(2, '0');
+
+/** «2026-12-02 11:21»: the wall-clock time of this Mac, which is also where the page is read. */
+export function localMinute(at: Date): string {
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+/** The refresh text to keep: the terminal form as printed, the ISO UTC form as local time, null for 1970 or anything else. */
+function refreshOf(text: string, local: (at: Date) => string): string | null {
+  if (text.startsWith('1970-')) return null;
+  if (REFRESH.test(text)) return text;
+  const iso = ISO_UTC.exec(text);
+  if (!iso) return null;
+  const [month, day, hour, minute, second] = [Number(iso[2]), Number(iso[3]), Number(iso[4]), Number(iso[5]), Number(iso[6] ?? 0)];
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  return local(new Date(Date.UTC(Number(iso[1]), month - 1, day, hour, minute, second)));
+}
+
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
 
 /** Reads the rows out of the `/usage` text. Lines it does not know are skipped; no row means «unknown». */
-export function parseQuota(text: string): QuotaRow[] {
+export function parseQuota(text: string, local: (at: Date) => string = localMinute): QuotaRow[] {
   const rows: QuotaRow[] = [];
   for (const raw of String(text).replace(ANSI, '').split(/\r?\n/)) {
     const m = LINE.exec(raw.trim());
@@ -47,7 +68,7 @@ export function parseQuota(text: string): QuotaRow[] {
     const remaining = Number(percent);
     if (!limit || !GROUP.test(group) || !(remaining >= 0 && remaining <= 100)) continue;
     const refresh = rest.trim();
-    rows.push({ group, limit, remaining, refreshes: REFRESH.test(refresh) && !refresh.startsWith('1970-') ? refresh : null });
+    rows.push({ group, limit, remaining, refreshes: refreshOf(refresh, local) });
   }
   return rows;
 }

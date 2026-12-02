@@ -26,6 +26,21 @@ function rows(fiveHour: number, weekly: number, refreshes: string | null = '2026
 }
 
 describe('quota parser', () => {
+  it('reads the piped form: ISO UTC refresh times become local time, tabs or spaces between the columns', () => {
+    // What agy prints when its output is not a terminal (seen 2 Dec 2026): «…  76%  2026-12-02T10:21:36Z».
+    const utc = (at: Date) => at.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    for (const gap of ['\t', '   ']) {
+      const piped = ['Quota:', ['Gemini Models', 'Weekly Limit Remaining', '70%', '2026-12-08T06:17:00Z'].join(gap), ['Gemini Models', 'Five Hour Limit Remaining', '76%', '2026-12-02T10:21:36Z'].join(gap), ['Claude and GPT models', 'Weekly Limit Remaining', '100%', '1970-01-01T00:00:00Z'].join(gap), ''].join('\n');
+      expect(parseQuota(piped, utc)).toEqual([
+        { group: 'Gemini Models', limit: 'weekly', remaining: 70, refreshes: '2026-12-08 06:17 UTC' },
+        { group: 'Gemini Models', limit: 'five-hour', remaining: 76, refreshes: '2026-12-02 10:21 UTC' },
+        { group: 'Claude and GPT models', limit: 'weekly', remaining: 100, refreshes: null },
+      ]);
+    }
+    expect(parseQuota('Gemini Models\tFive Hour Limit Remaining\t76%\t2026-12-02T10:21:36Z')[0].refreshes).toMatch(/^2026-12-02 \d\d:21$/);
+    expect(parseQuota('Gemini Models   Five Hour Limit Remaining   76%   2026-13-45T99:99:99Z')[0].refreshes).toBeNull();
+  });
+
   it('reads the four rows of the sample, with no refresh time for a 1970 date', () => {
     expect(parseQuota(SAMPLE)).toEqual([
       { group: 'Gemini Models', limit: 'weekly', remaining: 70, refreshes: '2026-12-08 07:17 CET' },
