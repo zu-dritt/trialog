@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseConfig, type SupervisorConfig } from '../connectors/supervisor/config.ts';
 import { PAGE } from '../connectors/supervisor/page.ts';
 import { Supervisor } from '../connectors/supervisor/supervisor.ts';
-import { applyUpdate, checkForUpdate, currentVersion, type CheckResult, type GitRun } from '../connectors/supervisor/update.ts';
+import { applyUpdate, buildName, checkForUpdate, currentVersion, type CheckResult, type GitRun } from '../connectors/supervisor/update.ts';
 
 const STANDIN = resolve('tests/fixtures/supervisor-seat-standin.mjs');
 
@@ -61,6 +61,31 @@ const detached = (checkout: string): boolean => {
 };
 
 describe('the checkout version and the look for a newer one', () => {
+  it('names a commit as the hub does: version, build and pull request', async () => {
+    const r = repos();
+    expect(await buildName(r.checkout, r.head(), opts)).toBe(''); // no package.json: no version, no name
+    writeFileSync(join(r.work, 'package.json'), JSON.stringify({ version: '0.3.0' }));
+    git(r.work, 'add', 'package.json');
+    const second = r.push('A squash merge (#300)');
+    const third = r.push('a plain commit');
+    expect(await buildName(r.checkout, second, opts)).toBe(''); // not fetched yet
+    await checkForUpdate(r.checkout, opts);
+    expect(await buildName(r.checkout, second, opts)).toBe('Trialog v0.3 · build 2 · PR 300');
+    expect(await buildName(r.checkout, third, opts)).toBe('Trialog v0.3 · build 3');
+    expect(await buildName(r.checkout, 'HEAD', opts)).toBe('');
+    expect(await buildName(join(r.checkout, 'nowhere'), second, opts)).toBe('');
+    // A shallow clone cannot count: the build is left out.
+    const shallow = join(r.checkout, '..', 'shallow');
+    git(join(r.checkout, '..'), 'clone', '--quiet', '--depth', '1', `file://${join(r.checkout, '..', 'upstream.git')}`, shallow);
+    expect(await buildName(shallow, third, opts)).toBe('Trialog v0.3');
+    git(r.work, 'rm', '--quiet', 'package.json');
+    writeFileSync(join(r.work, 'package.json'), 'not json');
+    git(r.work, 'add', 'package.json');
+    const broken = r.push('broken package (#9)');
+    await checkForUpdate(r.checkout, opts);
+    expect(await buildName(r.checkout, broken, opts)).toBe('');
+  });
+
   it('names HEAD with its subject, cut to 120 characters', async () => {
     const r = repos();
     expect(await currentVersion(r.checkout, opts)).toEqual({ ok: true, current: { sha: r.head(), subject: 'first commit' } });
@@ -284,7 +309,7 @@ describe('the supervisor, with a checkout that can be updated', () => {
     const { base, key } = await begin(r);
     await until(() => sup!.status().version.checkedAt !== null);
     const version = {
-      enabled: true, branch: 'playground', current: { sha: first, subject: 'first commit' }, latest: { sha: third, subject: 'third commit' },
+      enabled: true, branch: 'playground', current: { sha: first, subject: 'first commit' }, name: '', latest: { sha: third, subject: 'third commit' }, latestName: '',
       behind: 2, diverged: false, checkedAt: '2026-12-02T09:00:00.000Z', error: null,
     };
     expect(sup!.status().version).toEqual(version);
@@ -421,7 +446,7 @@ describe('the supervisor, with a checkout that can be updated', () => {
     const { base, key } = await begin(r, { enabled: false, exits });
     await until(() => sup!.status().version.current !== null);
     await sup!.checkUpdate();
-    expect(sup!.status().version).toEqual({ enabled: false, branch: 'playground', current: { sha: first, subject: 'first commit' }, latest: null, behind: 0, diverged: false, checkedAt: null, error: null });
+    expect(sup!.status().version).toEqual({ enabled: false, branch: 'playground', current: { sha: first, subject: 'first commit' }, name: '', latest: null, latestName: '', behind: 0, diverged: false, checkedAt: null, error: null });
     for (const path of ['/update/check', '/update/apply']) {
       expect((await fetch(`${base}${path}`, { method: 'POST', headers: { 'X-Page-Key': key }, body: JSON.stringify({ sha: latest, force: true }) })).status).toBe(404);
       expect((await fetch(`${base}${path}`, { method: 'POST', body: '{}' })).status).toBe(403);
@@ -444,9 +469,11 @@ describe('the page: version line and Update button', () => {
     expect(PAGE.indexOf('id="ver"')).toBeGreaterThan(PAGE.indexOf('<h1>'));
     expect(PAGE.indexOf('id="ver"')).toBeLessThan(PAGE.indexOf('id="quota"'));
     expect(PAGE).toContain("'Version: <code>' + esc(v.current.sha.slice(0, 7)) + '</code> · ' + esc(v.current.subject)");
-    expect(PAGE).toContain("' newer on ' + esc(v.branch) + ':</b> ' + esc(v.latest.subject) + ' <button onclick=\"update()\">Update</button>'");
+    expect(PAGE).toContain("'<b>' + esc(v.name) + '</b> · ' + esc(bare(v.current.subject)) + ' · <code>'");
+    expect(PAGE).toContain("' newer on ' + esc(v.branch) + ':</b> '");
+    expect(PAGE).toContain("' <button onclick=\"update()\">Update</button>'");
     expect(PAGE).toContain('<button onclick="check()">Check now</button>');
-    expect(PAGE).toContain("confirm('Update the seats to ' + sha.slice(0, 7) + ' and restart them?')");
+    expect(PAGE).toContain("confirm('Update the seats to ' + (ver.latestName || sha.slice(0, 7)) + ' and restart them?')");
     expect(PAGE).toContain("fetch('/update/apply', { method: 'POST', headers: H,");
     expect(PAGE).toContain('restarting…');
     expect(PAGE).toContain('restart the supervisor by hand');
@@ -470,6 +497,11 @@ describe('the page: version line and Update button', () => {
     for (const no of [{ ...base, error: 'the fetch <failed>' }, { ...base, diverged: true }, { ...base, enabled: false }, { ...base, latest: { sha: 'x"onclick="y', subject: 's' } }, { ...base, latest: null }]) {
       expect(version(no)).not.toContain('Update</button>');
     }
+    // With a name: the name people say first, the subject without its «(#n)», the commit id last.
+    const named = { ...base, current: { sha: a, subject: 'Seat supervisor: an Update button (#300)' }, name: 'Trialog v0.3 · build 302 · PR 300', latest: { sha: b, subject: 'Next <thing> (#301)' }, latestName: 'Trialog v0.3 · build 303 · PR <301>' };
+    expect(version({ ...named, behind: 0 })).toBe('<b>Trialog v0.3 · build 302 · PR 300</b> · Seat supervisor: an Update button · <code>aaaaaaa</code> · up to date, checked 10:00 <button onclick="check()">Check now</button>');
+    expect(version({ ...named, behind: 1 })).toContain('<b>1 newer on playground:</b> Trialog v0.3 · build 303 · PR &lt;301&gt; · Next &lt;thing&gt; <button onclick="update()">Update</button>');
+    expect(version({ ...named, name: '<i>x</i>', behind: 0 })).toContain('<b>&lt;i&gt;x&lt;/i&gt;</b>');
     expect(version({ ...base, error: 'the fetch <failed>' })).toContain('update check failed (the fetch &lt;failed&gt;)');
     expect(version({ ...base, diverged: true })).toContain('not on the history of playground: no update offered');
     expect(version({ ...base, enabled: false })).not.toContain('<button');

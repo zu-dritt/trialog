@@ -151,18 +151,23 @@ function version(v) {
   ver = v || null;
   if (moving && v && v.current && v.current.sha === moving) {
     moving = '';
-    document.getElementById('msg').textContent = 'Updated to ' + v.current.sha.slice(0, 7) + '.';
+    document.getElementById('msg').textContent = 'Updated to ' + (v.name || v.current.sha.slice(0, 7)) + '.';
   }
   if (moving) return restarting();
   if (!v || !v.current) return 'Version: unknown';
-  let line = 'Version: <code>' + esc(v.current.sha.slice(0, 7)) + '</code> · ' + esc(v.current.subject);
+  // The name people say first («Trialog v0.3 · build 302 · PR 300», as in the hub's footer), the commit id last.
+  let line = v.name
+    ? '<b>' + esc(v.name) + '</b> · ' + esc(bare(v.current.subject)) + ' · <code>' + esc(v.current.sha.slice(0, 7)) + '</code>'
+    : 'Version: <code>' + esc(v.current.sha.slice(0, 7)) + '</code> · ' + esc(v.current.subject);
   if (!v.enabled) return line;
   if (v.error) line += ' · <span class="err">update check failed (' + esc(v.error) + ')</span>';
   else if (v.diverged) line += ' · <span class="err">this checkout is not on the history of ' + esc(v.branch) + ': no update offered</span>';
-  else if (v.behind > 0 && v.latest && FULL.test(v.latest.sha)) line += ' · <b>' + Number(v.behind) + ' newer on ' + esc(v.branch) + ':</b> ' + esc(v.latest.subject) + ' <button onclick="update()">Update</button>';
+  else if (v.behind > 0 && v.latest && FULL.test(v.latest.sha)) line += ' · <b>' + Number(v.behind) + ' newer on ' + esc(v.branch) + ':</b> ' + (v.latestName ? esc(v.latestName) + ' · ' + esc(bare(v.latest.subject)) : esc(v.latest.subject)) + ' <button onclick="update()">Update</button>';
   else if (v.checkedAt) line += ' · up to date, checked ' + hm(v.checkedAt);
   return line + ' <button onclick="check()">Check now</button>';
 }
+// A squash merge's subject without its «(#300)»: the name beside it says «PR 300» already.
+function bare(subject) { return String(subject).replace(/\\s*\\(#\\d+\\)\\s*$/, ''); }
 function restarting() {
   const late = Date.now() - movingSince > 45000;
   return 'Updating to <code>' + esc(moving.slice(0, 7)) + '</code>: restarting…'
@@ -177,7 +182,7 @@ async function check() {
 async function update() {
   const sha = ver && ver.latest ? String(ver.latest.sha) : '';
   if (!FULL.test(sha)) return;
-  if (!confirm('Update the seats to ' + sha.slice(0, 7) + ' and restart them?')) return;
+  if (!confirm('Update the seats to ' + (ver.latestName || sha.slice(0, 7)) + ' and restart them?')) return;
   const send = (force) => fetch('/update/apply', { method: 'POST', headers: H, body: JSON.stringify(force ? { sha: sha, force: true } : { sha: sha }) });
   let r = await send(false);
   let b = await r.json().catch(() => ({}));
