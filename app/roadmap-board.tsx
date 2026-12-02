@@ -8,6 +8,7 @@ import { DAY_END_HOUR, DAY_START_HOUR, ROADMAP_COLUMNS, ROADMAP_TITLE_MAX, cardS
 import { colorOf, labelOf, type Participant } from '../lib/shared';
 import { FlightText, flightAge, flightLinkLabel } from './flight';
 import { MessageImages, type LoadImage } from './attachments';
+import { CardChips, CostBox } from './card-cost';
 import { ComposeIdea, EditCard, type CardEdit, type NewIdea } from './compose-idea';
 import { REPO, pullRequestNumbers } from './links';
 import { allMerged, settledByMerge } from './merged';
@@ -207,9 +208,16 @@ export function CardDetails({ card, load }: { card: Pick<RoadmapItem, 'descripti
 }
 
 
+/** The window's header: a card in Now is read-only because someone works on it. */
+export function viewHeading(column: RoadmapColumn): string {
+  return column === 'now' ? 'Card in Now · read-only while someone works on it' : `Card in ${COLUMN_TITLES[column].split(' /')[0]}`;
+}
+
 /**
- * A card in «Now», read-only (playground #1503, #1552): everything about it in one window, with no
- * way to change it, because someone is working on it. Esc or ✕ closes it.
+ * A card, read-only (playground #1503, #1552): everything about it in one window, with no way to
+ * change it. A card in Now opens here because someone is working on it; any other card opens here
+ * when it can't be edited from this page (Done, or no rights), so every title opens the card with
+ * its brain and cost (#2740). Esc or ✕ closes it.
  */
 export function ViewCard({ card, participants = [], now, status, load, onClose, repo = REPO }: {
   card: RoadmapItem;
@@ -235,7 +243,7 @@ export function ViewCard({ card, participants = [], now, status, load, onClose, 
     <div role="dialog" aria-modal="false" aria-label={`Card «${card.title}»`} data-view-window={card.id}
       className="fixed inset-x-0 bottom-0 z-50 flex max-h-[90vh] flex-col rounded-t-xl border border-line bg-panel shadow-2xl sm:inset-x-auto sm:right-6 sm:w-[34rem] sm:rounded-xl sm:bottom-6">
       <div className="flex items-center justify-between rounded-t-xl bg-[#2a2f3a] px-4 py-2">
-        <span className="text-sm font-semibold">Card in Now · read-only while someone works on it</span>
+        <span className="text-sm font-semibold">{viewHeading(card.column)}</span>
         <button ref={close} type="button" onClick={onClose} aria-label="Close" title="Close (Esc)" className="cursor-pointer rounded px-1.5 text-muted hover:text-fg">✕</button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4 text-sm">
@@ -255,6 +263,7 @@ export function ViewCard({ card, participants = [], now, status, load, onClose, 
           </div>
         )}
         <ProgressBar card={card} now={now} />
+        <CostBox card={card} participants={participants} now={now} />
         {card.description && <p data-view-description="" className="m-0 whitespace-pre-wrap text-fg/90">{card.description}</p>}
         {load && card.attachments.length > 0 && <MessageImages attachments={card.attachments} load={load} />}
         <div className="text-xs text-muted">Last change: {labelOf(card.updated_by, participants)} · {shortAge(card.updated_at, now)}</div>
@@ -277,9 +286,9 @@ export function RoadmapBoard({ items, participants = [], actions, busy = false, 
   // The card open in the edit window, if any.
   const [editing, setEditing] = useState<string | null>(null);
   const editCard = editing ? items.find((i) => i.id === editing) ?? null : null;
-  // The card in «Now» open read-only, if any.
+  // The card open read-only, if any: one in Now, or one this page can't edit.
   const [viewing, setViewing] = useState<string | null>(null);
-  const viewCard = viewing ? items.find((i) => i.id === viewing && i.column === 'now') ?? null : null;
+  const viewCard = viewing ? items.find((i) => i.id === viewing) ?? null : null;
   const drop = (e: DragEvent, column: RoadmapColumn, index: number) => {
     e.preventDefault();
     const id = dragged ?? e.dataTransfer.getData('text/plain');
@@ -290,6 +299,7 @@ export function RoadmapBoard({ items, participants = [], actions, busy = false, 
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-busy={busy}>
       {editCard && actions?.edit && actions.remove && (
         <EditCard key={editCard.id} card={editCard} busy={busy} onClose={() => setEditing(null)} upload={actions.upload} load={loadImage}
+          aside={<CostBox card={editCard} participants={participants} now={at} />}
           onSave={(change) => actions.edit!(editCard.id, change)} onDelete={() => actions.remove!(editCard.id)} />
       )}
       {viewCard && (
@@ -323,10 +333,8 @@ export function RoadmapBoard({ items, participants = [], actions, busy = false, 
                       <div className="text-sm font-semibold leading-snug">{actions?.edit && editable(card)
                         ? <button type="button" data-edit={card.id} draggable={false} onClick={() => setEditing(card.id)} title="Edit or delete this card"
                             className="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-fg hover:underline hover:decoration-dotted">{card.title} <span aria-hidden="true" className="text-xs font-normal text-muted">✎</span></button>
-                        : card.column === 'now'
-                          ? <button type="button" data-view={card.id} draggable={false} onClick={() => setViewing(card.id)} title="Open this card (read-only while someone works on it)"
-                              className="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-fg hover:underline hover:decoration-dotted">{card.title}</button>
-                          : card.title}{(() => { const st = boardStatus(card, at, humans, merged); return st && <CardLed status={st} />; })()}</div>
+                        : <button type="button" data-view={card.id} draggable={false} onClick={() => setViewing(card.id)} title={card.column === 'now' ? 'Open this card (read-only while someone works on it)' : 'Open this card'}
+                            className="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-fg hover:underline hover:decoration-dotted">{card.title}</button>}{(() => { const st = boardStatus(card, at, humans, merged); return st && <CardLed status={st} />; })()}</div>
                       {(card.note || card.owner || card.reviewer || card.raised_by) && (
                         <div className="mt-0.5 text-xs text-muted">
                           {cardRoles(card, participants).map((r, i) => (
@@ -351,6 +359,7 @@ export function RoadmapBoard({ items, participants = [], actions, busy = false, 
                         );
                       })()}
                       <ProgressBar card={card} now={at} />
+                      <CardChips card={card} participants={participants} now={at} />
                       <CardDetails card={card} load={loadImage} />
                       {(() => {
                         // Ship it from the card (playground #617): only for the orchestrator, only when the card names a PR.
