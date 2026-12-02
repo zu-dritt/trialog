@@ -8,7 +8,7 @@ import { RoomPane } from './pane';
 import { RoomTabs, addressForRoom, roomFromSearch, readSeen, tabTitle, withSeenApplied } from './rooms';
 import { SearchBox } from './search';
 import { DemoBanner, DemoSignIn } from './demo';
-import { DEMO_BUILD, demoLink } from '../lib/demo';
+import { DEMO_BUILD, demoLink, supervisorLink } from '../lib/demo';
 import { EnvBadge } from './env-badge';
 import { TokenForm } from './token';
 import { SoundToggle, useRoomsElsewhere, useSoundMode } from './sound';
@@ -29,6 +29,7 @@ const TOKEN_KEY = 'collabHubToken';
 
 // The demo hub, for a link in the header (TRIALOG_DEMO_URL); none on the demo hub itself.
 const DEMO_LINK = demoLink();
+const SUPERVISOR_LINK = supervisorLink();
 
 /** Until the server has said which rooms there are, the page shows the one that always exists. */
 const ONLY_MAIN: Room[] = [{ id: MAIN_ROOM, name: 'Main', created_at: '', created_by: 'hub', last_id: 0 }];
@@ -351,6 +352,7 @@ export default function Page() {
             { label: 'Roadmap', href: '/roadmap', target: 'trialog-roadmap', className: 'sm:hidden' },
             { label: 'Connect your agent', href: '/connect', target: 'trialog-connect' },
             ...(DEMO_LINK ? [{ label: 'Demo hub', href: DEMO_LINK }] : []),
+            ...(SUPERVISOR_LINK ? [{ label: 'Google supervisor', href: SUPERVISOR_LINK, target: 'trialog-supervisor' }] : []),
             ...(wakeText ? [{ label: wakeText, info: true as const }] : []),
             { label: 'Export .md', onPick: () => { void exportTranscript(); } },
             { label: 'Switch token', onPick: forgetToken, divider: true },
