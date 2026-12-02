@@ -50,6 +50,15 @@ describe('agy /usage', () => {
     });
   });
 
+  it('strips ANSI colour codes before reading a limit', () => {
+    const coloured = 'Gemini Models  Five Hour Limit Remaining  0\u001b[0m%  \u001b[32m2026-12-02 11:21 CET\u001b[0m';
+    expect(decideUsage(coloured, 0, BEFORE)).toEqual({
+      parsed: true,
+      pause: { until: AT_FIVE, refreshText: '2026-12-02 11:21 CET' },
+    });
+    expect(decideUsage('\u001b[31m0%\u001b[0m', 0, BEFORE)).toEqual({ parsed: false });
+  });
+
   it('ignores a limit of another model group', () => {
     const other = 'Claude and GPT models  Weekly Limit Remaining  0%  2026-12-08 07:17 CET';
     expect(decideUsage(`${FIVE}

@@ -34,6 +34,8 @@ export type UsageDecision =
 
 const PERCENT = /(?<![\d.])(\d{1,3}(?:\.\d+)?) ?%/;
 const CLOCK = /(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s+(Z|UTC|GMT|CEST|CET|[+-]\d{2}:?\d{2})(?![A-Za-z0-9])/i;
+/** agy colours the table. A CSI sequence is not part of a limit. */
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 /** The zones agy has been seen to print, plus a numeric offset, which needs no guess. */
 function offsetMinutes(zone: string): number | null {
@@ -81,14 +83,16 @@ function limitIn(line: string): UsageLimit | null {
 }
 
 /**
- * Limit lines in `agy -p /usage` output. A line counts only when it has a remaining percent
- * and a refresh time we can read. Anything else, including an error sentence, is ignored.
- * With no such line the reading is unusable and must not pause the seat.
+ * Limit lines in `agy -p /usage` output. Colour codes are removed first. A line counts only
+ * when it has a remaining percent and a refresh time we can read. Anything else, including an
+ * error sentence, is ignored. With no such line the reading is unusable and must not pause the seat.
  */
 export function parseUsage(text: string): UsageReading {
-  if (typeof text !== 'string' || !text.trim()) return { ok: false };
+  if (typeof text !== 'string') return { ok: false };
+  const clean = text.replace(ANSI, '');
+  if (!clean.trim()) return { ok: false };
   const limits: UsageLimit[] = [];
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of clean.split(/\r?\n/)) {
     const limit = limitIn(raw.trim());
     if (limit) limits.push(limit);
   }
