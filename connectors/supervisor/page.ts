@@ -69,11 +69,14 @@ table{border-collapse:collapse;width:100%;max-width:980px;background:#fff;border
 th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #f1f1ef;vertical-align:top}th{font-weight:600;color:#374151}
 .up{color:#15803d}.working{color:#c2410c}.restarting,.starting{color:#b45309}.stopped{color:#6b7280}
 button{font:inherit;font-size:13px;padding:3px 9px;margin:0 4px 4px 0;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer}
-button:hover{background:#f3f4f6}.bar{height:6px;background:#e5e7eb;border-radius:3px;max-width:980px;margin:6px 0 18px}
+button:hover{background:#f3f4f6}#keyform{margin:0 0 18px}#keyin{font:inherit;padding:4px 8px;border:1px solid #d1d5db;border-radius:6px;max-width:100%}.bar{height:6px;background:#e5e7eb;border-radius:3px;max-width:980px;margin:6px 0 18px}
 .bar>div{height:6px;border-radius:3px;background:#0f766e}.err{color:#b91c1c}
 #quota{max-width:980px;margin:0 0 18px}.q{margin:0 0 2px}.q+.bar{margin:4px 0 10px}.bar>div.low{background:#b91c1c}.advice{color:#b45309;margin:0}
 </style></head><body>
 <h1>Seats on this Mac</h1><p class="sub" id="sum">loading…</p><div class="bar"><div id="fill" style="width:0"></div></div>
+<form id="keyform" hidden><label for="keyin">Paste the page address, or only its key:</label><br>
+<input id="keyin" type="password" autocomplete="off" spellcheck="false" size="60"> <button type="submit">Open</button>
+<p class="sub err" id="keyerr"></p></form>
 <div id="quota"></div>
 <table><thead><tr><th>Seat</th><th>State</th><th>Job now</th><th>Runs today</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 <p class="sub" id="msg"></p>
@@ -86,8 +89,24 @@ let saved = '';
 try { saved = localStorage.getItem(STORE) || ''; } catch (e) { /* a private window: no storage */ }
 const key = fromUrl || saved;
 const H = { 'X-Page-Key': key };
-const OPEN = 'Open the address the supervisor wrote to page.url, and bookmark that one.';
-const needKey = (why) => { document.getElementById('sum').innerHTML = '<span class="err">' + why + ' ' + OPEN + '</span>'; };
+const OPEN = 'The supervisor writes the address to page.url in its state folder on this Mac. Paste it below, then bookmark the page.';
+const needKey = (why) => {
+  document.getElementById('sum').innerHTML = '<span class="err">' + why + '</span> ' + OPEN;
+  document.getElementById('keyform').hidden = false;
+};
+// A pasted address (the line in page.url) or the bare key. Anything else is refused here, before a request.
+function keyFrom(text) {
+  const t = String(text).trim();
+  let k = t;
+  try { if (/^https?:/i.test(t)) k = new URL(t).searchParams.get('k') || ''; } catch (e) { k = ''; }
+  return /^[0-9a-f]{48}$/.test(k) ? k : '';
+}
+document.getElementById('keyform').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const k = keyFrom(document.getElementById('keyin').value);
+  if (!k) { document.getElementById('keyerr').textContent = 'That is not a page address or key: the key is 48 characters, 0-9 and a-f.'; return; }
+  location.assign('/?k=' + k);
+});
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const hm = (iso) => iso ? new Date(iso).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 const pad = (n) => String(n).padStart(2, '0');
@@ -124,13 +143,15 @@ async function load() {
     saved = '';
     try { localStorage.removeItem(STORE); } catch (e) { /* no storage */ }
   }
-  if (!r.ok) { needKey('The page key was refused.'); return; }
+  if (r.status === 403) { needKey(fromUrl ? 'The key in this address is not the current one: an address from before the key was renewed stops working.' : 'The key this browser remembered is no longer the current one.'); return; }
+  if (!r.ok) { document.getElementById('sum').innerHTML = '<span class="err">The supervisor did not answer as expected (' + r.status + ').</span>'; return; }
+  document.getElementById('keyform').hidden = true;
   if (key !== saved) {
     saved = key;
     try { localStorage.setItem(STORE, key); } catch (e) { /* no storage */ }
   }
   const s = await r.json();
-  document.getElementById('sum').textContent = 'All seats: ' + s.used + ' of ' + s.cap + ' runs today · ≈ CHF ' + s.chf.toFixed(2) + ' · day ' + s.day;
+  document.getElementById('sum').textContent = 'All seats: ' + s.used + ' of ' + s.cap + ' runs today' + (s.chf > 0 ? ' · ≈ CHF ' + s.chf.toFixed(2) : '') + ' · day ' + s.day;
   document.getElementById('fill').style.width = Math.min(100, s.cap ? 100 * s.used / s.cap : 0) + '%';
   document.getElementById('quota').innerHTML = quota(s);
   document.getElementById('rows').innerHTML = s.seats.map((x) => {
