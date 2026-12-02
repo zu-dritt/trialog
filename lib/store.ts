@@ -265,6 +265,13 @@ export type AddReactionResult =
 export type PushPlatform = 'ios';
 export type PushEnv = 'sandbox' | 'production';
 /** A registered iPhone device token. `bundle_id` is the APNs topic for this device. */
+/** A stopped seat: who stopped it and when (ISO). A seat without one is running. */
+export interface SeatStop {
+  participant: string;
+  stoppedBy: string;
+  stoppedAt: string;
+}
+
 export interface PushDevice {
   participant: Sender;
   token: string;
@@ -388,6 +395,13 @@ export interface Store {
   setFlight(input: { participant: Sender; state: FlightState; text: string }): Promise<Flight>;
   /** Everyone's work in flight, with when each last wrote (within a day), by name. */
   listFlights(): Promise<Flight[]>;
+  /** Every stopped seat, by name. A seat that is not listed is running. */
+  seatStops(): Promise<SeatStop[]>;
+  /**
+   * Stops a seat or starts it again. Stopping a seat that is already stopped keeps who stopped it
+   * first and when. Starting removes the stop and returns null.
+   */
+  setSeatStop(input: { participant: string; by: string; stopped: boolean }): Promise<SeatStop | null>;
   /**
    * Registers or updates an iPhone device token for this participant. Re-registering
    * refreshes last_seen_at, may move the row to a new participant, and re-enables a disabled token.
@@ -914,6 +928,13 @@ const SCHEMA = [
      updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
      PRIMARY KEY (item_id, participant, kind, unit)
    )`,
+  // Stop switch per seat (migrations/025-seat-stops.sql): a row means the seat is stopped, no row
+  // means it runs.
+  `CREATE TABLE IF NOT EXISTS seat_stops (
+     participant TEXT PRIMARY KEY CONSTRAINT seat_stops_participant_shape CHECK (participant ~ ${NAME_SHAPE}),
+     stopped_by  TEXT NOT NULL CONSTRAINT seat_stops_stopped_by_shape CHECK (stopped_by ~ ${NAME_SHAPE}),
+     stopped_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+   )`,
 ];
 export const SCHEMA_SQL = SCHEMA.join(';\n\n') + ';\n';
 
@@ -1107,6 +1128,11 @@ const toFlight = (r: Row): Flight => ({
   since: iso(r.since) as string,
   updated_at: iso(r.updated_at) as string,
   last_message_at: iso(r.last_message_at) ?? null,
+});
+const toSeatStop = (r: Row): SeatStop => ({
+  participant: r.participant as string,
+  stoppedBy: r.stopped_by as string,
+  stoppedAt: iso(r.stopped_at) as string,
 });
 const toPushDevice = (r: Row): PushDevice => ({
   participant: r.participant as Sender,
@@ -2027,6 +2053,27 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       );
       return rows.map(toFlight);
     },
+    async seatStops() {
+      await ensure();
+      const rows = await db.query(`SELECT participant, stopped_by, stopped_at FROM seat_stops ORDER BY participant`, []);
+      return rows.map(toSeatStop);
+    },
+    async setSeatStop({ participant, by, stopped }) {
+      await ensure();
+      if (!stopped) {
+        await db.query(`DELETE FROM seat_stops WHERE participant = $1::text`, [participant]);
+        return null;
+      }
+      // The no-op update makes RETURNING give the row as it was: the first stop stays.
+      const [row] = await db.query(
+        `INSERT INTO seat_stops (participant, stopped_by, stopped_at)
+         VALUES ($1::text, $2::text, now())
+         ON CONFLICT (participant) DO UPDATE SET participant = seat_stops.participant
+         RETURNING participant, stopped_by, stopped_at`,
+        [participant, by],
+      );
+      return toSeatStop(row);
+    },
     async upsertPushDevice({ participant, token, platform, env, bundle_id }) {
       await ensure();
       const [row] = await db.query(
@@ -2678,6 +2725,7 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
   const uploads = new Map<string, StoredAttachment & { created: number }>();
   const statuses = new Map<Sender, ParticipantStatus>();
   const flights = new Map<Sender, Omit<Flight, 'last_message_at'>>();
+  const seatStops = new Map<string, SeatStop>();
   const pushDevices = new Map<string, PushDevice>();
   const streakBreaks: StreakBreak[] = [];
   const roadmap = new Map<string, RoadmapItem>();
@@ -3084,6 +3132,20 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
     },
     async listFlights() {
       return [...flights.keys()].sort((a, b) => a.localeCompare(b)).map(flightOf);
+    },
+    async seatStops() {
+      return [...seatStops.values()].sort((a, b) => a.participant.localeCompare(b.participant)).map((s) => ({ ...s }));
+    },
+    async setSeatStop({ participant, by, stopped }) {
+      if (!stopped) {
+        seatStops.delete(participant);
+        return null;
+      }
+      const before = seatStops.get(participant);
+      if (before) return { ...before };
+      const row: SeatStop = { participant: shaped(participant), stoppedBy: shaped(by), stoppedAt: new Date(now()).toISOString() };
+      seatStops.set(participant, row);
+      return { ...row };
     },
     async upsertPushDevice({ participant, token, platform, env, bundle_id }) {
       const at = timestamp();
