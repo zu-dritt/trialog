@@ -47,6 +47,10 @@ test('memory store: stop, list, stop twice keeps the first, start removes', asyn
   await stopListStopAgainStart(store, async () => { nowMs += 60_000; });
   await assert.rejects(store.setSeatStop({ participant: 'Not A Name', by: 'orchestrator', stopped: true }));
   await assert.rejects(store.setSeatStop({ participant: 'quill-2', by: 'Not A Name', stopped: true }));
+  // The same on a second stop, as Postgres does (Google's review, hub #2797).
+  await store.setSeatStop({ participant: 'quill-3', by: 'orchestrator', stopped: true });
+  await assert.rejects(store.setSeatStop({ participant: 'quill-3', by: 'Not A Name', stopped: true }));
+  await store.setSeatStop({ participant: 'quill-3', by: 'orchestrator', stopped: false });
   assert.ok(!(await store.seatStops()).some((s) => s.participant === 'quill-2'), 'a refused stop leaves nothing behind');
 });
 

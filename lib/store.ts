@@ -264,7 +264,6 @@ export type AddReactionResult =
   | { status: 'rate_limited' };
 export type PushPlatform = 'ios';
 export type PushEnv = 'sandbox' | 'production';
-/** A registered iPhone device token. `bundle_id` is the APNs topic for this device. */
 /** A stopped seat: who stopped it and when (ISO). A seat without one is running. */
 export interface SeatStop {
   participant: string;
@@ -272,6 +271,7 @@ export interface SeatStop {
   stoppedAt: string;
 }
 
+/** A registered iPhone device token. `bundle_id` is the APNs topic for this device. */
 export interface PushDevice {
   participant: Sender;
   token: string;
@@ -3141,9 +3141,10 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
         seatStops.delete(participant);
         return null;
       }
+      // Check both names first, as Postgres checks the row before ON CONFLICT: a bad name fails also on a second stop.
+      const row: SeatStop = { participant: shaped(participant), stoppedBy: shaped(by), stoppedAt: new Date(now()).toISOString() };
       const before = seatStops.get(participant);
       if (before) return { ...before };
-      const row: SeatStop = { participant: shaped(participant), stoppedBy: shaped(by), stoppedAt: new Date(now()).toISOString() };
       seatStops.set(participant, row);
       return { ...row };
     },
