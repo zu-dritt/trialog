@@ -16,7 +16,7 @@ describe('agy /usage', () => {
   it('reads a remaining percent and its refresh', () => {
     expect(parseUsage(FIVE)).toEqual({
       ok: true,
-      limits: [{ remaining: 87, refreshAt: AT_FIVE, refreshText: '2026-12-02 11:21 CET' }],
+      limits: [{ group: 'gemini models', remaining: 87, refreshAt: AT_FIVE, refreshText: '2026-12-02 11:21 CET' }],
     });
     expect(decideUsage(FIVE, 0, BEFORE)).toEqual({ parsed: true, pause: null });
     expect(decideUsage(`${FIVE}\n`, 0, BEFORE).parsed).toBe(true);
@@ -47,6 +47,19 @@ describe('agy /usage', () => {
     expect(decideUsage(`${FIVE}\nGemini Models  Weekly Limit Remaining  40%  2026-12-07 08:00 CEST`, 0, BEFORE)).toEqual({
       parsed: true,
       pause: null,
+    });
+  });
+
+  it('ignores a limit of another model group', () => {
+    const other = 'Claude and GPT models  Weekly Limit Remaining  0%  2026-12-08 07:17 CET';
+    expect(decideUsage(`${FIVE}
+${other}`, 0, BEFORE)).toEqual({ parsed: true, pause: null });
+    expect(decideUsage(`${FIVE}
+Claude and GPT models · Weekly  0%  2026-12-08 07:17 CET`, 0, BEFORE)).toEqual({ parsed: true, pause: null });
+    expect(decideUsage(`${FIVE_NONE}
+${other}`, 0, BEFORE)).toEqual({
+      parsed: true,
+      pause: { until: AT_FIVE, refreshText: '2026-12-02 11:21 CET' },
     });
   });
 

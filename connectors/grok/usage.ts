@@ -1,5 +1,5 @@
 // The Google plan quota, read from `agy -p /usage`. Google documents no error text for a
-// used-up plan, so a pause is decided only from this reading: any limit at 0% waits until
+// used-up plan, so a pause is decided only from this reading: any limit of the first model group at 0% waits until
 // that line's printed refresh, and the latest refresh wins when several are at 0%. A reading
 // we cannot parse never pauses by itself, and neither does an agy error. This parser stays
 // in the grok connector. The supervisor's own reader (connectors/supervisor/quota.ts) can
@@ -16,6 +16,8 @@ export interface UsageOutput {
 
 /** One limit line we could read: a remaining percent and the refresh printed beside it. */
 export interface UsageLimit {
+  /** The model group printed before the limit name, e.g. "Gemini Models". */
+  group: string;
   /** 0–100, as printed. */
   remaining: number;
   /** Epoch ms of the printed refresh. Seconds are 0 when the line has none. */
@@ -47,6 +49,15 @@ function offsetMinutes(zone: string): number | null {
   return (numeric[1] === '-' ? -1 : 1) * (hours * 60 + mins);
 }
 
+const GROUP_END = /\s+·\s+|\s{2,}|\s+(?:five[- ]?hour|weekly|daily|hourly|monthly)\b|\s+limit\b/i;
+
+/** The model group at the start of a limit line: the text before the limit name. */
+function groupOf(line: string, percentAt: number): string {
+  const head = line.slice(0, percentAt);
+  const end = GROUP_END.exec(head);
+  return (end ? head.slice(0, end.index) : head).trim().toLowerCase();
+}
+
 function limitIn(line: string): UsageLimit | null {
   const pct = PERCENT.exec(line);
   const clock = CLOCK.exec(line);
@@ -66,7 +77,7 @@ function limitIn(line: string): UsageLimit | null {
   const back = new Date(refreshAt + offset * 60_000);
   if (back.getUTCFullYear() !== year || back.getUTCMonth() !== month - 1 || back.getUTCDate() !== day) return null;
   const refreshText = clock[0].replace(/\s+/g, ' ').trim().slice(0, 80);
-  return { remaining, refreshAt, refreshText };
+  return { group: groupOf(line, pct.index), remaining, refreshAt, refreshText };
 }
 
 /**
@@ -93,8 +104,12 @@ export function decideUsage(stdout: unknown, code: number | null, now: number): 
   if (code !== 0 || typeof stdout !== 'string') return { parsed: false };
   const reading = parseUsage(stdout);
   if (!reading.ok) return { parsed: false };
+  // Only the first group counts: the seat's own model. Another group (for example
+  // "Claude and GPT models") can be used up in the app without touching this seat.
+  const own = reading.limits[0]?.group;
   let latest: UsageLimit | null = null;
   for (const limit of reading.limits) {
+    if (limit.group !== own) continue;
     if (limit.remaining !== 0 || limit.refreshAt <= now) continue;
     if (!latest || limit.refreshAt > latest.refreshAt) latest = limit;
   }
