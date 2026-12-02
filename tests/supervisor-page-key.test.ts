@@ -18,6 +18,7 @@ function config(dir: string): SupervisorConfig {
     envFile: null,
     shared: { runsPerDay: 5, chfPerRun: 1 },
     quota: { everyMinutes: 15, enabled: false },
+    update: { enabled: false, remote: 'origin', branch: 'playground', checkEveryMinutes: 60 },
     seats: [
       { name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main'], consolePort: 4611, hubTools: true },
     ],
@@ -150,13 +151,30 @@ describe('the supervisor page key, served', () => {
       expect(page.status).toBe(200);
       expect(page.headers.get('set-cookie')).toBeNull();
       expect(page.headers.get('cache-control')).toBe('no-store');
-      expect(page.headers.get('content-security-policy')).toBe("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'");
+      expect(page.headers.get('content-security-policy')).toBe("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'");
       expect(page.headers.get('x-frame-options')).toBe('DENY');
       expect(page.headers.get('referrer-policy')).toBe('no-referrer');
       const html = await page.text();
       expect(html).toBe(PAGE);
       expect(html).not.toContain(key);
     }
+  });
+
+  it('has the hub\'s three dots as its tab icon, served by itself without the key', async () => {
+    const s = await begin(mkdtempSync(join(tmpdir(), 'supervisor-')));
+    expect(PAGE).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+    const icon = await fetch(`http://127.0.0.1:${s.port}/favicon.svg`);
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get('content-type')).toBe('image/svg+xml');
+    expect(icon.headers.get('set-cookie')).toBeNull();
+    const svg = await icon.text();
+    expect(svg).toContain('<svg xmlns=');
+    expect(svg.match(/<circle /g)?.length).toBe(3);
+    expect(svg).not.toContain(keyOf(s));
+  });
+
+  it('clears the field after a paste without a key, so a pasted token does not stay on screen', () => {
+    expect(PAGE).toContain("document.getElementById('keyin').value = '';");
   });
 
   it('answers /status and the actions only with the X-Page-Key header, never a cookie or ?k=', async () => {

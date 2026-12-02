@@ -2,6 +2,8 @@
 // restarts one that exits (1 s, 2 s, 4 s … at most 30 s), keeps each seat's output in its own log,
 // and answers the seats' budget question on 127.0.0.1 from one ledger file (hub #2437, #2440).
 // It also reads the plan quota the seats share (`<agent> -p /usage`) at start and on a timer.
+// It looks for a newer commit of the upstream branch at start and on a timer, and moves the checkout
+// there only on the page's «Update» (update.ts); it then stops the seats and exits, for launchd to start it again.
 // It never reads a hub token: each seat reads its own token file.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -11,8 +13,9 @@ import { join } from 'node:path';
 import { retryDelay } from '../grok/decide.ts';
 import { baseEnvironment, budgetKeyFile, loadEnvFile, pageKeyFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
 import { Ledger, total } from './ledger.ts';
-import { PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
+import { FAVICON, PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
 import { quotaAdvice, readQuota, type QuotaReading, type QuotaResult } from './quota.ts';
+import { applyUpdate, checkForUpdate, currentVersion, type ApplyResult, type CheckResult, type Commit, type UpdateOptions } from './update.ts';
 
 /** A seat that stayed up this long starts its back-off again from 1 s. */
 export const HEALTHY_MS = 60_000;
@@ -38,6 +41,23 @@ export interface SeatStatus {
   job: JobNow;
 }
 
+/** The version the checkout is on and what the last look at the upstream branch found. */
+export interface VersionStatus {
+  /** False when `update.enabled` is off: nothing is fetched and no update is offered. */
+  enabled: boolean;
+  /** The upstream branch name, for the page's «n newer on <branch>». */
+  branch: string;
+  /** HEAD of the checkout; null only when git could not say. */
+  current: Commit | null;
+  /** The upstream commit of the last good check. */
+  latest: Commit | null;
+  behind: number;
+  diverged: boolean;
+  checkedAt: string | null;
+  /** Why the last check failed (a short fixed reason), else null. */
+  error: string | null;
+}
+
 export interface SupervisorOptions {
   /** The program and arguments that run one seat. Default: this Node and the checkout's connectors/grok/main.ts. */
   seatCommand?: (cfg: SupervisorConfig) => { command: string; args: string[] };
@@ -45,6 +65,17 @@ export interface SupervisorOptions {
   clock?: () => Date;
   /** Reads the plan quota. Default: `<agent> -p /usage` in the stateDir, with HOME, PATH, USER, LANG, TMPDIR only. Must not throw. */
   readQuota?: (cfg: SupervisorConfig) => Promise<QuotaResult>;
+  /**
+   * Ends the process after an update, so the service manager (launchd's KeepAlive) starts the new code.
+   * Default: process.exit. Tests pass their own.
+   */
+  exit?: (code: number) => void;
+  /** Stand-ins for update.ts, for tests. None of them may throw. */
+  update?: {
+    current?: (checkout: string, opts: UpdateOptions) => ReturnType<typeof currentVersion>;
+    check?: (checkout: string, opts: UpdateOptions) => Promise<CheckResult>;
+    apply?: (checkout: string, sha: string, opts: UpdateOptions) => Promise<ApplyResult>;
+  };
 }
 
 interface Seat {
@@ -112,11 +143,17 @@ export class Supervisor {
   private quotaHistory: { at: string; rows: QuotaReading['rows'] }[] = [];
   private quotaRunning: Promise<void> | null = null;
   private quotaTimer: ReturnType<typeof setInterval> | null = null;
+  private version: VersionStatus;
+  private updateRunning: Promise<void> | null = null;
+  private updateTimer: ReturnType<typeof setInterval> | null = null;
+  /** True from an accepted /update/apply until the process ends: no second one beside it. */
+  private applying = false;
 
   constructor(cfg: SupervisorConfig, opts: SupervisorOptions = {}) {
     this.cfg = cfg;
     this.opts = opts;
     this.ledger = new Ledger(join(cfg.stateDir, 'ledger.json'), cfg.shared.runsPerDay, opts.clock);
+    this.version = { enabled: cfg.update.enabled, branch: cfg.update.branch, current: null, latest: null, behind: 0, diverged: false, checkedAt: null, error: null };
     for (const seat of cfg.seats) {
       this.seats.set(seat.name, {
         cfg: seat, child: null, state: 'stopped', restarts: 0, failures: 0, startedAt: 0, since: new Date(), consoleUrl: null, timer: null, held: false,
@@ -162,12 +199,21 @@ export class Supervisor {
       this.quotaTimer = setInterval(() => void this.refreshQuota(), this.cfg.quota.everyMinutes * 60_000);
       this.quotaTimer.unref();
     }
+    // The current commit is a local read, shown even with updates off. Fetching happens only when they are on.
+    void this.readCurrentVersion().then(() => {
+      if (!this.cfg.update.enabled || this.stopped) return;
+      void this.checkUpdate();
+      this.updateTimer = setInterval(() => void this.checkUpdate(), this.cfg.update.checkEveryMinutes * 60_000);
+      this.updateTimer.unref();
+    });
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.quotaTimer) clearInterval(this.quotaTimer);
     this.quotaTimer = null;
+    if (this.updateTimer) clearInterval(this.updateTimer);
+    this.updateTimer = null;
     await Promise.all([...this.seats.values()].map((seat) => this.halt(seat)));
     this.server?.closeAllConnections();
     await new Promise((resolve) => (this.server ? this.server.close(resolve) : resolve(undefined)));
@@ -234,7 +280,79 @@ export class Supervisor {
     }
   }
 
-  status(): { day: string; used: number; cap: number; chf: number; quota: QuotaReading | null; quotaError: string | null; seats: SeatStatus[] } {
+  // ── version and update ──────────────────────────────────────────────────────────────────────
+
+  private updateOptions(): UpdateOptions {
+    return { remote: this.cfg.update.remote, branch: this.cfg.update.branch, env: this.opts.env ?? process.env };
+  }
+
+  private async readCurrentVersion(): Promise<void> {
+    try {
+      const result = await (this.opts.update?.current ?? currentVersion)(this.cfg.checkout, this.updateOptions());
+      if (result.ok) this.version = { ...this.version, current: result.current };
+    } catch {
+      // Unknown stays unknown.
+    }
+  }
+
+  /**
+   * Looks for a newer upstream commit once, unless a look (or an update) is running: then it waits
+   * for that one. Never rejects. A failed look keeps the last good result and records the reason.
+   */
+  checkUpdate(): Promise<void> {
+    // Not while an update is being applied: the old process must keep reporting the old version until it exits.
+    if (this.stopped || this.applying || !this.cfg.update.enabled) return Promise.resolve();
+    this.updateRunning ??= this.checkUpdateOnce().finally(() => {
+      this.updateRunning = null;
+    });
+    return this.updateRunning;
+  }
+
+  private async checkUpdateOnce(): Promise<void> {
+    let result: CheckResult;
+    try {
+      result = await (this.opts.update?.check ?? checkForUpdate)(this.cfg.checkout, this.updateOptions());
+    } catch {
+      result = { ok: false, reason: 'the update check failed' };
+    }
+    const checkedAt = (this.opts.clock?.() ?? new Date()).toISOString();
+    if (!result.ok) {
+      this.version = { ...this.version, checkedAt, error: String(result.reason).slice(0, 120) };
+      return;
+    }
+    this.version = { ...this.version, current: result.current, latest: result.latest, behind: result.behind, diverged: result.diverged, checkedAt, error: null };
+  }
+
+  /** The first seat that is in the middle of a turn, by its events log; null when none is. */
+  private seatMidTurn(): string | null {
+    for (const s of this.seats.values()) {
+      if (s.state === 'stopped') continue;
+      if (jobFromEvents(tail(join(seatDir(this.cfg, s.cfg), 'events.jsonl'))).ids) return s.cfg.name;
+    }
+    return null;
+  }
+
+  /**
+   * Moves the checkout to `sha` (update.ts decides whether it may). It waits for a running look
+   * first, so git never runs twice in the checkout from here. Never rejects.
+   */
+  private async applyUpdateOnce(sha: string): Promise<ApplyResult> {
+    while (this.updateRunning) await this.updateRunning;
+    let done: () => void = () => undefined;
+    this.updateRunning = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    try {
+      return await (this.opts.update?.apply ?? applyUpdate)(this.cfg.checkout, sha, this.updateOptions());
+    } catch {
+      return { ok: false, reason: 'the update failed' };
+    } finally {
+      this.updateRunning = null;
+      done();
+    }
+  }
+
+  status(): { day: string; used: number; cap: number; chf: number; quota: QuotaReading | null; quotaError: string | null; version: VersionStatus; seats: SeatStatus[] } {
     const count = this.ledger.snapshot();
     const used = total(count);
     return {
@@ -244,6 +362,7 @@ export class Supervisor {
       chf: Math.round(used * this.cfg.shared.chfPerRun * 100) / 100,
       quota: this.quota,
       quotaError: this.quotaError,
+      version: this.version,
       seats: [...this.seats.values()].map((s) => ({
         name: s.cfg.name,
         model: s.cfg.model,
@@ -371,6 +490,11 @@ export class Supervisor {
   // ── page ────────────────────────────────────────────────────────────────────────────────────
 
   private async page(req: IncomingMessage, res: ServerResponse, url: URL, json: (status: number, body: unknown) => void): Promise<void> {
+    if (req.method === 'GET' && url.pathname === '/favicon.svg') {
+      // The hub's own three dots, so the tab is found at a glance. Static, no secret, no key needed.
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'max-age=86400', 'X-Content-Type-Options': 'nosniff' }).end(FAVICON);
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/') {
       // The page itself is static: no secret and no seat data. It is served with or without ?k=, and its
       // script sends the key (from ?k=, else from the page's own storage) as X-Page-Key. No cookie: a
@@ -380,7 +504,7 @@ export class Supervisor {
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer',
         'X-Frame-Options': 'DENY',
-        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'",
       }).end(PAGE);
       return;
     }
@@ -388,6 +512,7 @@ export class Supervisor {
     const key = req.headers['x-page-key'];
     if (typeof key !== 'string' || !same(key, this.pageKey)) return json(403, { error: 'needs the X-Page-Key header' });
     if (req.method === 'GET' && url.pathname === '/status') return json(200, this.status());
+    if (url.pathname === '/update/check' || url.pathname === '/update/apply') return this.updatePage(req, res, url, json);
     const action = /^\/seats\/([a-z][a-z0-9-]{0,23})\/(stop|restart|cancel)$/.exec(url.pathname);
     if (req.method !== 'POST' || !action) return json(404, { error: 'not found' });
     const [, name, what] = action;
@@ -395,6 +520,58 @@ export class Supervisor {
     if (what === 'stop') return json(200, { ok: await this.stopSeat(name) });
     if (what === 'restart') return json(200, { ok: await this.restartSeat(name) });
     return json(200, { ok: await this.cancelTurn(name) });
+  }
+
+  /** POST /update/check and POST /update/apply {"sha": "<40 hex>", "force"?: true}. The caller has checked the page key. */
+  private async updatePage(req: IncomingMessage, res: ServerResponse, url: URL, json: (status: number, body: unknown) => void): Promise<void> {
+    if (req.method !== 'POST' || !this.cfg.update.enabled) return json(404, { error: 'not found' });
+    if (url.pathname === '/update/check') {
+      if (this.applying) return json(409, { ok: false, error: 'an update is running' });
+      await this.checkUpdate();
+      return json(200, { ok: true, version: this.version });
+    }
+    let raw = '';
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > 1024) return json(413, { error: 'too large' });
+    }
+    let body: { sha?: unknown; force?: unknown };
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+      body = parsed as { sha?: unknown; force?: unknown };
+    } catch {
+      return json(400, { error: 'send {"sha": "<40 hex characters>"}' });
+    }
+    const sha = body.sha;
+    if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) return json(400, { error: 'send {"sha": "<40 hex characters>"}' });
+    if (this.applying || this.stopped) return json(409, { ok: false, error: 'an update is running' });
+    const busy = body.force === true ? null : this.seatMidTurn();
+    if (busy) return json(409, { ok: false, error: 'a seat is in the middle of a turn', seat: busy });
+    this.applying = true;
+    const result = await this.applyUpdateOnce(sha);
+    if (!result.ok) {
+      this.applying = false;
+      // A refusal often means upstream moved on: look again, so the page offers the commit that is the latest now.
+      await this.checkUpdate();
+      return json(409, { ok: false, error: String(result.reason).slice(0, 120) });
+    }
+    // The checkout has moved. Answer first, then stop the seats as stop() does and end the process:
+    // launchd's KeepAlive starts it again from the new checkout. `applying` stays set until then, and
+    // /status keeps naming the old commit: this process still runs the old code, so the page waits for the new one.
+    await new Promise<void>((resolve) => {
+      // A browser that went away must not leave the supervisor on new files with the old code running.
+      const giveUp = setTimeout(resolve, 2_000);
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify({ ok: true }), () => {
+        clearTimeout(giveUp);
+        resolve();
+      });
+    });
+    try {
+      await this.stop();
+    } finally {
+      (this.opts.exit ?? ((code: number) => process.exit(code)))(0);
+    }
   }
 
   /** Asks the seat's own console to cancel its turn, with that console's key. */

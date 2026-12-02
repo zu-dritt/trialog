@@ -14,7 +14,13 @@ if (isMain) {
   }
   try {
     const cfg = parseConfig(JSON.parse(readFileSync(file, 'utf8')));
-    const supervisor = new Supervisor(cfg);
+    const supervisor = new Supervisor(cfg, {
+      // After the page's «Update»: the checkout has moved and the seats are stopped. launchd (KeepAlive) starts the new code.
+      exit: (code) => {
+        process.stdout.write('Updated: the checkout moved to the new commit. Exiting so the service manager starts it again; when started by hand, start it again by hand.\n');
+        process.exit(code);
+      },
+    });
     const stop = () => void supervisor.stop().then(() => process.exit(0));
     process.on('SIGTERM', stop);
     process.on('SIGINT', stop);

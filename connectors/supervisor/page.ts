@@ -3,6 +3,8 @@
 // hold, so a seat cannot stop another). The page shows each seat's state, the job it is on, its
 // runs today and ≈ CHF, and has Stop, Restart, Cancel turn and Open console. Above the seats:
 // the plan quota the seats share, as two bars (five-hour and weekly limit) with the advice line.
+// Under the heading: the version the checkout is on, and an Update button when the upstream branch
+// has a newer commit (update.ts decides what an update may do; the page only asks).
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 
 /** What a seat is doing, from the tail of its events.jsonl. */
@@ -59,9 +61,13 @@ export function tail(path: string, bytes = 64 * 1024): string {
   }
 }
 
+/** The tab icon: the hub's three dots (app/icon.svg). Served at /favicon.svg, so the page itself names no outside address. */
+export const FAVICON = '<svg xmlns="http' + '://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#16233f"/>'
+  + '<circle cx="32" cy="20.5" r="9" fill="#f0883e"/><circle cx="19" cy="43" r="9" fill="#c792ea"/><circle cx="45" cy="43" r="9" fill="#4fb3ff"/></svg>';
+
 export const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Google supervisor · Trialog</title>
+<meta name="referrer" content="no-referrer"><title>Google supervisor · Trialog</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:24px;color:#1f2937;background:#fbfaf7}
 h1{font-size:20px;font-weight:600;margin:0 0 4px}.sub{color:#6b7280;margin:0 0 16px}
@@ -72,8 +78,9 @@ button{font:inherit;font-size:13px;padding:3px 9px;margin:0 4px 4px 0;border:1px
 button:hover{background:#f3f4f6}#keyform{margin:0 0 18px}#keyin{font:inherit;padding:4px 8px;border:1px solid #d1d5db;border-radius:6px;max-width:100%}.bar{height:6px;background:#e5e7eb;border-radius:3px;max-width:980px;margin:6px 0 18px}
 .bar>div{height:6px;border-radius:3px;background:#0f766e}.err{color:#b91c1c}
 #quota{max-width:980px;margin:0 0 18px}.q{margin:0 0 2px}.q+.bar{margin:4px 0 10px}.bar>div.low{background:#b91c1c}.advice{color:#b45309;margin:0}
+#ver{margin:0 0 4px}#ver button{margin:0 0 0 6px}
 </style></head><body>
-<h1>Seats on this Mac</h1><p class="sub" id="sum">loading…</p><div class="bar"><div id="fill" style="width:0"></div></div>
+<h1>Seats on this Mac</h1><p class="sub" id="ver"></p><p class="sub" id="sum">loading…</p><div class="bar"><div id="fill" style="width:0"></div></div>
 <form id="keyform" hidden><label for="keyin">Paste the page address, or only its key:</label><br>
 <input id="keyin" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" size="72"> <button type="submit">Open</button>
 <p class="sub err" id="keyerr"></p></form>
@@ -107,6 +114,8 @@ document.getElementById('keyform').addEventListener('submit', (e) => {
   if (!k) {
     const n = document.getElementById('keyin').value.trim().length;
     document.getElementById('keyerr').textContent = 'No page key in that (' + n + ' characters pasted). The key is the 48 characters after «?k=» in the page address, 0-9 and a-f. It is not your hub token.';
+    // Whatever it was (a hub token, say) does not stay on screen for a screenshot.
+    document.getElementById('keyin').value = '';
     return;
   }
   location.assign('/?k=' + k);
@@ -135,6 +144,53 @@ function quota(s) {
   return '<p class="sub">Quota · ' + esc(mine[0].group) + ' · read ' + hm(q.at) + '</p>' + bars
     + (q.advice ? '<p class="advice">' + esc(q.advice) + '</p>' : '') + failed;
 }
+// The version line. «moving» is the commit an accepted update is going to, until /status reports it.
+const FULL = /^[0-9a-f]{40}$/;
+let ver = null, moving = '', movingSince = 0;
+function version(v) {
+  ver = v || null;
+  if (moving && v && v.current && v.current.sha === moving) {
+    moving = '';
+    document.getElementById('msg').textContent = 'Updated to ' + v.current.sha.slice(0, 7) + '.';
+  }
+  if (moving) return restarting();
+  if (!v || !v.current) return 'Version: unknown';
+  let line = 'Version: <code>' + esc(v.current.sha.slice(0, 7)) + '</code> · ' + esc(v.current.subject);
+  if (!v.enabled) return line;
+  if (v.error) line += ' · <span class="err">update check failed (' + esc(v.error) + ')</span>';
+  else if (v.diverged) line += ' · <span class="err">this checkout is not on the history of ' + esc(v.branch) + ': no update offered</span>';
+  else if (v.behind > 0 && v.latest && FULL.test(v.latest.sha)) line += ' · <b>' + Number(v.behind) + ' newer on ' + esc(v.branch) + ':</b> ' + esc(v.latest.subject) + ' <button onclick="update()">Update</button>';
+  else if (v.checkedAt) line += ' · up to date, checked ' + hm(v.checkedAt);
+  return line + ' <button onclick="check()">Check now</button>';
+}
+function restarting() {
+  const late = Date.now() - movingSince > 45000;
+  return 'Updating to <code>' + esc(moving.slice(0, 7)) + '</code>: restarting…'
+    + (late ? ' <span class="err">No answer from the new version yet. If the supervisor was started by hand and not as a service, restart the supervisor by hand.</span>' : '');
+}
+async function check() {
+  document.getElementById('msg').textContent = 'Checking for a newer version…';
+  const r = await fetch('/update/check', { method: 'POST', headers: H });
+  document.getElementById('msg').textContent = r.ok ? 'Checked.' : 'Check refused (' + r.status + ').';
+  load();
+}
+async function update() {
+  const sha = ver && ver.latest ? String(ver.latest.sha) : '';
+  if (!FULL.test(sha)) return;
+  if (!confirm('Update the seats to ' + sha.slice(0, 7) + ' and restart them?')) return;
+  const send = (force) => fetch('/update/apply', { method: 'POST', headers: H, body: JSON.stringify(force ? { sha: sha, force: true } : { sha: sha }) });
+  let r = await send(false);
+  let b = await r.json().catch(() => ({}));
+  if (r.status === 409 && b.seat) {
+    if (!confirm(b.seat + ' is in the middle of a turn. Update anyway and cut that turn off?')) return;
+    r = await send(true);
+    b = await r.json().catch(() => ({}));
+  }
+  if (!r.ok) { document.getElementById('msg').textContent = 'Update refused: ' + (b.error || r.status) + '.'; load(); return; }
+  moving = sha; movingSince = Date.now();
+  document.getElementById('msg').textContent = '';
+  document.getElementById('ver').innerHTML = restarting();
+}
 async function act(name, what) {
   const r = await fetch('/seats/' + encodeURIComponent(name) + '/' + what, { method: 'POST', headers: H });
   document.getElementById('msg').textContent = r.ok ? name + ': ' + what + ' sent' : name + ': ' + what + ' refused (' + r.status + ')';
@@ -142,12 +198,18 @@ async function act(name, what) {
 }
 async function load() {
   if (!key) { needKey('This browser has no page key yet.'); return; }
-  const r = await fetch('/status', { headers: H });
+  let r;
+  try { r = await fetch('/status', { headers: H }); } catch (e) {
+    // No answer: expected for some seconds after an update, while the service starts again.
+    if (moving) document.getElementById('ver').innerHTML = restarting();
+    return;
+  }
   if (r.status === 403 && !fromUrl && saved) {
     saved = '';
     try { localStorage.removeItem(STORE); } catch (e) { /* no storage */ }
   }
   if (r.status === 403) { needKey(fromUrl ? 'The key in this address is not the current one: an address from before the key was renewed stops working.' : 'The key this browser remembered is no longer the current one.'); return; }
+  if (!r.ok && moving) { document.getElementById('ver').innerHTML = restarting(); return; }
   if (!r.ok) { document.getElementById('sum').innerHTML = '<span class="err">The supervisor did not answer as expected (' + r.status + ').</span>'; return; }
   document.getElementById('keyform').hidden = true;
   if (key !== saved) {
@@ -157,6 +219,7 @@ async function load() {
   const s = await r.json();
   document.getElementById('sum').textContent = 'All seats: ' + s.used + ' of ' + s.cap + ' runs today' + (s.chf > 0 ? ' · ≈ CHF ' + s.chf.toFixed(2) : '') + ' · day ' + s.day;
   document.getElementById('fill').style.width = Math.min(100, s.cap ? 100 * s.used / s.cap : 0) + '%';
+  document.getElementById('ver').innerHTML = version(s.version);
   document.getElementById('quota').innerHTML = quota(s);
   document.getElementById('rows').innerHTML = s.seats.map((x) => {
     const state = x.job.ids ? 'working' : x.state;

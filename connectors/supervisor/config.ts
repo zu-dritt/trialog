@@ -35,12 +35,18 @@ export interface SupervisorConfig {
   shared: { runsPerDay: number; chfPerRun: number };
   /** The plan quota (`<agent> -p /usage`): read at start and then every `everyMinutes`, unless off. */
   quota: { everyMinutes: number; enabled: boolean };
+  /** The «Update» button: which branch the checkout follows, and how often the supervisor looks for a newer commit. */
+  update: { enabled: boolean; remote: string; branch: string; checkEveryMinutes: number };
   seats: SeatConfig[];
 }
 
 const MODEL = /^[a-z0-9][a-z0-9.-]{0,63}$/;
 const AGENT = /^[A-Za-z0-9_./-]+$/;
 const ROOM = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** A git remote name: it starts with a letter or digit, so it can never be read as an option. */
+export const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
+/** A git branch name: words of letters, digits, «_», «-» and single dots, joined by «/». No «..», no «@», no «:». */
+export const BRANCH_NAME = /^(?=.{1,80}$)[A-Za-z0-9][A-Za-z0-9_-]*(?:[./][A-Za-z0-9_-]+)*$/;
 
 export class SupervisorConfigError extends Error {
   constructor(message: string) {
@@ -100,6 +106,16 @@ export function parseConfig(raw: unknown): SupervisorConfig {
   if (typeof everyMinutes !== 'number' || !Number.isInteger(everyMinutes) || everyMinutes < 5 || everyMinutes > 240) fail('quota.everyMinutes must be a whole number from 5 to 240.');
   if (quotaRaw.enabled !== undefined && typeof quotaRaw.enabled !== 'boolean') fail('quota.enabled must be true or false.');
   const quota = { everyMinutes, enabled: quotaRaw.enabled ?? true };
+  if (c.update !== undefined && (!c.update || typeof c.update !== 'object' || Array.isArray(c.update))) fail('update must be an object.');
+  const updateRaw = (c.update ?? {}) as Record<string, unknown>;
+  if (updateRaw.enabled !== undefined && typeof updateRaw.enabled !== 'boolean') fail('update.enabled must be true or false.');
+  const remote = updateRaw.remote ?? 'origin';
+  if (typeof remote !== 'string' || !REMOTE_NAME.test(remote)) fail('update.remote must be a git remote name like origin.');
+  const branch = updateRaw.branch ?? 'playground';
+  if (typeof branch !== 'string' || !BRANCH_NAME.test(branch)) fail('update.branch must be a git branch name like playground.');
+  const checkEveryMinutes = updateRaw.checkEveryMinutes ?? 60;
+  if (typeof checkEveryMinutes !== 'number' || !Number.isInteger(checkEveryMinutes) || checkEveryMinutes < 15 || checkEveryMinutes > 1440) fail('update.checkEveryMinutes must be a whole number from 15 to 1440.');
+  const update = { enabled: updateRaw.enabled ?? true, remote, branch, checkEveryMinutes };
   if (!Array.isArray(c.seats) || c.seats.length === 0) fail('seats must list at least one seat.');
   if (c.seats.length > 8) fail('seats may list at most 8 seats.');
   const supervisorPort = port(c.port, 'port');
@@ -143,6 +159,7 @@ export function parseConfig(raw: unknown): SupervisorConfig {
     envFile: c.envFile === undefined ? null : absolute(c.envFile, 'envFile'),
     shared,
     quota,
+    update,
     seats,
   };
 }
