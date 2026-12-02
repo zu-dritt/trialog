@@ -52,7 +52,10 @@ function refreshOf(text: string, local: (at: Date) => string): string | null {
   if (!iso) return null;
   const [month, day, hour, minute, second] = [Number(iso[2]), Number(iso[3]), Number(iso[4]), Number(iso[5]), Number(iso[6] ?? 0)];
   if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
-  return local(new Date(Date.UTC(Number(iso[1]), month - 1, day, hour, minute, second)));
+  const at = new Date(Date.UTC(Number(iso[1]), month - 1, day, hour, minute, second));
+  // 31 February would roll over into March: a date that is not on the calendar is no refresh time.
+  if (at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day) return null;
+  return local(at);
 }
 
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;

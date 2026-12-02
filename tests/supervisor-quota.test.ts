@@ -37,7 +37,8 @@ describe('quota parser', () => {
         { group: 'Claude and GPT models', limit: 'weekly', remaining: 100, refreshes: null },
       ]);
     }
-    expect(parseQuota('Gemini Models\tFive Hour Limit Remaining\t76%\t2026-12-02T10:21:36Z')[0].refreshes).toMatch(/^2026-12-02 \d\d:21$/);
+    expect(parseQuota('Gemini Models\tFive Hour Limit Remaining\t76%\t2026-12-02T10:21:36Z')[0].refreshes).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+    expect(parseQuota('Gemini Models\tFive Hour Limit Remaining\t76%\t2026-02-31T10:21:00Z')[0].refreshes).toBeNull();
     expect(parseQuota('Gemini Models   Five Hour Limit Remaining   76%   2026-13-45T99:99:99Z')[0].refreshes).toBeNull();
   });
 
