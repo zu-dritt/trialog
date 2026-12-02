@@ -5,11 +5,11 @@
 // It never reads a hub token: each seat reads its own token file.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { retryDelay } from '../grok/decide.ts';
-import { baseEnvironment, budgetKeyFile, loadEnvFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
+import { baseEnvironment, budgetKeyFile, loadEnvFile, pageKeyFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
 import { Ledger, total } from './ledger.ts';
 import { PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
 import { quotaAdvice, readQuota, type QuotaReading, type QuotaResult } from './quota.ts';
@@ -67,12 +67,50 @@ function same(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+/** The shape of a page key: 48 hex characters (24 random bytes). */
+const PAGE_KEY = /^[0-9a-f]{48}$/;
+
+/**
+ * The page key in `file`, when it holds a valid one; else a new key, written there (atomic, mode 600).
+ * It lasts across restarts, so the page's address can be reloaded and bookmarked. Delete the file
+ * and restart for a new key.
+ */
+export function lastingPageKey(file: string): string {
+  try {
+    const kept = readFileSync(file, 'utf8').trim();
+    if (PAGE_KEY.test(kept)) {
+      chmodSync(file, 0o600);
+      return kept;
+    }
+  } catch {
+    // No file yet, or not readable: a new key below.
+  }
+  const key = randomBytes(24).toString('hex');
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${key}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
+  return key;
+}
+
+/** The value of the `sv` cookie in a Cookie header, or ''. */
+function pageCookie(header: string | undefined): string {
+  for (const part of (header ?? '').split(';')) {
+    const at = part.indexOf('=');
+    if (at > 0 && part.slice(0, at).trim() === 'sv') return part.slice(at + 1).trim();
+  }
+  return '';
+}
+
 export class Supervisor {
   readonly cfg: SupervisorConfig;
   readonly ledger: Ledger;
   private readonly key = randomBytes(24).toString('hex');
-  /** The page's own key, so a seat holding the budget key cannot stop another seat. */
-  private readonly pageKey = randomBytes(24).toString('hex');
+  /**
+   * The page's own key, so a seat holding the budget key cannot stop another seat.
+   * start() replaces it with the lasting one from <stateDir>/page.key.
+   */
+  private pageKey = randomBytes(24).toString('hex');
   private readonly seats = new Map<string, Seat>();
   private readonly opts: SupervisorOptions;
   private server: Server | null = null;
@@ -100,7 +138,7 @@ export class Supervisor {
     return `http://127.0.0.1:${this.port}/budget`;
   }
 
-  /** The page address, with its key. Written to <stateDir>/page.url (mode 600), never logged. */
+  /** The page address, with its key (the lasting one, once started). Written to <stateDir>/page.url (mode 600), never logged. */
   get pageUrl(): string {
     return `http://127.0.0.1:${this.port}/?k=${this.pageKey}`;
   }
@@ -114,6 +152,7 @@ export class Supervisor {
     this.extraEnv = loadEnvFile(this.cfg);
     mkdirSync(this.cfg.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(budgetKeyFile(this.cfg), `${this.key}\n`, { mode: 0o600 });
+    this.pageKey = lastingPageKey(pageKeyFile(this.cfg));
     this.server = createServer((req, res) => {
       // A throw (a full disk on the ledger) answers 500, so the seat fails closed and this process stays up (Grok, #2446).
       this.handle(req, res).catch(() => {
@@ -342,6 +381,11 @@ export class Supervisor {
 
   private async page(req: IncomingMessage, res: ServerResponse, url: URL, json: (status: number, body: unknown) => void): Promise<void> {
     if (req.method === 'GET' && url.pathname === '/') {
+      if (!url.searchParams.has('k') && same(pageCookie(req.headers.cookie), this.pageKey)) {
+        // A plain link from another page in the same browser: the cookie only leads to the keyed address.
+        res.writeHead(302, { Location: `/?k=${this.pageKey}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).end();
+        return;
+      }
       if (!same(url.searchParams.get('k') ?? '', this.pageKey)) {
         res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Open the address in page.url (it carries the key).');
         return;
@@ -352,9 +396,12 @@ export class Supervisor {
         'Referrer-Policy': 'no-referrer',
         'X-Frame-Options': 'DENY',
         'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+        // No Secure: the page is http on 127.0.0.1. The cookie never authorises /status or an action.
+        'Set-Cookie': `sv=${this.pageKey}; HttpOnly; SameSite=Lax; Path=/`,
       }).end(PAGE);
       return;
     }
+    // Only the header counts here, never the cookie: another site cannot set a header (the CSRF guard).
     const key = req.headers['x-page-key'];
     if (typeof key !== 'string' || !same(key, this.pageKey)) return json(403, { error: 'needs the X-Page-Key header' });
     if (req.method === 'GET' && url.pathname === '/status') return json(200, this.status());

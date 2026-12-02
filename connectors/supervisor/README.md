@@ -15,7 +15,12 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
 - **Shared daily cap.** One ledger, `<stateDir>/ledger.json`, counts runs per seat for the local day. A restart keeps it. A seat asks `POST /budget` with the key from `<stateDir>/budget.key` (new each start, mode 600) before each run: `200` runs, `429` means the shared cap is reached. Each seat's own `runsPerDay` applies as well. With no answer a seat starts no run (`GROK_BUDGET_URL` in `connectors/grok/README.md`).
 - **Quota.** The seats share one flat-rate plan with a five-hour and a weekly limit. At start and then every `quota.everyMinutes` the supervisor runs `<agent> -p /usage` (no shell, in `<stateDir>`, with `HOME`, `PATH`, `USER`, `LANG`, `TMPDIR` only, 30 s at most; checked on agy 1.5.22), keeps the latest reading and writes it to `<stateDir>/quota.json` (mode 600). The page shows the first model group's two limits as bars («87 % left · refreshes 11:21») and one line of advice when a limit is low (under 20 %), used up, or going fast. A read that fails keeps the last good reading and shows only a short reason, never the agent's output. `/status` carries it as `quota: { at, rows, advice } | null` and `quotaError`.
 - **Tokens.** The supervisor never reads a hub token; each seat reads its own file.
-- **Page.** `http://127.0.0.1:<port>/?k=<page key>`, written to `<stateDir>/page.url` (mode 600) at each start: all seats' runs today against the shared cap and ≈ CHF, and per seat its state, the turn it is on (from its `events.jsonl`), runs today, and Stop, Restart, Cancel turn, Open console. The page key is its own: the seats' budget key does not open it. It refreshes every 3 s. Reach it on the Mac itself, or through Screen Sharing; it does not listen on the network.
+- **Page.** `http://127.0.0.1:<port>/?k=<page key>`, written to `<stateDir>/page.url` (mode 600) at each start: all seats' runs today against the shared cap and ≈ CHF, and per seat its state, the turn it is on (from its `events.jsonl`), runs today, and Stop, Restart, Cancel turn, Open console. The page key is its own: the seats' budget key does not open it. It refreshes every 3 s. The tab is titled «Trialog - Google supervisor».
+  - **A lasting key.** The page key is kept in `<stateDir>/page.key` (mode 600) and used again at each start, so the address keeps its `?k=…`, a reload works, and it can be bookmarked. A missing or broken `page.key` is replaced by a new key. (The budget key is still new at each start.)
+  - **A bookmark holds the key.** Keep it only in the orchestrator's own browser profiles on that Mac: no synced or shared profile, no note, no chat.
+  - **A new page key:** delete `<stateDir>/page.key` and restart the supervisor. Old bookmarks and cookies then get the 403 text; open the new address from `page.url`.
+  - **A plain link.** Opening the keyed address also sets a cookie (`sv`, `HttpOnly`, `SameSite=Lax`). After that, `http://127.0.0.1:<port>/` without the key, e.g. a link in the hub opened in the same browser, answers `302` to the keyed address. The cookie opens nothing else: `/status` and Stop, Restart, Cancel turn need the `X-Page-Key` header, which only the page itself sends.
+  Reach it on the Mac itself, or through Screen Sharing; it does not listen on the network.
 - **Not in this step:** streaming seat events to the hub so everyone follows in Trialog (card rm_ac379545cfc4dc3f).
 
 ## Config
@@ -99,12 +104,13 @@ Steps for the human orchestrator, once the decision card has an Agree. Lines mar
    ```bash
    sudo launchctl bootstrap system /Library/LaunchDaemons/dev.trialog.seats.plist
    ```
-6. Open the page: on the Mac, open the address in this file in a browser.
+6. Open the page: on the Mac, open the address in this file in a browser. It stays the same across restarts, so you can bookmark it (in your own browser profile on that Mac only: the bookmark holds the key).
    ```bash
    sudo cat /Users/trialoggoogle/.trialog-seats/page.url
    ```
 
 **Later:**
+- New page key (old bookmarks stop working): `sudo rm /Users/trialoggoogle/.trialog-seats/page.key`, then `sudo launchctl kickstart -k system/dev.trialog.seats`, then step 6.
 - New version: step 2 with the new SHA, then `sudo launchctl kickstart -k system/dev.trialog.seats`. The ledger keeps today's count.
 - Stop everything: `sudo launchctl bootout system/dev.trialog.seats` (launchd stops the seats with it).
 - Logs: `~/.trialog-seats/supervisor.err`, and per seat `~/.trialog-seats/seats/<name>/seat.log` and `events.jsonl`.

@@ -61,7 +61,7 @@ export function tail(path: string, bytes = 64 * 1024): string {
 
 export const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Seats</title>
+<meta name="referrer" content="no-referrer"><title>Trialog - Google supervisor</title>
 <style>
 body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:24px;color:#1f2937;background:#fbfaf7}
 h1{font-size:20px;font-weight:600;margin:0 0 4px}.sub{color:#6b7280;margin:0 0 16px}
@@ -79,7 +79,6 @@ button:hover{background:#f3f4f6}.bar{height:6px;background:#e5e7eb;border-radius
 <p class="sub" id="msg"></p>
 <script>
 const key = new URLSearchParams(location.search).get('k') || '';
-history.replaceState(null, '', location.pathname);
 const H = { 'X-Page-Key': key };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const hm = (iso) => iso ? new Date(iso).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
@@ -112,7 +111,7 @@ async function act(name, what) {
 }
 async function load() {
   const r = await fetch('/status', { headers: H });
-  if (!r.ok) { document.getElementById('sum').innerHTML = '<span class="err">The page key was refused. Open the address the supervisor wrote to page.url.</span>'; return; }
+  if (!r.ok) { document.getElementById('sum').innerHTML = '<span class="err">The page key was refused. Open the address the supervisor wrote to page.url, and bookmark that one.</span>'; return; }
   const s = await r.json();
   document.getElementById('sum').textContent = 'All seats: ' + s.used + ' of ' + s.cap + ' runs today · ≈ CHF ' + s.chf.toFixed(2) + ' · day ' + s.day;
   document.getElementById('fill').style.width = Math.min(100, s.cap ? 100 * s.used / s.cap : 0) + '%';

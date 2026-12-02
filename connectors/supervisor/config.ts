@@ -189,6 +189,11 @@ export function budgetKeyFile(cfg: SupervisorConfig): string {
   return join(cfg.stateDir, 'budget.key');
 }
 
+/** Where the page key is kept across restarts (mode 600). */
+export function pageKeyFile(cfg: SupervisorConfig): string {
+  return join(cfg.stateDir, 'page.key');
+}
+
 /** HOME, PATH, USER, LANG and TMPDIR from the supervisor's own environment: all that is passed on from it. */
 export function baseEnvironment(base: Readonly<Record<string, string | undefined>>): Record<string, string> {
   const env: Record<string, string> = {};
