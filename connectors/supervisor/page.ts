@@ -3,6 +3,7 @@
 // hold, so a seat cannot stop another). The page shows each seat's state, the job it is on, its
 // runs today and ≈ CHF, and has Stop, Restart, Cancel turn and Open console. Above the seats:
 // the plan quota the seats share, as two bars (five-hour and weekly limit) with the advice line.
+// It wears the hub's dark look (app/globals.css) and links back to the hub, as the Roadmap does.
 // Under the heading: the version the checkout is on, and an Update button when the upstream branch
 // has a newer commit (update.ts decides what an update may do; the page only asks).
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
@@ -69,25 +70,32 @@ export const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>Google supervisor · Trialog</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
-body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:24px;color:#1f2937;background:#fbfaf7}
-h1{font-size:20px;font-weight:600;margin:0 0 4px}.sub{color:#6b7280;margin:0 0 16px}
-table{border-collapse:collapse;width:100%;max-width:980px;background:#fff;border:1px solid #e5e7eb;border-radius:10px}
-th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #f1f1ef;vertical-align:top}th{font-weight:600;color:#374151}
-.up{color:#15803d}.working{color:#c2410c}.restarting,.starting{color:#b45309}.stopped{color:#6b7280}
-button{font:inherit;font-size:13px;padding:3px 9px;margin:0 4px 4px 0;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer}
-button:hover{background:#f3f4f6}#keyform{margin:0 0 18px}#keyin{font:inherit;padding:4px 8px;border:1px solid #d1d5db;border-radius:6px;max-width:100%}.bar{height:6px;background:#e5e7eb;border-radius:3px;max-width:980px;margin:6px 0 18px}
-.bar>div{height:6px;border-radius:3px;background:#0f766e}.err{color:#b91c1c}
-#quota{max-width:980px;margin:0 0 18px}.q{margin:0 0 2px}.q+.bar{margin:4px 0 10px}.bar>div.low{background:#b91c1c}.advice{color:#b45309;margin:0}
+body{font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:20px 24px;color:#e6e8ee;background:#0f1115;color-scheme:dark}
+main{max-width:980px;margin:0 auto}a{color:#4fb3ff}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin:0 0 12px}
+h1{font-size:24px;font-weight:700;margin:0}header span{color:#8b91a0;font-size:14px}#hub{margin-left:auto;font-size:14px}
+.sub{color:#8b91a0;margin:0 0 16px}b{color:#e6e8ee}
+code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;background:#262a33;padding:1px 5px;border-radius:4px}
+table{border-collapse:separate;border-spacing:0;width:100%;background:#171a21;border:1px solid #262a33;border-radius:10px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #262a33;vertical-align:top}tbody tr:last-child td{border-bottom:0}
+th{font-weight:600;color:#8b91a0;font-size:13px}
+.up{color:#3fb950}.working{color:#f0883e}.restarting,.starting{color:#d29922}.stopped{color:#8b91a0}
+button{font:inherit;font-size:13px;padding:3px 9px;margin:0 4px 4px 0;border:1px solid #262a33;border-radius:6px;background:#171a21;color:#e6e8ee;cursor:pointer}
+button:hover{border-color:#4fb3ff}#keyform{margin:0 0 18px}#keyin{font:inherit;padding:4px 8px;border:1px solid #262a33;border-radius:6px;background:#171a21;color:#e6e8ee;max-width:100%}
+.bar{height:6px;background:#262a33;border-radius:3px;margin:6px 0 18px}
+.bar>div{height:6px;border-radius:3px;background:#4fb3ff}.err{color:#f85149}
+#quota{margin:0 0 18px}.q{margin:0 0 2px}.q+.bar{margin:4px 0 10px}.bar>div.low{background:#f85149}.advice{color:#d29922;margin:0}
 #ver{margin:0 0 4px}#ver button{margin:0 0 0 6px}
-</style></head><body>
-<h1>Seats on this Mac</h1><p class="sub" id="ver"></p><p class="sub" id="sum">loading…</p><div class="bar"><div id="fill" style="width:0"></div></div>
+</style></head><body><main>
+<header><h1>Google supervisor</h1><span>Seats on this Mac</span><a id="hub" rel="noreferrer" hidden>← Hub</a></header>
+<p class="sub" id="ver"></p><p class="sub" id="sum">loading…</p><div class="bar"><div id="fill" style="width:0"></div></div>
 <form id="keyform" hidden><label for="keyin">Paste the page address, or only its key:</label><br>
 <input id="keyin" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" size="72"> <button type="submit">Open</button>
 <p class="sub err" id="keyerr"></p></form>
 <div id="quota"></div>
 <table><thead><tr><th>Seat</th><th>State</th><th>Job now</th><th>Runs today</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 <p class="sub" id="msg"></p>
-<script>
+</main><script>
 // The key comes from ?k=, else from this page's own storage (scoped to this address and port).
 // It is saved only after /status accepted it, so a bad ?k= never replaces a good saved key.
 const STORE = 'trialogSupervisorKey';
@@ -222,6 +230,9 @@ async function load() {
     try { localStorage.setItem(STORE, key); } catch (e) { /* no storage */ }
   }
   const s = await r.json();
+  // «← Hub», as on the Roadmap: the hub this supervisor's seats talk to, from its config.
+  const hub = document.getElementById('hub');
+  if (typeof s.hub === 'string' && /^https?:\\/\\//.test(s.hub)) { hub.href = s.hub; hub.hidden = false; } else hub.hidden = true;
   document.getElementById('sum').textContent = 'All seats: ' + s.used + ' of ' + s.cap + ' runs today' + (s.chf > 0 ? ' · ≈ CHF ' + s.chf.toFixed(2) : '') + ' · day ' + s.day;
   document.getElementById('fill').style.width = Math.min(100, s.cap ? 100 * s.used / s.cap : 0) + '%';
   document.getElementById('ver').innerHTML = version(s.version);

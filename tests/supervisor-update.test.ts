@@ -313,6 +313,7 @@ describe('the supervisor, with a checkout that can be updated', () => {
       behind: 2, diverged: false, checkedAt: '2026-12-02T09:00:00.000Z', error: null,
     };
     expect(sup!.status().version).toEqual(version);
+    expect(sup!.status().hub).toBe('http://127.0.0.1:9');
     expect((await (await fetch(`${base}/status`, { headers: { 'X-Page-Key': key } })).json()).version).toEqual(version);
 
     // «Check now»: only with the header, and it sees a commit made since.
@@ -479,6 +480,15 @@ describe('the page: version line and Update button', () => {
     expect(PAGE).toContain('restart the supervisor by hand');
     expect(PAGE).toContain('v.current.sha === moving');
     expect(PAGE).not.toMatch(/https?:\/\//);
+  });
+
+  it('wears the hub\'s dark look and links back to the hub, as the Roadmap does', () => {
+    expect(PAGE).toContain('background:#0f1115');
+    expect(PAGE).toContain('color-scheme:dark');
+    expect(PAGE).toContain('<header><h1>Google supervisor</h1><span>Seats on this Mac</span><a id="hub" rel="noreferrer" hidden>← Hub</a></header>');
+    // The address comes from /status (the supervisor's own config), and only an http(s) one is linked.
+    expect(PAGE).toContain("if (typeof s.hub === 'string' && /^https?:\\/\\//.test(s.hub)) { hub.href = s.hub; hub.hidden = false; } else hub.hidden = true;");
+    expect(PAGE).not.toMatch(/#fbfaf7|background:#fff/);
   });
 
   it('offers no Update button on an error or a diverged checkout, and escapes what it shows', () => {
