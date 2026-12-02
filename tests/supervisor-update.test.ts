@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -474,5 +474,15 @@ describe('the page: version line and Update button', () => {
     expect(version({ ...base, diverged: true })).toContain('not on the history of playground: no update offered');
     expect(version({ ...base, enabled: false })).not.toContain('<button');
     expect(version(null)).toBe('Version: unknown');
+  });
+});
+
+describe('the update runs no git hooks', () => {
+  it('the real git runner puts core.hooksPath=/dev/null in front of every command', async () => {
+    const { applyUpdate, NO_HOOKS } = await import('../connectors/supervisor/update.ts');
+    expect([...NO_HOOKS]).toEqual(['-c', 'core.hooksPath=/dev/null']);
+    const source = readFileSync('connectors/supervisor/update.ts', 'utf8');
+    expect(source).toContain('[...NO_HOOKS, ...args]');
+    expect(typeof applyUpdate).toBe('function');
   });
 });

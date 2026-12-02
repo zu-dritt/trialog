@@ -32,11 +32,14 @@ const SHA = /^[0-9a-f]{40}$/;
  */
 export type GitRun = (args: string[], opts: { cwd: string; env: Record<string, string>; timeoutMs: number }) => Promise<string>;
 
+/** No hooks: the seats' agents work in this checkout as the same user and could leave a post-checkout hook there. */
+export const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'] as const;
+
 const runGit: GitRun = (args, opts) =>
   new Promise((resolve, reject) => {
     const child = execFile(
       'git',
-      args,
+      [...NO_HOOKS, ...args],
       { cwd: opts.cwd, env: opts.env as NodeJS.ProcessEnv, timeout: opts.timeoutMs, killSignal: 'SIGKILL', maxBuffer: 256 * 1024, encoding: 'utf8' },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
