@@ -73,7 +73,7 @@ export function quotaAdvice(rows: readonly QuotaRow[], history: readonly Pick<Qu
   if (weekly && weekly.remaining <= QUOTA_EMPTY_PERCENT) return `weekly limit used up${until(weekly)}`;
   if (fiveHour && fiveHour.remaining < QUOTA_LOW_PERCENT) return `low: seats will pause${until(fiveHour)}`;
   if (weekly && weekly.remaining < QUOTA_LOW_PERCENT) return 'weekly limit low';
-  if (fiveHour && history.length >= 2) {
+  if (fiveHour && fiveHour.refreshes && history.length >= 2) {
     // The pace since the oldest reading of the same five-hour window (same refresh time).
     const last = history[history.length - 1];
     const first = history.find((h) => seatLimits(h.rows).fiveHour?.refreshes === fiveHour.refreshes);
