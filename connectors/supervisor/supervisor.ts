@@ -15,7 +15,7 @@ import { baseEnvironment, budgetKeyFile, loadEnvFile, pageKeyFile, seatDir, seat
 import { Ledger, total } from './ledger.ts';
 import { FAVICON, PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
 import { quotaAdvice, readQuota, type QuotaReading, type QuotaResult } from './quota.ts';
-import { applyUpdate, checkForUpdate, currentVersion, type ApplyResult, type CheckResult, type Commit, type UpdateOptions } from './update.ts';
+import { applyUpdate, buildName, checkForUpdate, currentVersion, type ApplyResult, type CheckResult, type Commit, type UpdateOptions } from './update.ts';
 
 /** A seat that stayed up this long starts its back-off again from 1 s. */
 export const HEALTHY_MS = 60_000;
@@ -49,8 +49,12 @@ export interface VersionStatus {
   branch: string;
   /** HEAD of the checkout; null only when git could not say. */
   current: Commit | null;
+  /** What people call `current`: «Trialog v0.3 · build 302 · PR 300». '' when unknown. */
+  name: string;
   /** The upstream commit of the last good check. */
   latest: Commit | null;
+  /** What people call `latest`; '' when unknown. */
+  latestName: string;
   behind: number;
   diverged: boolean;
   checkedAt: string | null;
@@ -73,6 +77,7 @@ export interface SupervisorOptions {
   /** Stand-ins for update.ts, for tests. None of them may throw. */
   update?: {
     current?: (checkout: string, opts: UpdateOptions) => ReturnType<typeof currentVersion>;
+    name?: (checkout: string, sha: string, opts: UpdateOptions) => Promise<string>;
     check?: (checkout: string, opts: UpdateOptions) => Promise<CheckResult>;
     apply?: (checkout: string, sha: string, opts: UpdateOptions) => Promise<ApplyResult>;
   };
@@ -153,7 +158,7 @@ export class Supervisor {
     this.cfg = cfg;
     this.opts = opts;
     this.ledger = new Ledger(join(cfg.stateDir, 'ledger.json'), cfg.shared.runsPerDay, opts.clock);
-    this.version = { enabled: cfg.update.enabled, branch: cfg.update.branch, current: null, latest: null, behind: 0, diverged: false, checkedAt: null, error: null };
+    this.version = { enabled: cfg.update.enabled, branch: cfg.update.branch, current: null, name: '', latest: null, latestName: '', behind: 0, diverged: false, checkedAt: null, error: null };
     for (const seat of cfg.seats) {
       this.seats.set(seat.name, {
         cfg: seat, child: null, state: 'stopped', restarts: 0, failures: 0, startedAt: 0, since: new Date(), consoleUrl: null, timer: null, held: false,
@@ -289,9 +294,18 @@ export class Supervisor {
   private async readCurrentVersion(): Promise<void> {
     try {
       const result = await (this.opts.update?.current ?? currentVersion)(this.cfg.checkout, this.updateOptions());
-      if (result.ok) this.version = { ...this.version, current: result.current };
+      if (result.ok) this.version = { ...this.version, current: result.current, name: await this.nameOf(result.current.sha) };
     } catch {
       // Unknown stays unknown.
+    }
+  }
+
+  /** «Trialog v0.3 · build 302 · PR 300» for a commit of the checkout; '' when it cannot be said. */
+  private async nameOf(sha: string): Promise<string> {
+    try {
+      return String(await (this.opts.update?.name ?? buildName)(this.cfg.checkout, sha, this.updateOptions())).slice(0, 80);
+    } catch {
+      return '';
     }
   }
 
@@ -320,7 +334,9 @@ export class Supervisor {
       this.version = { ...this.version, checkedAt, error: String(result.reason).slice(0, 120) };
       return;
     }
-    this.version = { ...this.version, current: result.current, latest: result.latest, behind: result.behind, diverged: result.diverged, checkedAt, error: null };
+    const name = await this.nameOf(result.current.sha);
+    const latestName = result.latest.sha === result.current.sha ? name : await this.nameOf(result.latest.sha);
+    this.version = { ...this.version, current: result.current, name, latest: result.latest, latestName, behind: result.behind, diverged: result.diverged, checkedAt, error: null };
   }
 
   /** The first seat that is in the middle of a turn, by its events log; null when none is. */

@@ -5,6 +5,7 @@
 // the checkout, with HOME, PATH, USER, LANG and TMPDIR only. Nothing here throws, and a failure
 // is a short fixed reason, never git's output (it could hold a path or an address).
 import { execFile } from 'node:child_process';
+import { buildLabel, pullRequestOf, versionLabel } from '../../lib/build.ts';
 import { BRANCH_NAME, REMOTE_NAME, baseEnvironment } from './config.ts';
 
 export interface Commit {
@@ -99,6 +100,40 @@ export async function currentVersion(checkout: string, opts: UpdateOptions = {})
     return current ? { ok: true, current } : { ok: false, reason: 'could not read the current commit' };
   } catch {
     return { ok: false, reason: 'could not read the current commit' };
+  }
+}
+
+/**
+ * What people call the commit `sha`, the way the hub's footer does: «Trialog v0.3 · build 302 · PR 300».
+ * The version is the one in that commit's package.json, the build is the count of commits leading
+ * up to it (the Playground's build number, scripts/playground-deploy.js) and the pull request is
+ * read from its subject. The build is left out when git cannot count (or in a shallow clone, where
+ * the count would be wrong); '' when the version is unknown. Never rejects.
+ */
+export async function buildName(checkout: string, sha: unknown, opts: UpdateOptions = {}): Promise<string> {
+  try {
+    if (typeof sha !== 'string' || !SHA.test(sha)) return '';
+    const git = gitIn(checkout, opts);
+    let version = '';
+    try {
+      const pkg = JSON.parse(await git(['show', `${sha}:package.json`])) as { version?: unknown };
+      if (typeof pkg.version === 'string') version = versionLabel(pkg.version);
+    } catch {
+      return '';
+    }
+    let build = '';
+    try {
+      if ((await git(['rev-parse', '--is-shallow-repository'])).trim() === 'false') {
+        const counted = (await git(['rev-list', '--count', sha])).trim();
+        if (/^[1-9]\d{0,6}$/.test(counted)) build = counted;
+      }
+    } catch {
+      // No build number then.
+    }
+    const commit = await commitOf(git, sha);
+    return buildLabel(version, build, commit ? pullRequestOf(commit.subject) : '');
+  } catch {
+    return '';
   }
 }
 
