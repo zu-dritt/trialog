@@ -3,7 +3,9 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { buildName, currentVersion } from '../supervisor/update.ts';
 import { budgetUrlAllowed } from './budget.ts';
+import type { ConsoleVersion } from './console.ts';
 import { GrokConnector, type GrokConfig } from './daemon.ts';
 import { isAgyCommand, spawnUsage } from './usage.ts';
 import {
@@ -78,6 +80,13 @@ export function readBudget(
   return { url, key };
 }
 
+/** The checkout's commit and its name («Trialog v0.3 · build 302 · PR 300»). Null when git cannot say. Never rejects. */
+export async function checkoutVersion(checkout: string): Promise<ConsoleVersion | null> {
+  const result = await currentVersion(checkout);
+  if (!result.ok) return null;
+  return { ...result.current, name: (await buildName(checkout, result.current.sha)).slice(0, 80) };
+}
+
 export function loadConfig(source: Readonly<Record<string, string | undefined>>, paths: { cwd: string; home: string }): GrokConfig {
   const dir = join(paths.home, '.trialog-grok');
   const [command, ...args] = env('GROK_AGENT', 'agy acp', source).split(/\s+/).filter(Boolean);
@@ -111,6 +120,8 @@ export function loadConfig(source: Readonly<Record<string, string | undefined>>,
     hubTools: onOff('GROK_HUB_TOOLS', source),
     // Same binary as the turn, without the model arguments: `agy -p /usage`. Another command has no plan reading.
     readUsage: isAgyCommand(command) ? () => spawnUsage(command, agentEnvironment(source, hubToken)) : undefined,
+    // The supervisor names the checkout it runs from; the console shows that commit as the supervisor's page does.
+    readVersion: source.GROK_AGENT_CWD ? () => checkoutVersion(source.GROK_AGENT_CWD!) : undefined,
   };
 }
 

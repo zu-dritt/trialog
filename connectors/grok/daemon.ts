@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { loadReplyParents } from '../../lib/hub-permit.ts';
-import { ConsoleServer } from './console.ts';
+import { ConsoleServer, type ConsoleVersion } from './console.ts';
 import {
   Burst,
   FLIGHT_BUILDING,
@@ -68,6 +68,11 @@ export interface GrokConfig {
    * about the quota run. `loadConfig` sets it when the agent command is agy.
    */
   readUsage?: () => Promise<UsageOutput>;
+  /**
+   * The commit the seat runs, for the console's version line. Absent: no version line, which is
+   * how tests run. `loadConfig` sets it when the supervisor names the checkout (GROK_AGENT_CWD).
+   */
+  readVersion?: () => Promise<ConsoleVersion | null>;
   /** Clock for the plan pause and the daily ledger. Tests pass a fake. Default is the wall clock. */
   now?: () => number;
 }
@@ -95,6 +100,7 @@ export class GrokConnector {
   private worker: AcpWorker | null = null;
   private workerGen = 0;
   private me = '';
+  private version: ConsoleVersion | null = null;
   private humans = new Set<string>();
   private cursors: Record<string, number> = {};
   private ledger: Ledger = { day: '', used: 0, lastRunAt: 0 };
@@ -141,7 +147,12 @@ export class GrokConnector {
     this.hub = new HubClient(cfg.hubUrl, cfg.hubToken);
     this.journal = new Journal(cfg.logPath, [cfg.hubToken]);
     this.burst = new Burst(cfg.quietMs, cfg.maxWaitMs);
-    this.console = new ConsoleServer((text) => this.checkIn(text), () => this.cancel(), () => this.snapshot());
+    this.console = new ConsoleServer(
+      (text) => this.checkIn(text),
+      () => this.cancel(),
+      () => this.snapshot(),
+      () => ({ hub: cfg.hubUrl, supervisor: supervisorPage(cfg.budget?.url), version: this.version }),
+    );
   }
 
   snapshot() {
@@ -203,6 +214,8 @@ export class GrokConnector {
     for (const m of pending) this.burst.push(m, this.now());
     if (pending.length) this.holdBuilding();
     await this.console.listen(this.cfg.consolePort);
+    // Read once: a seat restarts after an update, so the line stays true.
+    void this.cfg.readVersion?.().then((v) => (this.version = v), () => undefined);
     if (this.console.host !== '127.0.0.1') throw new Error(`console bound ${this.console.host}, expected 127.0.0.1`);
     this.journal.write({ kind: 'up', me: this.me, rooms: this.cursors });
     void this.ensureWorker();
@@ -813,5 +826,19 @@ export class GrokConnector {
       timer = setTimeout(finish, ms);
       this.abort.signal.addEventListener('abort', finish);
     });
+  }
+}
+
+/**
+ * The supervisor's page, from the budget address it gave the seat (http://127.0.0.1:<port>/budget).
+ * The page there finds its key in its own storage, so a plain link opens it. Null without a supervisor.
+ */
+export function supervisorPage(budgetUrl: string | undefined): string | null {
+  if (!budgetUrl) return null;
+  try {
+    const url = new URL(budgetUrl);
+    return url.protocol === 'http:' && url.hostname === '127.0.0.1' ? `${url.origin}/` : null;
+  } catch {
+    return null;
   }
 }
