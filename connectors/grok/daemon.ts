@@ -33,6 +33,7 @@ import { HubClient } from './hubclient.ts';
 import { Journal } from './journal.ts';
 import { BUDGET_RETRY_MS, askBudget, sharedCapNote, type BudgetAnswer } from './budget.ts';
 import { reviewDiffNote } from './review-diff.ts';
+import { decideUsage, planPauseNote, type UsageOutput } from './usage.ts';
 import { AcpWorker, type WorkerEvent } from './worker.ts';
 
 export interface GrokConfig {
@@ -62,12 +63,23 @@ export interface GrokConfig {
   budget?: { url: string; key: string };
   /** GROK_HUB_TOOLS. false: the agent may call no MCP tool at all (a desk seat). Absent means true. */
   hubTools?: boolean;
+  /**
+   * Reads `agy -p /usage` before a turn. Absent: no plan check, which is how tests that are not
+   * about the quota run. `loadConfig` sets it when the agent command is agy.
+   */
+  readUsage?: () => Promise<UsageOutput>;
+  /** Clock for the plan pause and the daily ledger. Tests pass a fake. Default is the wall clock. */
+  now?: () => number;
 }
 
 interface Saved {
   cursors?: Record<string, number>;
   ledger?: Ledger;
   noticeDay?: string;
+  /** A plan pause still in the future, and the refresh a note was already posted for. */
+  planUntil?: number;
+  planNotedUntil?: number;
+  planRefreshText?: string;
   /** Received, not yet started. Kept across a restart so a saved cursor does not drop them. */
   queued?: HubMessage[];
   /** A turn that started and did not finish. */
@@ -87,6 +99,12 @@ export class GrokConnector {
   private cursors: Record<string, number> = {};
   private ledger: Ledger = { day: '', used: 0, lastRunAt: 0 };
   private noticeDay = '';
+  /** Epoch ms. Turns wait until this time when a plan limit is at 0%. 0 means not paused. */
+  private planUntil = 0;
+  /** The refresh we already posted one hub note for. A later pause with the same instant stays quiet. */
+  private planNotedUntil = 0;
+  /** The refresh as `agy` printed it, kept for that one note. */
+  private planRefreshText = '';
   /** Messages that already killed the agent once. A second death drops them. */
   private failedOnce = new Set<number>();
   private burst: Burst;
@@ -137,8 +155,13 @@ export class GrokConnector {
       agentUp: this.agentUp,
       queued: this.burst.size + this.later.length + this.checkIns.length,
       cursors: { ...this.cursors },
-      gapMs: waitForGap(ledger.lastRunAt, Date.now(), this.cfg.minGapMs),
+      gapMs: waitForGap(ledger.lastRunAt, this.now(), this.cfg.minGapMs),
+      planPauseUntil: this.planUntil > this.now() ? this.planUntil : 0,
     };
+  }
+
+  private now(): number {
+    return this.cfg.now ? this.cfg.now() : Date.now();
   }
 
   get consoleUrl(): string {
@@ -157,8 +180,11 @@ export class GrokConnector {
   async start(): Promise<void> {
     const saved = this.load();
     ({ me: this.me, humans: this.humans } = await this.hub.participants());
-    this.ledger = ledgerToday(saved.ledger, new Date());
+    this.ledger = ledgerToday(saved.ledger, new Date(this.now()));
     this.noticeDay = saved.noticeDay ?? '';
+    this.planUntil = typeof saved.planUntil === 'number' && Number.isFinite(saved.planUntil) && saved.planUntil > this.now() ? saved.planUntil : 0;
+    this.planNotedUntil = typeof saved.planNotedUntil === 'number' && Number.isFinite(saved.planNotedUntil) ? saved.planNotedUntil : 0;
+    this.planRefreshText = typeof saved.planRefreshText === 'string' ? saved.planRefreshText.slice(0, 80) : '';
     for (const id of saved.retried ?? []) this.failedOnce.add(id);
     for (const room of this.cfg.rooms) {
       this.cursors[room] = saved.cursors && room in saved.cursors ? saved.cursors[room] : await this.hub.newestId(room);
@@ -174,7 +200,7 @@ export class GrokConnector {
       this.failedOnce.add(m.id);
       pending.push(m);
     }
-    for (const m of pending) this.burst.push(m, Date.now());
+    for (const m of pending) this.burst.push(m, this.now());
     if (pending.length) this.holdBuilding();
     await this.console.listen(this.cfg.consolePort);
     if (this.console.host !== '127.0.0.1') throw new Error(`console bound ${this.console.host}, expected 127.0.0.1`);
@@ -259,7 +285,7 @@ export class GrokConnector {
         continue;
       }
       if (shouldWake(m, this.me, this.humans, this.cfg.wake ?? 'all')) {
-        this.burst.push(m, Date.now());
+        this.burst.push(m, this.now());
         this.journal.write({ kind: 'queued', id: m.id });
         // Building as soon as it is queued, including a configured gap and the quiet spell.
         // The referee wants that chip from 10 s after the message, not from when the run starts.
@@ -297,17 +323,25 @@ export class GrokConnector {
     if (this.ticking || this.busy || this.stopped) return;
     this.ticking = true;
     try {
-      const now = Date.now();
+      const now = this.now();
       const rolled = this.ledger.day;
       this.ledger = ledgerToday(this.ledger, new Date(now));
       if (this.ledger.day !== rolled) this.noticeDay = '';
-      if (this.later.length && this.ledger.used < this.cfg.runsPerDay) {
+      if (this.planUntil > 0 && now >= this.planUntil) this.planUntil = 0;
+      const paused = this.planUntil > now;
+      // While the plan is used up the queue stays put. Nothing here reads agy again, and a note
+      // already posted for this refresh is not posted again.
+      if (!paused && this.later.length && this.ledger.used < this.cfg.runsPerDay) {
         for (const m of this.later) this.burst.push(m, now);
         this.later = [];
       }
       const gap = waitForGap(this.ledger.lastRunAt, now, this.cfg.minGapMs);
       const due = this.burst.remaining(now) === 0;
       const checkIn = this.checkIns.length > 0;
+      if (paused) {
+        if (due && this.planNotedUntil !== this.planUntil) await this.notePlan(this.burst.take());
+        return;
+      }
       if (!due && !checkIn) return;
       if (now < this.budgetRetryAt) return;
       if (gap > 0 || !this.agentUp) {
@@ -339,11 +373,12 @@ export class GrokConnector {
     this.timeoutNoted = false;
     this.reviewNote = '';
     try {
-      this.ledger = ledgerToday(this.ledger, new Date());
+      this.ledger = ledgerToday(this.ledger, new Date(this.now()));
       if (this.ledger.used >= this.cfg.runsPerDay) {
         if (batch) await this.outOfRuns(batch);
         return;
       }
+      if (await this.holdIfPlanPaused(batch, checkIns)) return;
       const budget = await this.askBudget();
       if (!budget.ok) {
         if (batch) await this.budgetRefused(batch, budget);
@@ -353,7 +388,7 @@ export class GrokConnector {
       this.mode = 'building';
       this.activity = 'thinking';
       this.ledger.used += 1;
-      this.ledger.lastRunAt = Date.now();
+      this.ledger.lastRunAt = this.now();
       this.save(batch ?? []);
       const runsLeft = this.cfg.runsPerDay - this.ledger.used;
       const parents = batch ? await loadReplyParents(batch, (id, room) => this.hub.messageById(id, room)) : undefined;
@@ -411,11 +446,12 @@ export class GrokConnector {
             retry.push(m);
           }
         }
-        for (const m of retry) this.burst.push(m, Date.now());
+        for (const m of retry) this.burst.push(m, this.now());
         if (drop.length) this.note('error', `dropped ${drop.length} message(s) that stopped the agent twice`);
       }
     } finally {
-      const more = (this.burst.size > 0 || this.checkIns.length > 0) && this.ledger.used < this.cfg.runsPerDay;
+      const paused = this.planUntil > this.now();
+      const more = !paused && (this.burst.size > 0 || this.checkIns.length > 0) && this.ledger.used < this.cfg.runsPerDay;
       this.mode = more ? 'building' : 'resting';
       this.activity = more ? 'queued' : '';
       this.save([]);
@@ -450,7 +486,7 @@ export class GrokConnector {
     let secondStop = '';
     if (this.ledger.used < this.cfg.runsPerDay && this.agentUp && !this.dropInflight && (await this.askBudget()).ok) {
       this.ledger.used += 1;
-      this.ledger.lastRunAt = Date.now();
+      this.ledger.lastRunAt = this.now();
       this.save(batch);
       await this.publish();
       this.journal.write({ kind: 'turn', ids: batch.map((m) => m.id), run: this.ledger.used, followUp: true });
@@ -520,10 +556,61 @@ export class GrokConnector {
   /** Flight `working` / building while a wake is waiting. `waiting` would make the hub's chip say waiting, which the referee does not count as busy. */
   private holdBuilding(): void {
     if (this.busy) return;
-    if (ledgerToday(this.ledger, new Date()).used >= this.cfg.runsPerDay) return;
+    if (this.planUntil > this.now()) return;
+    if (ledgerToday(this.ledger, new Date(this.now())).used >= this.cfg.runsPerDay) return;
     this.mode = 'building';
     this.activity = 'queued';
     void this.publish();
+  }
+
+  /**
+   * True when the plan reading says to wait. A reading we cannot parse, or a command that fails,
+   * returns false: the turn goes ahead, and an error from that turn is handled as any other failure.
+   * While a pause is already in force this does not run agy again.
+   */
+  private async planIsPaused(): Promise<boolean> {
+    if (this.planUntil > this.now()) return true;
+    if (!this.cfg.readUsage) return false;
+    let output: UsageOutput;
+    try {
+      output = await this.cfg.readUsage();
+    } catch {
+      this.journal.write({ kind: 'usage', parsed: false });
+      return false;
+    }
+    const decision = decideUsage(output?.stdout, output?.code ?? null, this.now());
+    if (!decision.parsed || !decision.pause) {
+      this.journal.write({ kind: 'usage', parsed: decision.parsed });
+      return false;
+    }
+    this.journal.write({ kind: 'usage', parsed: true, until: decision.pause.until });
+    this.planUntil = decision.pause.until;
+    this.planRefreshText = decision.pause.refreshText;
+    return true;
+  }
+
+  /** The run does not start. The messages stay queued. The asker hears once for this refresh. */
+  private async holdIfPlanPaused(batch: HubMessage[] | null, checkIns: string[]): Promise<boolean> {
+    if (!(await this.planIsPaused())) return false;
+    if (batch) await this.notePlan(batch);
+    else {
+      this.checkIns.unshift(...checkIns);
+      this.save([]);
+    }
+    return true;
+  }
+
+  private async notePlan(batch: HubMessage[]): Promise<void> {
+    this.later.push(...batch);
+    const already = this.planNotedUntil === this.planUntil;
+    if (!already) this.planNotedUntil = this.planUntil;
+    this.save([]);
+    if (already || !this.planRefreshText) return;
+    const text = planPauseNote(this.planRefreshText);
+    this.note('error', `plan quota used up until ${this.planRefreshText}`);
+    const last = newest(batch);
+    await this.hub.postMessage(text, { to: last.sender, replyTo: last.id, room: last.room })
+      .catch((e: Error) => this.note('error', `could not say the plan quota is used up: ${e.message}`));
   }
 
   /** One run from the supervisor's shared cap. Without GROK_BUDGET_URL, always yes. */
@@ -539,11 +626,11 @@ export class GrokConnector {
     this.later.push(...batch);
     this.save([]);
     if (answer.reason === 'unreachable') {
-      this.budgetRetryAt = Date.now() + BUDGET_RETRY_MS;
+      this.budgetRetryAt = this.now() + BUDGET_RETRY_MS;
       this.note('error', 'the seat supervisor did not answer; the run waits');
       return;
     }
-    this.budgetRetryAt = Date.now() + BUDGET_RETRY_MS;
+    this.budgetRetryAt = this.now() + BUDGET_RETRY_MS;
     if (this.sharedCapDay === this.ledger.day) return;
     this.sharedCapDay = this.ledger.day;
     this.note('error', `shared cap reached: ${answer.used}/${answer.cap} runs today`);
@@ -688,6 +775,9 @@ export class GrokConnector {
       cursors: this.cursors,
       ledger: this.ledger,
       noticeDay: this.noticeDay,
+      planUntil: this.planUntil,
+      planNotedUntil: this.planNotedUntil,
+      planRefreshText: this.planRefreshText,
       queued: [...this.later, ...this.burst.peek()],
       inflight,
       retried: [...this.failedOnce].slice(-200),

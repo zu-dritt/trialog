@@ -5,7 +5,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { budgetUrlAllowed } from './budget.ts';
 import { GrokConnector, type GrokConfig } from './daemon.ts';
+import { isAgyCommand, spawnUsage } from './usage.ts';
 import {
+  agentEnvironment,
   DEFAULT_CONSOLE_PORT,
   DEFAULT_HEARTBEAT_MS,
   DEFAULT_MAX_WAIT_MS,
@@ -84,9 +86,10 @@ export function loadConfig(source: Readonly<Record<string, string | undefined>>,
   const ttl = num('GROK_STATUS_TTL_SECONDS', DEFAULT_STATUS_TTL_S, source);
   const wake = env('GROK_WAKE', 'all', source).trim() as WakeMode;
   if (!WAKE_MODES.includes(wake)) throw new Error(`GROK_WAKE must be one of: ${WAKE_MODES.join(', ')}.`);
+  const hubToken = readHubToken(source.GROK_HUB_TOKEN_FILE);
   return {
     hubUrl: env('GROK_HUB_URL', undefined, source),
-    hubToken: readHubToken(source.GROK_HUB_TOKEN_FILE),
+    hubToken,
     rooms,
     agentCommand: command,
     agentArgs: args,
@@ -106,6 +109,8 @@ export function loadConfig(source: Readonly<Record<string, string | undefined>>,
     wake,
     budget: readBudget(source),
     hubTools: onOff('GROK_HUB_TOOLS', source),
+    // Same binary as the turn, without the model arguments: `agy -p /usage`. Another command has no plan reading.
+    readUsage: isAgyCommand(command) ? () => spawnUsage(command, agentEnvironment(source, hubToken)) : undefined,
   };
 }
 

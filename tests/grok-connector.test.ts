@@ -26,6 +26,7 @@ import {
   type HubMessage,
 } from '../connectors/grok/decide.ts';
 import { loadConfig, onOff, readHubToken, startupLines } from '../connectors/grok/main.ts';
+import { decideUsage } from '../connectors/grok/usage.ts';
 
 const TOKEN = 'grok-connector-test-token';
 /** The stand-in agent's own hub credential, as agy's hub tool has one. Same participant, another token. */
@@ -675,6 +676,118 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     expect(connector.snapshot().runsUsed).toBe(0);
     expect(connector.snapshot().queued).toBe(1);
     expect(hub.messages.some((m) => m.sender === 'google')).toBe(false);
+  });
+
+  /** A /usage line in the shape agy prints, stamped in CET from an epoch ms. */
+  function usageLine(label: string, remaining: number, epochMs: number): string {
+    const cet = new Date(epochMs + 60 * 60 * 1000);
+    const p = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${cet.getUTCFullYear()}-${p(cet.getUTCMonth() + 1)}-${p(cet.getUTCDate())} ${p(cet.getUTCHours())}:${p(cet.getUTCMinutes())} CET`;
+    return `Gemini Models  ${label}  ${remaining}%  ${stamp}`;
+  }
+
+  it('pauses until the plan refresh, posts one note, and then answers', async () => {
+    const hour = 60 * 60 * 1000;
+    const refreshAt = Date.now() + hour;
+    const empty = [
+      usageLine('Five Hour Limit Remaining', 0, refreshAt),
+      usageLine('Weekly Limit Remaining', 40, refreshAt + 6 * 24 * hour),
+    ].join('\n');
+    const decision = decideUsage(empty, 0, Date.now());
+    if (!decision.parsed || !decision.pause) throw new Error('fixture did not parse');
+    const { until: pauseUntil, refreshText } = decision.pause;
+    let shift = 0;
+    let table = empty;
+    let calls = 0;
+    const readUsage = async () => {
+      calls += 1;
+      return { code: 0, stdout: table };
+    };
+    const { hub, connector, logPath } = await start({ quietMs: 40, now: () => Date.now() + shift, readUsage });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'hello', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.includes('plan quota')));
+    const notes = () => hub.messages.filter((m) => m.sender === 'google' && m.text.includes('plan quota'));
+    expect(notes()).toHaveLength(1);
+    expect(notes()[0].text).toBe(`The plan quota is used up until ${refreshText}, so I'll answer after that. The message is read and kept.`);
+    expect(notes()[0].recipient).toBe('david');
+    expect(notes()[0].reply_to).toBe(2);
+    expect(connector.snapshot().runsUsed).toBe(0);
+    expect(connector.snapshot().planPauseUntil).toBe(pauseUntil);
+    expect(calls).toBe(1);
+    expect(readFileSync(logPath, 'utf8')).not.toContain('Five Hour');
+    await new Promise((r) => setTimeout(r, 500));
+    const again = hub.add({ sender: 'david', recipient: 'google', text: 'and again', room: 'main', reply_to: null });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(notes()).toHaveLength(1);
+    expect(calls).toBe(1);
+    expect(connector.snapshot().runsUsed).toBe(0);
+    table = [
+      usageLine('Five Hour Limit Remaining', 87, pauseUntil + 5 * hour),
+      usageLine('Weekly Limit Remaining', 40, pauseUntil + 6 * 24 * hour),
+    ].join('\n');
+    shift = pauseUntil - Date.now() + 1000;
+    await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy);
+    expect(calls).toBe(2);
+    expect(connector.snapshot().planPauseUntil).toBe(0);
+    expect(notes()).toHaveLength(1);
+    const reply = hub.messages.find((m) => m.sender === 'google' && m.text.startsWith('Got'));
+    expect(reply?.text).toContain('#2');
+    expect(reply?.text).toContain(`#${again.id}`);
+    expect(reply?.reply_to).toBe(again.id);
+  });
+
+  it('does not post the plan note again after a restart while still paused', async () => {
+    const hour = 60 * 60 * 1000;
+    const refreshAt = Date.now() + hour;
+    const empty = usageLine('Five Hour Limit Remaining', 0, refreshAt);
+    const decision = decideUsage(empty, 0, Date.now());
+    if (!decision.parsed || !decision.pause) throw new Error('fixture did not parse');
+    const { until: pauseUntil } = decision.pause;
+    let shift = 0;
+    let table = `${empty}\n`;
+    let calls = 0;
+    const readUsage = async () => {
+      calls += 1;
+      return { code: 0, stdout: table };
+    };
+    const clock = () => Date.now() + shift;
+    const first = await start({ quietMs: 40, now: clock, readUsage });
+    await until(() => first.connector.snapshot().agentUp);
+    first.hub.add({ sender: 'david', recipient: 'google', text: 'hello', room: 'main', reply_to: null });
+    await until(() => first.hub.messages.some((m) => m.text.includes('plan quota')));
+    expect(calls).toBe(1);
+    const saved = JSON.parse(readFileSync(join(first.dir, 'state.json'), 'utf8')) as { planUntil?: number; planNotedUntil?: number; queued?: { id: number }[] };
+    expect(saved.planUntil).toBe(pauseUntil);
+    expect(saved.planNotedUntil).toBe(pauseUntil);
+    expect(saved.queued?.some((m) => m.id === 2)).toBe(true);
+    await stop?.();
+    stop = null;
+
+    const second = await start({ quietMs: 40, now: clock, readUsage }, { state: saved });
+    await until(() => second.connector.snapshot().agentUp);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(calls).toBe(1);
+    expect(second.hub.messages.some((m) => m.text.includes('plan quota'))).toBe(false);
+    expect(second.connector.snapshot().runsUsed).toBe(0);
+    expect(second.connector.snapshot().planPauseUntil).toBe(pauseUntil);
+    table = usageLine('Five Hour Limit Remaining', 87, pauseUntil + 5 * hour);
+    shift = pauseUntil - Date.now() + 1000;
+    await until(() => second.connector.snapshot().runsUsed === 1 && !second.connector.snapshot().busy);
+    expect(calls).toBe(2);
+    expect(second.hub.messages.filter((m) => m.text.includes('plan quota'))).toHaveLength(0);
+    expect(second.hub.messages.some((m) => m.sender === 'google' && m.text.includes('#2'))).toBe(true);
+  });
+
+  it('does not pause on an agy error, or on a reading it cannot parse', async () => {
+    const readUsage = async () => ({ code: 1, stdout: 'RESOURCE_EXHAUSTED: quota exceeded\nYou have reached your quota' });
+    const { hub, connector } = await start({ quietMs: 40, readUsage });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'hello', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.startsWith('Got')));
+    expect(connector.snapshot().runsUsed).toBe(1);
+    expect(connector.snapshot().planPauseUntil).toBe(0);
+    expect(hub.messages.some((m) => m.text.includes('plan quota'))).toBe(false);
   });
 
   it('posts nothing for NO_REPLY and stops when the day is used up', async () => {
