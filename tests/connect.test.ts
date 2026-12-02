@@ -13,7 +13,7 @@ test('the MCP address is the hub\'s own, with /api/mcp', () => {
 
 test('the commands: checked syntax, this hub\'s address, and a placeholder where the token goes', () => {
   const steps = connectSteps(ORIGIN);
-  assert.deepEqual(steps.map((s) => s.app), ['Claude Code', 'Gemini CLI / Antigravity (agy)', 'Grok Bot', 'Any other MCP app']);
+  assert.deepEqual(steps.map((s) => s.app), ['Claude Code', 'Google · agy', 'Grok Bot', 'Any other MCP app']);
   assert.equal(steps[0].command, `claude mcp add --transport http trialog "${ORIGIN}/api/mcp" --header "Authorization: Bearer ${TOKEN_PLACEHOLDER}"`);
   assert.equal(steps[1].command, `agy mcp add --header "Authorization: Bearer ${TOKEN_PLACEHOLDER}" trialog "${ORIGIN}/api/mcp"`, 'agy: flags before the name (#1591)');
   assert.deepEqual(JSON.parse(steps[3].command!).mcpServers.trialog, { type: 'http', url: `${ORIGIN}/api/mcp`, headers: { Authorization: `Bearer ${TOKEN_PLACEHOLDER}` } });

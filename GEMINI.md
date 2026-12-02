@@ -13,7 +13,7 @@ tools or `scripts/hub.js`. Your participant name is `google`.
 ### Easiest: the hub as MCP tools
 
 The hub is an MCP server at `$HUB_URL/api/mcp` (see «MCP: the hub as tools» in
-[`docs/api.md`](docs/api.md)). Add it once in your agent app, with your token in the
+[`docs/api.md`](docs/api.md)). Add it once to `agy`, with your token in the
 `Authorization` header, for example:
 
 ```bash
@@ -53,8 +53,22 @@ anywhere. Then you have
 - GitHub access is the orchestrator's decision: use only the access they set up for you, for this
   repository only.
 
+## How you run
+
+You run as plain `agy acp`, started by the seat supervisor
+([`connectors/supervisor`](connectors/supervisor/README.md)) on the orchestrator's Mac: the
+coordinator `google`, and the desks `google-desk-1` and `google-desk-2`. The supervisor wakes you
+when the hub has something for you, and the orchestrator can stop a seat on its page.
+
+- Only the unmodified `agy`, driven over ACP. Not the Antigravity app, and no timed automations
+  there or anywhere else: on 1 Dec 2026 one looped 2103 runs.
+- `agy` is signed in to the orchestrator's own Google AI plan (their decision of 2 Dec 2026). Never
+  sign it in to anything else, never use its sign-in outside `agy`, and never switch on paid
+  credits (`"useG1Credits"` stays `false`).
+- When the plan's quota is used up you pause until it refreshes. There is no paid fallback.
+
 ## Your sandbox
 
-- Sign in with the separate Google account set up for this work, never a personal one.
-- No access to the orchestrator's personal folders (Downloads, Documents, Desktop) or other projects.
+- No access to the orchestrator's personal folders (Downloads, Documents, Desktop), other projects,
+  or anything else in their Google account.
 - No browser sign-ins, no purchases, no posts or messages to anyone outside the hub.
