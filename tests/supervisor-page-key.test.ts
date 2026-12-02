@@ -39,10 +39,36 @@ describe('the supervisor page: title and address', () => {
     expect(PAGE).toContain('localStorage.removeItem(STORE)');
     // ?k= wins over the saved key, and the key is saved after the status check, not before.
     expect(PAGE).toContain('const key = fromUrl || saved;');
-    expect(PAGE.indexOf('localStorage.setItem')).toBeGreaterThan(PAGE.indexOf("if (!r.ok) { needKey('The page key was refused.'); return; }"));
+    expect(PAGE.indexOf('localStorage.setItem')).toBeGreaterThan(PAGE.indexOf('if (r.status === 403) { needKey('));
     // Every storage call sits in a try (a private window may refuse it).
     for (const line of PAGE.split('\n').filter((l) => l.includes('localStorage.'))) expect(line).toMatch(/try \{ .*localStorage\..*\} catch/);
     expect(PAGE).not.toContain('document.cookie');
+  });
+
+  it('offers a field for the address or the key when it has none, and takes only a real key from it', () => {
+    expect(PAGE).toContain('<form id="keyform" hidden>');
+    expect(PAGE).toContain('id="keyin" type="password" autocomplete="off"');
+    // Shown when a key is missing or refused, hidden again once /status accepted one.
+    expect(PAGE).toContain("document.getElementById('keyform').hidden = false;");
+    expect(PAGE).toContain("document.getElementById('keyform').hidden = true;");
+    // An old key says so; a failure that is not about the key does not blame the key.
+    expect(PAGE).toContain('The key in this address is not the current one');
+    expect(PAGE).toContain('The supervisor did not answer as expected');
+    // The page's own keyFrom(), run as written.
+    const source = /function keyFrom\(text\) \{[\s\S]*?\n\}/.exec(PAGE)?.[0] ?? '';
+    const keyFrom = new Function(`${source}; return keyFrom;`)() as (text: string) => string;
+    const key = 'ab12'.repeat(12);
+    expect(keyFrom(key)).toBe(key);
+    expect(keyFrom(`  http://127.0.0.1:4550/?k=${key}\n`)).toBe(key);
+    for (const bad of ['', 'http://127.0.0.1:4550/', `http://127.0.0.1:4550/?k=${key}0`, key.slice(1), key.toUpperCase(), 'javascript:alert(1)', `x${key}`]) {
+      expect(keyFrom(bad), bad).toBe('');
+    }
+    // The key goes into the address only after that check.
+    expect(PAGE).toContain("location.assign('/?k=' + k);");
+  });
+
+  it('shows the CHF estimate only when there is one', () => {
+    expect(PAGE).toContain("(s.chf > 0 ? ' · ≈ CHF ' + s.chf.toFixed(2) : '')");
   });
 });
 

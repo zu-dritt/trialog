@@ -19,6 +19,7 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
   - **A lasting key.** The page key is kept in `<stateDir>/page.key` (mode 600) and used again at each start, so the address keeps its `?k=…`, a reload works, and it can be bookmarked. A missing or broken `page.key` is replaced by a new key. (The budget key is still new at each start.)
   - **A bookmark holds the key,** and so does the profile's storage after a visit. Keep both only in the orchestrator's own browser profiles on that Mac: no synced or shared profile, no note, no chat.
   - **A new page key:** delete `<stateDir>/page.key` and restart the supervisor. Old bookmarks and a remembered key are then refused (the page says so and forgets the remembered key); open the new address from `page.url`.
+  - **No key in the browser yet, or an old one.** The page says which, and offers a field for the address from `page.url` or the bare key. It takes only a well-formed key (48 hex characters) and then opens the keyed address, where the key is checked as usual.
   - **A plain link.** `http://127.0.0.1:<port>/` without the key serves the same static page: it holds no secret and no seat data. Everything it shows or does (`/status`, Stop, Restart, Cancel turn) needs the `X-Page-Key` header. After one visit with the key that the supervisor accepted, the browser profile remembers the key in the page's own storage (`localStorage`, scoped to this address and port), so the plain address, e.g. a link in the hub, works in that profile afterwards. Without a key the page only says to open the address in `page.url`. No cookie is used: a cookie is not scoped by port and would reach every other listener on 127.0.0.1.
   Reach it on the Mac itself, or through Screen Sharing; it does not listen on the network.
 - **Not in this step:** streaming seat events to the hub so everyone follows in Trialog (card rm_ac379545cfc4dc3f).
@@ -54,7 +55,7 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
 | `envFile` | none | An absolute path to `KEY=VALUE` lines (agy's Vertex settings, e.g. `GOOGLE_CLOUD_PROJECT`) passed to every seat. `GROK_*` names in it are ignored. Values are never logged. |
 | `quota.everyMinutes` | `15` | How often the plan quota is read, 5 to 240 minutes. |
 | `quota.enabled` | `true` | `false`: no quota read; the page says «quota: unknown». |
-| `shared.chfPerRun` | (needed) | Only for the CHF estimate the page will show. |
+| `shared.chfPerRun` | (needed) | Only for the CHF estimate on the page. `0` on a flat-rate plan: the page then shows no CHF figure. |
 
 Paths must be absolute and not under `/tmp`. Names, ports and models are checked before anything starts. `gemini-4-neon-medium` is the model the current seat runs; other model names are unchecked until someone runs `agy --help` on the Mac.
 
