@@ -75,7 +75,7 @@ button:hover{background:#f3f4f6}#keyform{margin:0 0 18px}#keyin{font:inherit;pad
 </style></head><body>
 <h1>Seats on this Mac</h1><p class="sub" id="sum">loading…</p><div class="bar"><div id="fill" style="width:0"></div></div>
 <form id="keyform" hidden><label for="keyin">Paste the page address, or only its key:</label><br>
-<input id="keyin" type="password" autocomplete="off" spellcheck="false" size="60"> <button type="submit">Open</button>
+<input id="keyin" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" size="72"> <button type="submit">Open</button>
 <p class="sub err" id="keyerr"></p></form>
 <div id="quota"></div>
 <table><thead><tr><th>Seat</th><th>State</th><th>Job now</th><th>Runs today</th><th></th></tr></thead><tbody id="rows"></tbody></table>
@@ -94,17 +94,21 @@ const needKey = (why) => {
   document.getElementById('sum').innerHTML = '<span class="err">' + why + '</span> ' + OPEN;
   document.getElementById('keyform').hidden = false;
 };
-// A pasted address (the line in page.url) or the bare key. Anything else is refused here, before a request.
+// The key out of whatever was pasted: the address from page.url, «?k=…», «k=…» or the bare key, with
+// spaces or quotes around it. It is the one run of exactly 48 hex characters; none, or two, is refused.
 function keyFrom(text) {
-  const t = String(text).trim();
-  let k = t;
-  try { if (/^https?:/i.test(t)) k = new URL(t).searchParams.get('k') || ''; } catch (e) { k = ''; }
-  return /^[0-9a-f]{48}$/.test(k) ? k : '';
+  const runs = String(text).toLowerCase().match(/[0-9a-f]+/g) || [];
+  const keys = runs.filter((r) => r.length === 48);
+  return keys.length === 1 ? keys[0] : '';
 }
 document.getElementById('keyform').addEventListener('submit', (e) => {
   e.preventDefault();
   const k = keyFrom(document.getElementById('keyin').value);
-  if (!k) { document.getElementById('keyerr').textContent = 'That is not a page address or key: the key is 48 characters, 0-9 and a-f.'; return; }
+  if (!k) {
+    const n = document.getElementById('keyin').value.trim().length;
+    document.getElementById('keyerr').textContent = 'No page key in that (' + n + ' characters pasted). The key is the 48 characters after «?k=» in the page address, 0-9 and a-f. It is not your hub token.';
+    return;
+  }
   location.assign('/?k=' + k);
 });
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);

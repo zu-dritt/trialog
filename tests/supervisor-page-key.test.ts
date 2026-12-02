@@ -47,7 +47,8 @@ describe('the supervisor page: title and address', () => {
 
   it('offers a field for the address or the key when it has none, and takes only a real key from it', () => {
     expect(PAGE).toContain('<form id="keyform" hidden>');
-    expect(PAGE).toContain('id="keyin" type="password" autocomplete="off"');
+    // A text field: what was pasted stays visible, and a password manager does not fill it in.
+    expect(PAGE).toContain('id="keyin" type="text" autocomplete="off"');
     // Shown when a key is missing or refused, hidden again once /status accepted one.
     expect(PAGE).toContain("document.getElementById('keyform').hidden = false;");
     expect(PAGE).toContain("document.getElementById('keyform').hidden = true;");
@@ -58,11 +59,14 @@ describe('the supervisor page: title and address', () => {
     const source = /function keyFrom\(text\) \{[\s\S]*?\n\}/.exec(PAGE)?.[0] ?? '';
     const keyFrom = new Function(`${source}; return keyFrom;`)() as (text: string) => string;
     const key = 'ab12'.repeat(12);
-    expect(keyFrom(key)).toBe(key);
-    expect(keyFrom(`  http://127.0.0.1:4550/?k=${key}\n`)).toBe(key);
-    for (const bad of ['', 'http://127.0.0.1:4550/', `http://127.0.0.1:4550/?k=${key}0`, key.slice(1), key.toUpperCase(), 'javascript:alert(1)', `x${key}`]) {
+    for (const good of [key, `  http://127.0.0.1:4550/?k=${key}\n`, `?k=${key}`, `k=${key}`, `"${key}"`, key.toUpperCase(), `127.0.0.1:4550/?k=${key}`]) {
+      expect(keyFrom(good), good).toBe(key);
+    }
+    for (const bad of ['', 'http://127.0.0.1:4550/', `http://127.0.0.1:4550/?k=${key}0`, key.slice(1), 'a hub token of some length 0123456789', `${key} ${key.replace('a', 'c')}`]) {
       expect(keyFrom(bad), bad).toBe('');
     }
+    // The refusal says how much was pasted, so a wrong paste can be told from a damaged one.
+    expect(PAGE).toContain("characters pasted). The key is the 48 characters after «?k=»");
     // The key goes into the address only after that check.
     expect(PAGE).toContain("location.assign('/?k=' + k);");
   });
