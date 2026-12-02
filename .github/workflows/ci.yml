@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out the repository with its history
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -53,12 +53,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Set up Node.js (current LTS)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: npm
@@ -66,8 +66,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Besides the usual output: one annotation per failed test (the reporter vitest adds on GitHub
+      # by itself, named here because naming any reporter turns the defaults off) and a JSON report
+      # for the totals below.
       - name: Run tests
-        run: npm test
+        run: npm test -- --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest.json"
+
+      # A green check says only «success». This notice says how much ran, and a reviewer reads it
+      # through the hub's `pull_request` tool. It never fails the job.
+      - name: Say how many tests ran
+        if: ${{ !cancelled() }}
+        run: node scripts/ci-test-notice.js "$RUNNER_TEMP/vitest.json"
 
       - name: Build
         run: npm run build
@@ -76,3 +85,6 @@ jobs:
 
       - name: Type check (strict)
         run: npm run typecheck
+
+      - name: Say that the build and the type check passed
+        run: echo "::notice title=Build and type check::next build and tsc --noEmit (strict) both passed"
