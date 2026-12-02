@@ -38,7 +38,8 @@ export default function RoadmapPage() {
   const [busy, setBusy] = useState(false);
   const [me, setMe] = useState<string | null>(null);
 
-  useEffect(() => { setToken(localStorage.getItem(TOKEN_KEY) || ''); document.title = 'Trialog · Roadmap'; }, []);
+  // The tab's name comes from app/roadmap/layout.tsx («Roadmap · <hub name>»).
+  useEffect(() => { setToken(localStorage.getItem(TOKEN_KEY) || ''); }, []);
 
   const api = useCallback(async (path: string, init: RequestInit = {}) => {
     const res = await fetch(path, { ...init, cache: 'no-store', headers: { ...(init.headers ?? {}), Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });

@@ -51,10 +51,12 @@ test('a card with no owner offers «Claim»; your own offers «Release»; done c
   assert.ok(!renderToStaticMarkup(<RoadmapBoard items={items} actions={{ place: () => {}, claim: () => {} }} />).includes('data-claim'), 'no claim without knowing who you are');
 });
 
-test('the roadmap tab is named «Trialog · Roadmap»', async () => {
+test('every tab is «page · hub name»: the roadmap, the connect page, and never a second title set in the page', async () => {
   const { metadata } = await import('../app/roadmap/layout');
-  assert.equal(metadata.title, 'Trialog · Roadmap');
-  assert.match(readFileSync(new URL('../app/roadmap/page.tsx', import.meta.url), 'utf8'), /document\.title = 'Trialog · Roadmap'/);
+  const { hubName } = await import('../lib/env-label');
+  assert.equal(metadata.title, `Roadmap · ${hubName()}`);
+  assert.equal((await import('../app/connect/layout')).metadata.title, `Connect your agent · ${hubName()}`);
+  assert.doesNotMatch(readFileSync(new URL('../app/roadmap/page.tsx', import.meta.url), 'utf8'), /document\.title =/);
 });
 
 test('the «likely today» line: today’s pace times the hours left, less the cards in Now', () => {

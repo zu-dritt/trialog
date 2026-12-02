@@ -61,7 +61,7 @@ export function tail(path: string, bytes = 64 * 1024): string {
 
 export const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Trialog · Google supervisor</title>
+<meta name="referrer" content="no-referrer"><title>Google supervisor · Trialog</title>
 <style>
 body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:24px;color:#1f2937;background:#fbfaf7}
 h1{font-size:20px;font-weight:600;margin:0 0 4px}.sub{color:#6b7280;margin:0 0 16px}
