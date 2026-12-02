@@ -65,4 +65,8 @@ test('the «⋯» menu links the seat supervisor only for a bare http address on
   assert.equal(supervisorLink('http://127.0.0.1:4550', true), null, 'never on the demo hub');
   const page = (await import('node:fs')).readFileSync('app/page.tsx', 'utf8');
   assert.match(page, /label: 'Google supervisor', href: SUPERVISOR_LINK, target: 'trialog-supervisor'/);
+  // The build writes in only the checked address: a pasted page.url (with its key) never reaches the client bundle (Google, hub #2820).
+  const config = (await import('node:fs')).readFileSync('next.config.ts', 'utf8');
+  assert.match(config, /TRIALOG_SUPERVISOR_URL: supervisorLink\(process\.env\.TRIALOG_SUPERVISOR_URL, process\.env\.TRIALOG_DEMO === '1'\) \?\? ''/);
+  assert.doesNotMatch(config, /TRIALOG_SUPERVISOR_URL: process\.env\.TRIALOG_SUPERVISOR_URL \?\?/);
 });
