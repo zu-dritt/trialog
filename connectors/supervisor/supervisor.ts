@@ -368,10 +368,11 @@ export class Supervisor {
     }
   }
 
-  status(): { day: string; used: number; cap: number; chf: number; quota: QuotaReading | null; quotaError: string | null; version: VersionStatus; seats: SeatStatus[] } {
+  status(): { hub: string; day: string; used: number; cap: number; chf: number; quota: QuotaReading | null; quotaError: string | null; version: VersionStatus; seats: SeatStatus[] } {
     const count = this.ledger.snapshot();
     const used = total(count);
     return {
+      hub: this.cfg.hubUrl,
       day: count.day,
       used,
       cap: this.ledger.cap,
