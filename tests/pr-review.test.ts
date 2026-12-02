@@ -11,7 +11,7 @@ const REPO = 'example-org/example-repo';
 const API = `https://api.github.com/repos/${REPO}`;
 
 /** A fake GitHub: answers by URL and Accept header, and counts what was asked. */
-function github(over: { sha?: string; diff?: string; files?: number; file?: Buffer | null; status?: number; reply?: () => Response; body?: string; comments?: unknown[]; reviews?: unknown[]; lines?: unknown[] } = {}) {
+function github(over: { sha?: string; diff?: string; files?: number; file?: Buffer | null; status?: number; reply?: () => Response; body?: string; comments?: unknown[]; reviews?: unknown[]; lines?: unknown[]; runs?: unknown[]; annotations?: (id: number) => Response } = {}) {
   const seen: string[] = [];
   const state = { sha: over.sha ?? 'aaaa111', diff: over.diff ?? 'diff --git a/x b/x\n+one\n', files: over.files ?? 2 };
   const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
@@ -34,8 +34,10 @@ function github(over: { sha?: string; diff?: string; files?: number; file?: Buff
       return Response.json(all.slice((page - 1) * 100, page * 100));
     }
     if (url.startsWith(`${API}/commits/${state.sha}/check-runs`)) {
-      return Response.json({ check_runs: [{ name: 'Tests', status: 'completed', conclusion: 'success' }, { name: 'Addresses', status: 'in_progress', conclusion: null }] });
+      return Response.json({ check_runs: over.runs ?? [{ name: 'Tests', status: 'completed', conclusion: 'success' }, { name: 'Addresses', status: 'in_progress', conclusion: null }] });
     }
+    const notes = /\/check-runs\/(\d+)\/annotations\?per_page=30$/.exec(url);
+    if (notes) return over.annotations ? over.annotations(Number(notes[1])) : new Response('{}', { status: 404 });
     if (url.startsWith(`${API}/contents/`) && over.file !== undefined) return over.file === null ? new Response('', { status: 404 }) : new Response(new Uint8Array(over.file));
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
@@ -44,13 +46,47 @@ function github(over: { sha?: string; diff?: string; files?: number; file?: Buff
 
 beforeEach(() => clearPrReviewCache());
 
+test('the review says what each check said: a failed test with its assertion, a notice, cut when long', async () => {
+  const runs = [
+    { id: 11, name: 'Tests, build and type check', status: 'completed', conclusion: 'failure', output: { annotations_count: 3 } },
+    { id: 12, name: 'Commit addresses', status: 'completed', conclusion: 'success', output: { annotations_count: 0 } },
+    { id: 13, name: 'Other', status: 'completed', conclusion: 'success', output: { annotations_count: 40 } },
+    { id: 'x', name: 'No id', status: 'completed', conclusion: 'success', output: { annotations_count: 2 } },
+  ];
+  const annotations = (id: number) => id === 11
+    ? Response.json([
+      { annotation_level: 'failure', path: 'tests/a.test.ts', start_line: 55, title: 'tests/a.test.ts > closes the card', message: 'AssertionError: expected 1 to be 2\n  at tests/a.test.ts:55' },
+      { annotation_level: 'notice', path: '.github', start_line: 1, title: 'Tests', message: '146 files, 1501 passed, 1 failed' },
+      { annotation_level: 'failure', path: 'tests/b.test.ts', start_line: null, title: '', message: 'x'.repeat(2500) },
+    ])
+    : new Response('{}', { status: 500 });
+  const gh = github({ runs, annotations });
+  const r = await prReview(REPO, 7, { fetchImpl: gh.fetchImpl, now: 0, headers: {} });
+  assert.ok(r);
+  assert.deepEqual(r.checks[0].notes[0], { level: 'failure', path: 'tests/a.test.ts', line: 55, title: 'tests/a.test.ts > closes the card', message: 'AssertionError: expected 1 to be 2\n  at tests/a.test.ts:55', cut: false });
+  assert.deepEqual([r.checks[0].notes.length, r.checks[0].notes_cut, r.checks[0].notes[2].message.length, r.checks[0].notes[2].cut], [3, false, 2001, true]); // 2000 characters and «…»
+  assert.deepEqual(r.checks[1], { name: 'Commit addresses', status: 'completed', conclusion: 'success', notes: [], notes_cut: false });
+  assert.deepEqual([r.checks[2].notes, r.checks[2].notes_cut], [[], true], 'notes GitHub would not give never fail the review');
+  assert.deepEqual([r.checks[3].notes, r.checks[3].notes_cut], [[], false], 'a check without a numeric id is not asked about');
+  assert.deepEqual(gh.seen.filter((u) => u.includes('/annotations')).sort(), ['/check-runs/11/annotations?per_page=30', '/check-runs/13/annotations?per_page=30']);
+  const text = prReviewText(r);
+  assert.match(text, /\nChecks: Tests, build and type check: failure; Commit addresses: success; Other: success; No id: success\n {2}Tests, build and type check said:\n {4}failure tests\/a\.test\.ts:55 · tests\/a\.test\.ts > closes the card\n {6}AssertionError: expected 1 to be 2\n {8}at tests\/a\.test\.ts:55\n {4}notice \.github:1 · Tests\n {6}146 files, 1501 passed, 1 failed\n {4}failure tests\/b\.test\.ts\n/);
+  assert.match(text, /\n {6}\(cut at 2000 characters\)\n {2}Other: its notes could not be read\nFiles \(/);
+});
+
+test('the hourly limit while reading a check\'s notes still stops the review', async () => {
+  const gh = github({ runs: [{ id: 11, name: 'Tests', status: 'completed', conclusion: 'failure', output: { annotations_count: 1 } }], annotations: () => new Response('{}', { status: 429 }) });
+  await assert.rejects(prReview(REPO, 7, { fetchImpl: gh.fetchImpl, now: 0, headers: {} }), /hourly limit/);
+});
+
 test('the review: title, state, head SHA, files with + and −, check runs and the diff', async () => {
   const gh = github();
   const r = await prReview(REPO, 7, { fetchImpl: gh.fetchImpl, now: 0, headers: {} });
   assert.ok(r);
   assert.deepEqual([r.number, r.title, r.state, r.head_sha, r.base, r.head, r.author], [7, 'Close cards', 'open', 'aaaa111', 'playground', 'claude/x', 'zu-zweit']);
   assert.deepEqual(r.files, [{ path: 'f0.ts', status: 'modified', additions: 2, deletions: 1 }, { path: 'f1.ts', status: 'modified', additions: 2, deletions: 1 }]);
-  assert.deepEqual(r.checks, [{ name: 'Tests', status: 'completed', conclusion: 'success' }, { name: 'Addresses', status: 'in_progress', conclusion: null }]);
+  assert.deepEqual(r.checks, [{ name: 'Tests', status: 'completed', conclusion: 'success', notes: [], notes_cut: false }, { name: 'Addresses', status: 'in_progress', conclusion: null, notes: [], notes_cut: false }]);
+  assert.ok(!gh.seen.some((u) => u.includes('/annotations')), 'no notes are asked for when a check has none');
   assert.equal(r.diff, 'diff --git a/x b/x\n+one\n');
   assert.equal(r.diff_cut, false);
   const text = prReviewText(r);
