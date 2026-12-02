@@ -1,7 +1,8 @@
 // The supervisor's page: one place to follow every seat (David, 12:5x: «a web server I can
 // connect to, to follow along»). 127.0.0.1 only, behind its own key (not the budget key the seats
 // hold, so a seat cannot stop another). The page shows each seat's state, the job it is on, its
-// runs today and ≈ CHF, and has Stop, Restart, Cancel turn and Open console.
+// runs today and ≈ CHF, and has Stop, Restart, Cancel turn and Open console. Above the seats:
+// the plan quota the seats share, as two bars (five-hour and weekly limit) with the advice line.
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 
 /** What a seat is doing, from the tail of its events.jsonl. */
@@ -70,8 +71,10 @@ th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #f1f1ef;vertical
 button{font:inherit;font-size:13px;padding:3px 9px;margin:0 4px 4px 0;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer}
 button:hover{background:#f3f4f6}.bar{height:6px;background:#e5e7eb;border-radius:3px;max-width:980px;margin:6px 0 18px}
 .bar>div{height:6px;border-radius:3px;background:#0f766e}.err{color:#b91c1c}
+#quota{max-width:980px;margin:0 0 18px}.q{margin:0 0 2px}.q+.bar{margin:4px 0 10px}.bar>div.low{background:#b91c1c}.advice{color:#b45309;margin:0}
 </style></head><body>
 <h1>Seats on this Mac</h1><p class="sub" id="sum">loading…</p><div class="bar"><div id="fill" style="width:0"></div></div>
+<div id="quota"></div>
 <table><thead><tr><th>Seat</th><th>State</th><th>Job now</th><th>Runs today</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 <p class="sub" id="msg"></p>
 <script>
@@ -80,6 +83,28 @@ history.replaceState(null, '', location.pathname);
 const H = { 'X-Page-Key': key };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const hm = (iso) => iso ? new Date(iso).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+const pad = (n) => String(n).padStart(2, '0');
+// «11:21» for today, «08.12. 07:17» for another day; the time is shown as the agent printed it.
+function refresh(text) {
+  if (!text) return '';
+  const now = new Date();
+  const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+  const day = text.slice(0, 10), time = text.slice(11, 16);
+  return ' · refreshes ' + (day === today ? time : day.slice(8, 10) + '.' + day.slice(5, 7) + '. ' + time);
+}
+function quota(s) {
+  const q = s.quota;
+  const failed = s.quotaError ? '<p class="sub err">quota: last read failed (' + esc(s.quotaError) + ')</p>' : '';
+  if (!q || !q.rows.length) return s.quotaError ? failed : '<p class="sub">quota: unknown</p>';
+  const mine = q.rows.filter((r) => r.group === q.rows[0].group);
+  const bars = ['five-hour', 'weekly'].map((limit) => mine.find((r) => r.limit === limit)).filter(Boolean).map((r) => {
+    const left = Math.max(0, Math.min(100, Number(r.remaining) || 0));
+    return '<p class="q"><b>' + (r.limit === 'weekly' ? 'Weekly limit' : 'Five-hour limit') + '</b> · ' + left + ' % left' + esc(refresh(r.refreshes)) + '</p>'
+      + '<div class="bar"><div' + (left < 20 ? ' class="low"' : '') + ' style="width:' + left + '%"></div></div>';
+  }).join('');
+  return '<p class="sub">Quota · ' + esc(mine[0].group) + ' · read ' + hm(q.at) + '</p>' + bars
+    + (q.advice ? '<p class="advice">' + esc(q.advice) + '</p>' : '') + failed;
+}
 async function act(name, what) {
   const r = await fetch('/seats/' + encodeURIComponent(name) + '/' + what, { method: 'POST', headers: H });
   document.getElementById('msg').textContent = r.ok ? name + ': ' + what + ' sent' : name + ': ' + what + ' refused (' + r.status + ')';
@@ -91,6 +116,7 @@ async function load() {
   const s = await r.json();
   document.getElementById('sum').textContent = 'All seats: ' + s.used + ' of ' + s.cap + ' runs today · ≈ CHF ' + s.chf.toFixed(2) + ' · day ' + s.day;
   document.getElementById('fill').style.width = Math.min(100, s.cap ? 100 * s.used / s.cap : 0) + '%';
+  document.getElementById('quota').innerHTML = quota(s);
   document.getElementById('rows').innerHTML = s.seats.map((x) => {
     const state = x.job.ids ? 'working' : x.state;
     const job = x.job.ids ? 'turn on #' + x.job.ids.join(', #') + ' since ' + hm(x.job.since)

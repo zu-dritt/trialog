@@ -13,6 +13,7 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
 - **Desks make no MCP call.** All seats run as one user and share one agy MCP config, which holds the coordinator's hub token; a desk gets `GROK_HUB_TOOLS=off` (hub #2447) and answers in text, posted with its own token.
 - **Restarts.** A seat that exits, or whose program cannot start, is started again after 1 s, 2 s, 4 s … at most 30 s; one that stayed up a minute starts again from 1 s. Stopping gives a seat 10 s (its own agy gets 5 s) before SIGKILL.
 - **Shared daily cap.** One ledger, `<stateDir>/ledger.json`, counts runs per seat for the local day. A restart keeps it. A seat asks `POST /budget` with the key from `<stateDir>/budget.key` (new each start, mode 600) before each run: `200` runs, `429` means the shared cap is reached. Each seat's own `runsPerDay` applies as well. With no answer a seat starts no run (`GROK_BUDGET_URL` in `connectors/grok/README.md`).
+- **Quota.** The seats share one flat-rate plan with a five-hour and a weekly limit. At start and then every `quota.everyMinutes` the supervisor runs `<agent> -p /usage` (no shell, in `<stateDir>`, with `HOME`, `PATH`, `USER`, `LANG`, `TMPDIR` only, 30 s at most; checked on agy 1.5.22), keeps the latest reading and writes it to `<stateDir>/quota.json` (mode 600). The page shows the first model group's two limits as bars («87 % left · refreshes 11:21») and one line of advice when a limit is low (under 20 %), used up, or going fast. A read that fails keeps the last good reading and shows only a short reason, never the agent's output. `/status` carries it as `quota: { at, rows, advice } | null` and `quotaError`.
 - **Tokens.** The supervisor never reads a hub token; each seat reads its own file.
 - **Page.** `http://127.0.0.1:<port>/?k=<page key>`, written to `<stateDir>/page.url` (mode 600) at each start: all seats' runs today against the shared cap and ≈ CHF, and per seat its state, the turn it is on (from its `events.jsonl`), runs today, and Stop, Restart, Cancel turn, Open console. The page key is its own: the seats' budget key does not open it. It refreshes every 3 s. Reach it on the Mac itself, or through Screen Sharing; it does not listen on the network.
 - **Not in this step:** streaming seat events to the hub so everyone follows in Trialog (card rm_ac379545cfc4dc3f).
@@ -46,13 +47,15 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
 | `seats[].rooms` | `["workshop"]` | |
 | `seats[].hubTools` | `true` for wake `all`, else `false` | `GROK_HUB_TOOLS`. Keep desks `false` while all seats share one agy MCP config. |
 | `envFile` | none | An absolute path to `KEY=VALUE` lines (agy's Vertex settings, e.g. `GOOGLE_CLOUD_PROJECT`) passed to every seat. `GROK_*` names in it are ignored. Values are never logged. |
+| `quota.everyMinutes` | `15` | How often the plan quota is read, 5 to 240 minutes. |
+| `quota.enabled` | `true` | `false`: no quota read; the page says «quota: unknown». |
 | `shared.chfPerRun` | (needed) | Only for the CHF estimate the page will show. |
 
 Paths must be absolute and not under `/tmp`. Names, ports and models are checked before anything starts. `gemini-4-neon-medium` is the model the current seat runs; other model names are unchecked until someone runs `agy --help` on the Mac.
 
 ## Tests
 
-`npx vitest run tests/seat-supervisor.test.ts` (config, ledger, and the supervisor with stand-in seats: start, restart, stop by hand, the budget).
+`npx vitest run tests/seat-supervisor.test.ts` (config, ledger, and the supervisor with stand-in seats: start, restart, stop by hand, the budget) and `npx vitest run tests/supervisor-quota.test.ts` (the quota parser, the advice, and the supervisor with a stand-in reader).
 
 ## Install on the Mac
 

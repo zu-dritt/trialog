@@ -33,6 +33,8 @@ export interface SupervisorConfig {
   /** Optional KEY=VALUE file passed to every seat (agy's Vertex settings, e.g. GOOGLE_CLOUD_PROJECT). */
   envFile: string | null;
   shared: { runsPerDay: number; chfPerRun: number };
+  /** The plan quota (`<agent> -p /usage`): read at start and then every `everyMinutes`, unless off. */
+  quota: { everyMinutes: number; enabled: boolean };
   seats: SeatConfig[];
 }
 
@@ -92,6 +94,12 @@ export function parseConfig(raw: unknown): SupervisorConfig {
     runsPerDay: count(sharedRaw.runsPerDay, 'shared.runsPerDay', 1000),
     chfPerRun: typeof sharedRaw.chfPerRun === 'number' && sharedRaw.chfPerRun >= 0 && sharedRaw.chfPerRun <= 100 ? sharedRaw.chfPerRun : fail('shared.chfPerRun must be a number from 0 to 100.'),
   };
+  if (c.quota !== undefined && (!c.quota || typeof c.quota !== 'object' || Array.isArray(c.quota))) fail('quota must be an object.');
+  const quotaRaw = (c.quota ?? {}) as Record<string, unknown>;
+  const everyMinutes = quotaRaw.everyMinutes ?? 15;
+  if (typeof everyMinutes !== 'number' || !Number.isInteger(everyMinutes) || everyMinutes < 5 || everyMinutes > 240) fail('quota.everyMinutes must be a whole number from 5 to 240.');
+  if (quotaRaw.enabled !== undefined && typeof quotaRaw.enabled !== 'boolean') fail('quota.enabled must be true or false.');
+  const quota = { everyMinutes, enabled: quotaRaw.enabled ?? true };
   if (!Array.isArray(c.seats) || c.seats.length === 0) fail('seats must list at least one seat.');
   if (c.seats.length > 8) fail('seats may list at most 8 seats.');
   const supervisorPort = port(c.port, 'port');
@@ -134,6 +142,7 @@ export function parseConfig(raw: unknown): SupervisorConfig {
     agent,
     envFile: c.envFile === undefined ? null : absolute(c.envFile, 'envFile'),
     shared,
+    quota,
     seats,
   };
 }
@@ -180,6 +189,16 @@ export function budgetKeyFile(cfg: SupervisorConfig): string {
   return join(cfg.stateDir, 'budget.key');
 }
 
+/** HOME, PATH, USER, LANG and TMPDIR from the supervisor's own environment: all that is passed on from it. */
+export function baseEnvironment(base: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of ['HOME', 'PATH', 'USER', 'LANG', 'TMPDIR']) {
+    const value = base[key];
+    if (value) env[key] = value;
+  }
+  return env;
+}
+
 /**
  * The environment a seat starts with. Only what connectors/grok needs, plus HOME, PATH, USER and
  * LANG from the supervisor's own environment, so nothing else (no other secret) is passed on.
@@ -191,13 +210,9 @@ export function seatEnvironment(
   extra: Readonly<Record<string, string>> = {},
 ): Record<string, string> {
   const dir = seatDir(cfg, seat);
-  const env: Record<string, string> = { ...extra };
-  for (const key of ['HOME', 'PATH', 'USER', 'LANG', 'TMPDIR']) {
-    const value = base[key];
-    if (value) env[key] = value;
-  }
   return {
-    ...env,
+    ...extra,
+    ...baseEnvironment(base),
     GROK_HUB_URL: cfg.hubUrl,
     GROK_HUB_TOKEN_FILE: seat.tokenFile,
     GROK_ROOMS: seat.rooms.join(','),
