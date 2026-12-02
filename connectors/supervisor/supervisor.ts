@@ -1,21 +1,26 @@
 // The seat supervisor: starts every seat in the config as its own connectors/grok process,
 // restarts one that exits (1 s, 2 s, 4 s … at most 30 s), keeps each seat's output in its own log,
 // and answers the seats' budget question on 127.0.0.1 from one ledger file (hub #2437, #2440).
+// It also reads the plan quota the seats share (`<agent> -p /usage`) at start and on a timer.
 // It never reads a hub token: each seat reads its own token file.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { retryDelay } from '../grok/decide.ts';
-import { budgetKeyFile, loadEnvFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
+import { baseEnvironment, budgetKeyFile, loadEnvFile, pageKeyFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
 import { Ledger, total } from './ledger.ts';
 import { PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
+import { quotaAdvice, readQuota, type QuotaReading, type QuotaResult } from './quota.ts';
 
 /** A seat that stayed up this long starts its back-off again from 1 s. */
 export const HEALTHY_MS = 60_000;
 /** Longer than the seat's own 5 s grace for its agy, so the seat can stop agy before it is killed (Google, #2447). */
 export const STOP_GRACE_MS = 10_000;
+
+/** How many readings are kept in memory for the pace in the advice line. */
+export const QUOTA_HISTORY = 12;
 
 export type SeatState = 'starting' | 'up' | 'restarting' | 'stopped';
 
@@ -38,6 +43,8 @@ export interface SupervisorOptions {
   seatCommand?: (cfg: SupervisorConfig) => { command: string; args: string[] };
   env?: Readonly<Record<string, string | undefined>>;
   clock?: () => Date;
+  /** Reads the plan quota. Default: `<agent> -p /usage` in the stateDir, with HOME, PATH, USER, LANG, TMPDIR only. Must not throw. */
+  readQuota?: (cfg: SupervisorConfig) => Promise<QuotaResult>;
 }
 
 interface Seat {
@@ -60,17 +67,51 @@ function same(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+/** The shape of a page key: 48 hex characters (24 random bytes). */
+const PAGE_KEY = /^[0-9a-f]{48}$/;
+
+/**
+ * The page key in `file`, when it holds a valid one; else a new key, written there (atomic, mode 600).
+ * It lasts across restarts, so the page's address can be reloaded and bookmarked. Delete the file
+ * and restart for a new key.
+ */
+export function lastingPageKey(file: string): string {
+  try {
+    const kept = readFileSync(file, 'utf8').trim();
+    if (PAGE_KEY.test(kept)) {
+      chmodSync(file, 0o600);
+      return kept;
+    }
+  } catch {
+    // No file yet, or not readable: a new key below.
+  }
+  const key = randomBytes(24).toString('hex');
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${key}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
+  return key;
+}
+
 export class Supervisor {
   readonly cfg: SupervisorConfig;
   readonly ledger: Ledger;
   private readonly key = randomBytes(24).toString('hex');
-  /** The page's own key, so a seat holding the budget key cannot stop another seat. */
-  private readonly pageKey = randomBytes(24).toString('hex');
+  /**
+   * The page's own key, so a seat holding the budget key cannot stop another seat.
+   * start() replaces it with the lasting one from <stateDir>/page.key.
+   */
+  private pageKey = randomBytes(24).toString('hex');
   private readonly seats = new Map<string, Seat>();
   private readonly opts: SupervisorOptions;
   private server: Server | null = null;
   private stopped = false;
   private extraEnv: Record<string, string> = {};
+  private quota: QuotaReading | null = null;
+  private quotaError: string | null = null;
+  private quotaHistory: { at: string; rows: QuotaReading['rows'] }[] = [];
+  private quotaRunning: Promise<void> | null = null;
+  private quotaTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(cfg: SupervisorConfig, opts: SupervisorOptions = {}) {
     this.cfg = cfg;
@@ -88,7 +129,7 @@ export class Supervisor {
     return `http://127.0.0.1:${this.port}/budget`;
   }
 
-  /** The page address, with its key. Written to <stateDir>/page.url (mode 600), never logged. */
+  /** The page address, with its key (the lasting one, once started). Written to <stateDir>/page.url (mode 600), never logged. */
   get pageUrl(): string {
     return `http://127.0.0.1:${this.port}/?k=${this.pageKey}`;
   }
@@ -102,6 +143,7 @@ export class Supervisor {
     this.extraEnv = loadEnvFile(this.cfg);
     mkdirSync(this.cfg.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(budgetKeyFile(this.cfg), `${this.key}\n`, { mode: 0o600 });
+    this.pageKey = lastingPageKey(pageKeyFile(this.cfg));
     this.server = createServer((req, res) => {
       // A throw (a full disk on the ledger) answers 500, so the seat fails closed and this process stays up (Grok, #2446).
       this.handle(req, res).catch(() => {
@@ -115,10 +157,17 @@ export class Supervisor {
     });
     writeFileSync(join(this.cfg.stateDir, 'page.url'), `${this.pageUrl}\n`, { mode: 0o600 });
     for (const seat of this.seats.values()) this.launch(seat);
+    if (this.cfg.quota.enabled) {
+      void this.refreshQuota();
+      this.quotaTimer = setInterval(() => void this.refreshQuota(), this.cfg.quota.everyMinutes * 60_000);
+      this.quotaTimer.unref();
+    }
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
+    if (this.quotaTimer) clearInterval(this.quotaTimer);
+    this.quotaTimer = null;
     await Promise.all([...this.seats.values()].map((seat) => this.halt(seat)));
     this.server?.closeAllConnections();
     await new Promise((resolve) => (this.server ? this.server.close(resolve) : resolve(undefined)));
@@ -145,7 +194,47 @@ export class Supervisor {
     return true;
   }
 
-  status(): { day: string; used: number; cap: number; chf: number; seats: SeatStatus[] } {
+  /**
+   * Reads the quota once, unless a read is running (then it waits for that one). Never rejects.
+   * A good reading replaces the last one and goes to <stateDir>/quota.json; a failed one keeps
+   * the last good reading and records only the reason.
+   */
+  refreshQuota(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    this.quotaRunning ??= this.readQuotaOnce().finally(() => {
+      this.quotaRunning = null;
+    });
+    return this.quotaRunning;
+  }
+
+  private async readQuotaOnce(): Promise<void> {
+    let result: QuotaResult;
+    try {
+      result = await (this.opts.readQuota
+        ? this.opts.readQuota(this.cfg)
+        : readQuota(this.cfg.agent, { cwd: this.cfg.stateDir, env: baseEnvironment(this.opts.env ?? process.env) }));
+    } catch {
+      result = { ok: false, reason: 'the quota reader failed' };
+    }
+    if (this.stopped) return;
+    if (!result.ok) {
+      this.quotaError = String(result.reason).slice(0, 120);
+      return;
+    }
+    const at = (this.opts.clock?.() ?? new Date()).toISOString();
+    this.quotaHistory = [...this.quotaHistory, { at, rows: result.rows }].slice(-QUOTA_HISTORY);
+    this.quota = { at, rows: result.rows, advice: quotaAdvice(result.rows, this.quotaHistory) };
+    this.quotaError = null;
+    try {
+      const path = join(this.cfg.stateDir, 'quota.json');
+      writeFileSync(`${path}.tmp`, JSON.stringify(this.quota), { mode: 0o600 });
+      renameSync(`${path}.tmp`, path);
+    } catch {
+      // A full disk must not stop the supervisor; the reading stays in memory.
+    }
+  }
+
+  status(): { day: string; used: number; cap: number; chf: number; quota: QuotaReading | null; quotaError: string | null; seats: SeatStatus[] } {
     const count = this.ledger.snapshot();
     const used = total(count);
     return {
@@ -153,6 +242,8 @@ export class Supervisor {
       used,
       cap: this.ledger.cap,
       chf: Math.round(used * this.cfg.shared.chfPerRun * 100) / 100,
+      quota: this.quota,
+      quotaError: this.quotaError,
       seats: [...this.seats.values()].map((s) => ({
         name: s.cfg.name,
         model: s.cfg.model,
@@ -281,10 +372,9 @@ export class Supervisor {
 
   private async page(req: IncomingMessage, res: ServerResponse, url: URL, json: (status: number, body: unknown) => void): Promise<void> {
     if (req.method === 'GET' && url.pathname === '/') {
-      if (!same(url.searchParams.get('k') ?? '', this.pageKey)) {
-        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Open the address in page.url (it carries the key).');
-        return;
-      }
+      // The page itself is static: no secret and no seat data. It is served with or without ?k=, and its
+      // script sends the key (from ?k=, else from the page's own storage) as X-Page-Key. No cookie: a
+      // cookie is not scoped by port, so every other 127.0.0.1 listener would receive the key (hub #2819, #2821).
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -294,6 +384,7 @@ export class Supervisor {
       }).end(PAGE);
       return;
     }
+    // Everything below needs the header: another site cannot set it (the CSRF guard), and nothing is readable without the key.
     const key = req.headers['x-page-key'];
     if (typeof key !== 'string' || !same(key, this.pageKey)) return json(403, { error: 'needs the X-Page-Key header' });
     if (req.method === 'GET' && url.pathname === '/status') return json(200, this.status());
