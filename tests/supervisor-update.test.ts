@@ -478,9 +478,9 @@ describe('the page: version line and Update button', () => {
 });
 
 describe('the update runs no git hooks', () => {
-  it('the real git runner puts core.hooksPath=/dev/null in front of every command', async () => {
+  it('the real git runner turns hooks and fsmonitor off in front of every command', async () => {
     const { applyUpdate, NO_HOOKS } = await import('../connectors/supervisor/update.ts');
-    expect([...NO_HOOKS]).toEqual(['-c', 'core.hooksPath=/dev/null']);
+    expect([...NO_HOOKS]).toEqual(['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']);
     const source = readFileSync('connectors/supervisor/update.ts', 'utf8');
     expect(source).toContain('[...NO_HOOKS, ...args]');
     expect(typeof applyUpdate).toBe('function');

@@ -61,9 +61,13 @@ export function tail(path: string, bytes = 64 * 1024): string {
   }
 }
 
+/** The tab icon: the hub's three dots (app/icon.svg). Served at /favicon.svg, so the page itself names no outside address. */
+export const FAVICON = '<svg xmlns="http' + '://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#16233f"/>'
+  + '<circle cx="32" cy="20.5" r="9" fill="#f0883e"/><circle cx="19" cy="43" r="9" fill="#c792ea"/><circle cx="45" cy="43" r="9" fill="#4fb3ff"/></svg>';
+
 export const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Google supervisor · Trialog</title>
+<meta name="referrer" content="no-referrer"><title>Google supervisor · Trialog</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:24px;color:#1f2937;background:#fbfaf7}
 h1{font-size:20px;font-weight:600;margin:0 0 4px}.sub{color:#6b7280;margin:0 0 16px}
@@ -110,6 +114,8 @@ document.getElementById('keyform').addEventListener('submit', (e) => {
   if (!k) {
     const n = document.getElementById('keyin').value.trim().length;
     document.getElementById('keyerr').textContent = 'No page key in that (' + n + ' characters pasted). The key is the 48 characters after «?k=» in the page address, 0-9 and a-f. It is not your hub token.';
+    // Whatever it was (a hub token, say) does not stay on screen for a screenshot.
+    document.getElementById('keyin').value = '';
     return;
   }
   location.assign('/?k=' + k);

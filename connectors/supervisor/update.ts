@@ -32,8 +32,8 @@ const SHA = /^[0-9a-f]{40}$/;
  */
 export type GitRun = (args: string[], opts: { cwd: string; env: Record<string, string>; timeoutMs: number }) => Promise<string>;
 
-/** No hooks: the seats' agents work in this checkout as the same user and could leave a post-checkout hook there. */
-export const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'] as const;
+/** No hooks and no fsmonitor program: the seats' agents work in this checkout as the same user and could leave either there. */
+export const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'] as const;
 
 const runGit: GitRun = (args, opts) =>
   new Promise((resolve, reject) => {

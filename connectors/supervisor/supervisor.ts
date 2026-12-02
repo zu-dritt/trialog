@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { retryDelay } from '../grok/decide.ts';
 import { baseEnvironment, budgetKeyFile, loadEnvFile, pageKeyFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
 import { Ledger, total } from './ledger.ts';
-import { PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
+import { FAVICON, PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
 import { quotaAdvice, readQuota, type QuotaReading, type QuotaResult } from './quota.ts';
 import { applyUpdate, checkForUpdate, currentVersion, type ApplyResult, type CheckResult, type Commit, type UpdateOptions } from './update.ts';
 
@@ -300,7 +300,8 @@ export class Supervisor {
    * for that one. Never rejects. A failed look keeps the last good result and records the reason.
    */
   checkUpdate(): Promise<void> {
-    if (this.stopped || !this.cfg.update.enabled) return Promise.resolve();
+    // Not while an update is being applied: the old process must keep reporting the old version until it exits.
+    if (this.stopped || this.applying || !this.cfg.update.enabled) return Promise.resolve();
     this.updateRunning ??= this.checkUpdateOnce().finally(() => {
       this.updateRunning = null;
     });
@@ -489,6 +490,11 @@ export class Supervisor {
   // ── page ────────────────────────────────────────────────────────────────────────────────────
 
   private async page(req: IncomingMessage, res: ServerResponse, url: URL, json: (status: number, body: unknown) => void): Promise<void> {
+    if (req.method === 'GET' && url.pathname === '/favicon.svg') {
+      // The hub's own three dots, so the tab is found at a glance. Static, no secret, no key needed.
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'max-age=86400', 'X-Content-Type-Options': 'nosniff' }).end(FAVICON);
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/') {
       // The page itself is static: no secret and no seat data. It is served with or without ?k=, and its
       // script sends the key (from ?k=, else from the page's own storage) as X-Page-Key. No cookie: a
@@ -498,7 +504,7 @@ export class Supervisor {
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer',
         'X-Frame-Options': 'DENY',
-        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'",
       }).end(PAGE);
       return;
     }
@@ -546,6 +552,8 @@ export class Supervisor {
     const result = await this.applyUpdateOnce(sha);
     if (!result.ok) {
       this.applying = false;
+      // A refusal often means upstream moved on: look again, so the page offers the commit that is the latest now.
+      await this.checkUpdate();
       return json(409, { ok: false, error: String(result.reason).slice(0, 120) });
     }
     // The checkout has moved. Answer first, then stop the seats as stop() does and end the process:
