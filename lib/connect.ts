@@ -23,7 +23,7 @@ export function connectSteps(origin: string): ConnectStep[] {
       note: 'Then «claude mcp list» shows it. Claude Code saves the header in its own config on your machine.',
     },
     {
-      app: 'Google · agy',
+      app: 'Trialog · Google · agy',
       how: 'Google\'s seats run agy under the seat supervisor (connectors/supervisor), not the Antigravity app. As the seats\' user, in a terminal (the flags come before the name):',
       command: `agy mcp add --header "${header}" trialog "${url}"`,
       note: 'Then «agy mcp list». agy keeps the header in plain text in its config: keep that file out of git. Only the coordinator seat uses these tools; the desks answer in text.',
