@@ -14,6 +14,7 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
 - **Restarts.** A seat that exits, or whose program cannot start, is started again after 1 s, 2 s, 4 s … at most 30 s; one that stayed up a minute starts again from 1 s. Stopping gives a seat 10 s (its own agy gets 5 s) before SIGKILL.
 - **Shared daily cap.** One ledger, `<stateDir>/ledger.json`, counts runs per seat for the local day. A restart keeps it. A seat asks `POST /budget` with the key from `<stateDir>/budget.key` (new each start, mode 600) before each run: `200` runs, `429` means the shared cap is reached. Each seat's own `runsPerDay` applies as well. With no answer a seat starts no run (`GROK_BUDGET_URL` in `connectors/grok/README.md`).
 - **Quota.** The seats share one flat-rate plan with a five-hour and a weekly limit. At start and then every `quota.everyMinutes` the supervisor runs `<agent> -p /usage` (no shell, in `<stateDir>`, with `HOME`, `PATH`, `USER`, `LANG`, `TMPDIR` only, 30 s at most; checked on agy 1.5.22), keeps the latest reading and writes it to `<stateDir>/quota.json` (mode 600). The page shows the first model group's two limits as bars («87 % left · refreshes 11:21») and one line of advice when a limit is low (under 20 %), used up, or going fast. A read that fails keeps the last good reading and shows only a short reason, never the agent's output. `/status` carries it as `quota: { at, rows, advice } | null` and `quotaError`.
+- **Version and Update.** Under the page's heading: the commit the checkout is on, and an **Update** button when the upstream branch has a newer one. See «Updating» below. `/status` carries it as `version: { enabled, branch, current: { sha, subject } | null, latest: { sha, subject } | null, behind, diverged, checkedAt, error }`.
 - **Tokens.** The supervisor never reads a hub token; each seat reads its own file.
 - **Page.** `http://127.0.0.1:<port>/?k=<page key>`, written to `<stateDir>/page.url` (mode 600) at each start: all seats' runs today against the shared cap and ≈ CHF, and per seat its state, the turn it is on (from its `events.jsonl`), runs today, and Stop, Restart, Cancel turn, Open console. The page key is its own: the seats' budget key does not open it. It refreshes every 3 s. The tab is titled «Google supervisor · Trialog».
   - **A lasting key.** The page key is kept in `<stateDir>/page.key` (mode 600) and used again at each start, so the address keeps its `?k=…`, a reload works, and it can be bookmarked. A missing or broken `page.key` is replaced by a new key. (The budget key is still new at each start.)
@@ -55,13 +56,17 @@ launchd ── seat supervisor (this) ── google          ── agy --model 
 | `envFile` | none | An absolute path to `KEY=VALUE` lines (agy's Vertex settings, e.g. `GOOGLE_CLOUD_PROJECT`) passed to every seat. `GROK_*` names in it are ignored. Values are never logged. |
 | `quota.everyMinutes` | `15` | How often the plan quota is read, 5 to 240 minutes. |
 | `quota.enabled` | `true` | `false`: no quota read; the page says «quota: unknown». |
+| `update.enabled` | `true` | `false`: nothing is fetched, the page shows only the version, and `/update/check` and `/update/apply` answer 404. |
+| `update.remote` | `origin` | The git remote of the checkout that is fetched. A plain name: letters, digits, `_`, `-`. |
+| `update.branch` | `playground` | The one branch the checkout may follow. A plain branch name: no `..`, `@`, `:` or spaces. |
+| `update.checkEveryMinutes` | `60` | How often the supervisor looks for a newer commit, 15 to 1440 minutes. |
 | `shared.chfPerRun` | (needed) | Only for the CHF estimate on the page. `0` on a flat-rate plan: the page then shows no CHF figure. |
 
 Paths must be absolute and not under `/tmp`. Names, ports and models are checked before anything starts. `gemini-4-neon-medium` is the model the current seat runs; other model names are unchecked until someone runs `agy --help` on the Mac.
 
 ## Tests
 
-`npx vitest run tests/seat-supervisor.test.ts` (config, ledger, and the supervisor with stand-in seats: start, restart, stop by hand, the budget) and `npx vitest run tests/supervisor-quota.test.ts` (the quota parser, the advice, and the supervisor with a stand-in reader).
+`npx vitest run tests/seat-supervisor.test.ts` (config, ledger, and the supervisor with stand-in seats: start, restart, stop by hand, the budget) and `npx vitest run tests/supervisor-quota.test.ts` (the quota parser, the advice, and the supervisor with a stand-in reader), and `npx vitest run tests/supervisor-update.test.ts` (the update against real temporary git repositories, the two endpoints, and the page's version line).
 
 ## Install on the Mac
 
@@ -112,6 +117,34 @@ Steps for the human orchestrator, once the decision card has an Agree. Lines mar
 
 **Later:**
 - New page key (old bookmarks stop working): `sudo rm /Users/trialoggoogle/.trialog-seats/page.key`, then `sudo launchctl kickstart -k system/dev.trialog.seats`, then step 6.
-- New version: step 2 with the new SHA, then `sudo launchctl kickstart -k system/dev.trialog.seats`. The ledger keeps today's count.
+- New version: the **Update** button on the page, see «Updating» below.
 - Stop everything: `sudo launchctl bootout system/dev.trialog.seats` (launchd stops the seats with it).
 - Logs: `~/.trialog-seats/supervisor.err`, and per seat `~/.trialog-seats/seats/<name>/seat.log` and `events.jsonl`.
+
+## Updating
+
+The checkout is pinned to one commit of the upstream branch (`update.remote`/`update.branch`, by default `origin`/`playground`), on a detached HEAD. The page moves it; nothing moves it unasked.
+
+- **The look.** At start, every `update.checkEveryMinutes`, and on **Check now**, the supervisor fetches that one branch (`git fetch --no-tags <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>`) and compares. The page's first line says «Version: `<7 characters>` · `<subject>`», and when there are newer commits «`<n>` newer on playground: `<subject of the newest>`» with the **Update** button. A look never changes the working tree or HEAD.
+- **The button.** It asks «Update the seats to `<7 characters>` and restart them?». On yes the supervisor fetches again, moves the checkout with `git checkout --detach <sha>`, stops every seat as a normal stop does (10 s each at most), and exits with code 0. **launchd's `KeepAlive` then starts it again from the new files**, within seconds; the page shows «restarting…» until `/status` names the new commit. The ledger keeps today's count and the page key stays.
+- **A seat in the middle of a turn** stops the update: the page names the seat and asks again before it cuts the turn off.
+- **What it refuses** (the checkout stays where it is, and the page gives a short reason):
+  - a commit that is not, at that moment, the newest commit of the upstream branch: no older commit, no other branch, no tag, no name, only the full 40-character id;
+  - a checkout that has left the branch's history (a local commit, or the branch was rewritten): the page says so and offers no button;
+  - a changed tracked file in the checkout (untracked files, such as `reviews/*.diff`, are left alone and do not count);
+  - a fetch that fails or takes more than 60 s.
+- **What it never does:** no `pull`, `merge`, `reset`, `clean` or `stash`, no `npm install`, no change to the config, the plist or the service. A commit that needs new packages or a changed plist still needs a hand on the Mac. Git runs with no shell, in the checkout, with `HOME`, `PATH`, `USER`, `LANG`, `TMPDIR` and `GIT_TERMINAL_PROMPT=0` only, and a failure shows a fixed reason, never git's output.
+- **Who can press it:** whoever holds the page key, on the Mac itself (`POST /update/apply` with the `X-Page-Key` header and `{"sha": "<40 hex>"}`; `"force": true` to cut a turn off). A seat's budget key does not open it. `update.enabled: false` turns the button and both endpoints off.
+- **Started by hand** (`node connectors/supervisor/main.ts …` in a terminal, not as the service): the update moves the checkout and the supervisor exits, but nothing starts it again. After 45 s the page says to restart the supervisor by hand.
+
+**By hand, as the fallback** (the page does not open, the checkout has local changes, or to go to a commit that is not the newest):
+
+```bash
+sudo -u trialoggoogle -H git -C /Users/trialoggoogle/trialog-google/repo fetch origin playground
+```
+```bash
+sudo -u trialoggoogle -H git -C /Users/trialoggoogle/trialog-google/repo checkout --detach <full sha>
+```
+```bash
+sudo launchctl kickstart -k system/dev.trialog.seats
+```

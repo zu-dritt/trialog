@@ -136,6 +136,7 @@ describe('the supervisor, with stand-in seats', () => {
       envFile: null,
       shared: { runsPerDay: cap, chfPerRun: 1 },
       quota: { everyMinutes: 15, enabled: false },
+      update: { enabled: false, remote: 'origin', branch: 'playground', checkEveryMinutes: 60 },
       seats: [
         { name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main'], consolePort: 4601, hubTools: true },
         { name: 'google-desk-1', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'addressed', rooms: ['crash'], consolePort: 4602, hubTools: false },

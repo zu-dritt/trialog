@@ -18,6 +18,7 @@ function config(dir: string): SupervisorConfig {
     envFile: null,
     shared: { runsPerDay: 5, chfPerRun: 1 },
     quota: { everyMinutes: 15, enabled: false },
+    update: { enabled: false, remote: 'origin', branch: 'playground', checkEveryMinutes: 60 },
     seats: [
       { name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main'], consolePort: 4611, hubTools: true },
     ],
