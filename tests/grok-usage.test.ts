@@ -59,6 +59,19 @@ describe('agy /usage', () => {
     expect(decideUsage('\u001b[31m0%\u001b[0m', 0, BEFORE)).toEqual({ parsed: false });
   });
 
+  it('reads the ISO UTC refresh agy prints when its output is piped', () => {
+    const piped = 'Gemini Models   Five Hour Limit Remaining   0%   2026-12-02T10:21:36Z';
+    expect(decideUsage(piped, 0, BEFORE)).toEqual({
+      parsed: true,
+      pause: { until: Date.parse('2026-12-02T10:21:36.000Z'), refreshText: '2026-12-02T10:21:36Z' },
+    });
+    expect(decideUsage('Gemini Models   Five Hour Limit Remaining   76%   2026-12-02T10:21:36Z', 0, BEFORE)).toEqual({ parsed: true, pause: null });
+    expect(decideUsage('Gemini Models  Weekly Limit Remaining  0%  2026-12-07T08:00:00+01:00', 0, BEFORE)).toEqual({
+      parsed: true,
+      pause: { until: AT_WEEK, refreshText: '2026-12-07T08:00:00+01:00' },
+    });
+  });
+
   it('ignores a limit of another model group', () => {
     const other = 'Claude and GPT models  Weekly Limit Remaining  0%  2026-12-08 07:17 CET';
     expect(decideUsage(`${FIVE}

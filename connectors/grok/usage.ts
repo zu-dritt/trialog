@@ -33,7 +33,7 @@ export type UsageDecision =
   | { parsed: true; pause: { until: number; refreshText: string } | null };
 
 const PERCENT = /(?<![\d.])(\d{1,3}(?:\.\d+)?) ?%/;
-const CLOCK = /(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s+(Z|UTC|GMT|CEST|CET|[+-]\d{2}:?\d{2})(?![A-Za-z0-9])/i;
+const CLOCK = /(\d{4})-(\d{2})-(\d{2})(?:\s+|T)(\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z|UTC|GMT|CEST|CET|[+-]\d{2}:?\d{2})(?![A-Za-z0-9])/i;
 /** agy colours the table. A CSI sequence is not part of a limit. */
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
