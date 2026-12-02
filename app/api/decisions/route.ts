@@ -1,5 +1,5 @@
 import { waitUntil } from '@vercel/functions';
-import { MAX_BODY_BYTES, RATE_LIMIT_PER_MIN, parseDecisionInput } from '../../../lib/core';
+import { MAX_BODY_BYTES, RATE_LIMIT_PER_MIN, defaultRoomFor, parseDecisionInput } from '../../../lib/core';
 import { MAIN_ROOM } from '../../../lib/shared';
 import { authenticate, error, json, readJson, roomError, roomFromQuery, safe } from '../../../lib/http';
 import { loadRoster } from '../../../lib/participants';
@@ -56,6 +56,8 @@ export const POST = safe(async (request: Request) => {
       recipient: input.recipient,
       reply_to: input.replyTo,
       room: input.room,
+      // An agent asking an agent, with no room and no reply: Workshop, not Main (1 Dec).
+      defaultRoom: defaultRoomFor(me, input.recipient, input.prompt, participants),
     // Agreed as decisionShouldMarkAgreed says: on a card to everyone or to an agent, when every voter
     // has (DECISION_VOTERS; everyone while unset), so the creator's own Agree may be enough; on a card
     // to a human, only when that human has, so never at creation.
