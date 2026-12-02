@@ -2,8 +2,11 @@
 // the answer) and has a check-in box. Every request except the first load of the page must send
 // the key in the X-Console-Key header. The page load may carry the key in the query, because a
 // browser cannot set a header on navigation; the page then sends that key as the header.
+// It wears the supervisor's look (connectors/look.ts): the hub's dark colours and tab icon, a tab
+// titled «<seat> console · Trialog», links back to the supervisor and the hub, and the version line.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { BASE_CSS, COLOURS as c, FAVICON } from '../look.ts';
 
 export interface ConsoleEvent {
   at: string;
@@ -12,6 +15,21 @@ export interface ConsoleEvent {
 }
 
 const KEEP = 500;
+
+/** The commit the seat runs, as the supervisor's version line shows it. */
+export interface ConsoleVersion {
+  sha: string;
+  subject: string;
+  /** «Trialog v0.3 · build 302 · PR 300», or '' when it cannot be said. */
+  name: string;
+}
+
+/** What the page links back to and which version it names. Each is left out when unknown. */
+export interface ConsoleLook {
+  hub?: string | null;
+  supervisor?: string | null;
+  version?: ConsoleVersion | null;
+}
 
 function same(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
@@ -29,11 +47,18 @@ export class ConsoleServer {
   private onSay: (text: string) => void;
   private onCancel: () => void;
   private state: () => Record<string, unknown>;
+  private look: () => ConsoleLook;
 
-  constructor(onSay: (text: string) => void, onCancel: () => void, state: () => Record<string, unknown>) {
+  constructor(
+    onSay: (text: string) => void,
+    onCancel: () => void,
+    state: () => Record<string, unknown>,
+    look: () => ConsoleLook = () => ({}),
+  ) {
     this.onSay = onSay;
     this.onCancel = onCancel;
     this.state = state;
+    this.look = look;
   }
 
   push(type: string, text: string): void {
@@ -86,6 +111,11 @@ export class ConsoleServer {
 
   private handle(req: IncomingMessage, res: ServerResponse): void {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/favicon.svg') {
+      // The hub's three dots, as on the supervisor's page. Static, no secret, so no key needed.
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'max-age=86400', 'X-Content-Type-Options': 'nosniff' }).end(FAVICON);
+      return;
+    }
     const headerOk = same(this.headerKey(req), this.key);
     // Navigation cannot set a header. The page itself is the only request that may use the query key.
     const pageOk = req.method === 'GET' && url.pathname === '/' && same(url.searchParams.get('k') ?? '', this.key);
@@ -94,7 +124,7 @@ export class ConsoleServer {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).end(PAGE);
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).end(consolePage(this.look()));
       return;
     }
     if (!headerOk) {
@@ -155,35 +185,75 @@ export class ConsoleServer {
   }
 }
 
-const PAGE = `<!doctype html>
+const esc = (text: string): string =>
+  text.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+
+/** An http(s) address, normalised and escaped for an attribute; '' for anything else. */
+function href(raw: string | null | undefined): string {
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? esc(url.href) : '';
+  } catch {
+    return '';
+  }
+}
+
+/** «← Supervisor» and «← Hub», each only when its address is known. */
+function backLinks(look: ConsoleLook): string {
+  const supervisor = href(look.supervisor);
+  const hub = href(look.hub);
+  return (supervisor ? `<a id="supervisor" href="${supervisor}" rel="noreferrer">← Supervisor</a>` : '')
+    + (hub ? `<a id="hub" href="${hub}" rel="noreferrer">← Hub</a>` : '');
+}
+
+/** The supervisor's version line, without its Update button: the name first, the commit id last. */
+export function versionLine(version: ConsoleVersion | null | undefined): string {
+  if (!version || !/^[0-9a-f]{40}$/.test(version.sha)) return '';
+  const sha = `<code>${version.sha.slice(0, 7)}</code>`;
+  // A squash merge's subject without its «(#300)»: the name beside it says «PR 300» already.
+  const subject = version.name ? version.subject.replace(/\s*\(#\d+\)\s*$/, '') : version.subject;
+  return version.name ? `<b>${esc(version.name)}</b> · ${esc(subject)} · ${sha}` : `Version: ${sha} · ${esc(subject)}`;
+}
+
+/** The page, with the links and the version line filled in. The rest of it is static. */
+export function consolePage(look: ConsoleLook = {}): string {
+  const version = versionLine(look.version);
+  return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Google · Grok connector</title>
+<title>Console · Trialog</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
-  body{margin:0;font:15px/1.45 ui-sans-serif,system-ui,sans-serif;background:#f4f7fb;color:#14284b}
-  header{position:sticky;top:0;display:flex;gap:10px;align-items:center;padding:12px 16px;background:#fff;border-bottom:1px solid #d5dfef}
-  h1{font-size:16px;margin:0}
-  .chip{background:#e7eef8;border-radius:999px;padding:3px 10px;font-size:13px}
-  #log{padding:12px 16px 110px}
-  .e{padding:4px 0;white-space:pre-wrap;word-break:break-word}
-  .at{color:#6b7c93;font-size:12px;margin-right:8px}
-  .thought{color:#5c6b82;font-style:italic}
-  .tool{color:#9a5b00}
-  .text{color:#14284b}
-  .reply,.pong{color:#0b6b3a;font-weight:600}
-  .error{color:#9d174d}
-  form{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:12px 16px;background:#fff;border-top:1px solid #d5dfef}
-  input{flex:1;font:inherit;padding:8px 10px;border:1px solid #c5d2e6;border-radius:8px}
-  button{font:inherit;padding:8px 14px;border:0;border-radius:8px;background:#1d4e89;color:#fff}
-  button.stop{background:#8a3b12}
+${BASE_CSS}
+body{padding:0}
+header{position:sticky;top:0;z-index:1;margin:0;padding:14px 24px 10px;background:${c.bg};border-bottom:1px solid ${c.line}}
+nav{margin-left:auto;display:flex;gap:14px;font-size:14px}
+#ver{flex-basis:100%;margin:2px 0 0;font-size:14px}
+.chip{background:${c.panel};border:1px solid ${c.line};border-radius:999px;padding:1px 10px;font-size:13px;color:${c.fg}}
+.chip:empty{display:none}
+#log{padding:12px 24px 110px}
+.e{padding:4px 0;white-space:pre-wrap;word-break:break-word}
+.at{color:${c.muted};font-size:12px;margin-right:8px}
+.thought{color:${c.muted};font-style:italic}
+.tool{color:${c.amber}}
+.text{color:${c.fg}}
+.reply,.pong{color:${c.ok};font-weight:600}
+.error{color:${c.bad}}
+form{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:12px 24px;background:${c.panel};border-top:1px solid ${c.line}}
+input{flex:1;min-width:0;font:inherit;padding:6px 10px;border:1px solid ${c.line};border-radius:6px;background:${c.bg};color:${c.fg}}
+input:focus{outline:none;border-color:${c.accent}}
+form button{margin:0;font-size:14px;padding:6px 14px}
+button.stop{color:${c.bad}}button.stop:hover{border-color:${c.bad}}
 </style></head>
 <body>
 <header>
-  <h1 id="title">Google · Grok connector</h1>
+  <h1 id="title">Console</h1>
   <span class="chip" id="phase">…</span>
   <span class="chip" id="runs"></span>
   <span class="chip" id="queue"></span>
+  <nav>${backLinks(look)}</nav>
+  ${version ? `<p class="sub" id="ver">${version}</p>` : ''}
 </header>
 <div id="log"></div>
 <form id="f">
@@ -234,6 +304,11 @@ async function live(){
       const parsed = JSON.parse(data);
       if (event === 'e') add(parsed);
       if (event === 'state') {
+        // The seat's hub name, so two consoles open side by side tell themselves apart.
+        if (typeof parsed.me === 'string' && parsed.me) {
+          document.getElementById('title').textContent = parsed.me + ' console';
+          document.title = parsed.me + ' console · Trialog';
+        }
         document.getElementById('phase').textContent = !parsed.agentUp ? 'agent down' : parsed.phase;
         document.getElementById('runs').textContent = 'runs ' + parsed.runsUsed + ' / ' + parsed.runsPerDay;
         document.getElementById('queue').textContent = parsed.queued ? (parsed.queued + ' waiting') : 'queue empty';
@@ -253,3 +328,4 @@ document.getElementById('f').onsubmit = async (ev) => {
 document.getElementById('stop').onclick = () => fetch('/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Console-Key': key }, body: '{}' });
 </script>
 </body></html>`;
+}

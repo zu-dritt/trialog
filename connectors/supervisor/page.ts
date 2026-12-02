@@ -3,10 +3,11 @@
 // hold, so a seat cannot stop another). The page shows each seat's state, the job it is on, its
 // runs today and ≈ CHF, and has Stop, Restart, Cancel turn and Open console. Above the seats:
 // the plan quota the seats share, as two bars (five-hour and weekly limit) with the advice line.
-// It wears the hub's dark look (app/globals.css) and links back to the hub, as the Roadmap does.
+// It wears the hub's dark look (app/globals.css, shared through connectors/look.ts) and links back to the hub, as the Roadmap does.
 // Under the heading: the version the checkout is on, and an Update button when the upstream branch
 // has a newer commit (update.ts decides what an update may do; the page only asks).
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { BASE_CSS } from '../look.ts';
 
 /** What a seat is doing, from the tail of its events.jsonl. */
 export interface JobNow {
@@ -62,28 +63,22 @@ export function tail(path: string, bytes = 64 * 1024): string {
   }
 }
 
-/** The tab icon: the hub's three dots (app/icon.svg). Served at /favicon.svg, so the page itself names no outside address. */
-export const FAVICON = '<svg xmlns="http' + '://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#16233f"/>'
-  + '<circle cx="32" cy="20.5" r="9" fill="#f0883e"/><circle cx="19" cy="43" r="9" fill="#c792ea"/><circle cx="45" cy="43" r="9" fill="#4fb3ff"/></svg>';
+/** The tab icon, shared with each seat's console (connectors/look.ts). */
+export { FAVICON } from '../look.ts';
 
 export const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>Google supervisor · Trialog</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
-body{font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:20px 24px;color:#e6e8ee;background:#0f1115;color-scheme:dark}
-main{max-width:980px;margin:0 auto}a{color:#4fb3ff}
-header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin:0 0 12px}
-h1{font-size:24px;font-weight:700;margin:0}header span{color:#8b91a0;font-size:14px}#hub{margin-left:auto;font-size:14px}
-.sub{color:#8b91a0;margin:0 0 16px}b{color:#e6e8ee}
-code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;background:#262a33;padding:1px 5px;border-radius:4px}
+${BASE_CSS}
+#hub{margin-left:auto;font-size:14px}
 table{border-collapse:separate;border-spacing:0;width:100%;background:#171a21;border:1px solid #262a33;border-radius:10px}
 th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #262a33;vertical-align:top}tbody tr:last-child td{border-bottom:0}
 th{font-weight:600;color:#8b91a0;font-size:13px}
 .up{color:#3fb950}.working{color:#f0883e}.restarting,.starting{color:#d29922}.stopped{color:#8b91a0}
-button{font:inherit;font-size:13px;padding:3px 9px;margin:0 4px 4px 0;border:1px solid #262a33;border-radius:6px;background:#171a21;color:#e6e8ee;cursor:pointer}
-button:hover{border-color:#4fb3ff}#keyform{margin:0 0 18px}#keyin{font:inherit;padding:4px 8px;border:1px solid #262a33;border-radius:6px;background:#171a21;color:#e6e8ee;max-width:100%}
+#keyform{margin:0 0 18px}#keyin{font:inherit;padding:4px 8px;border:1px solid #262a33;border-radius:6px;background:#171a21;color:#e6e8ee;max-width:100%}
 .bar{height:6px;background:#262a33;border-radius:3px;margin:6px 0 18px}
-.bar>div{height:6px;border-radius:3px;background:#4fb3ff}.err{color:#f85149}
+.bar>div{height:6px;border-radius:3px;background:#4fb3ff}
 #quota{margin:0 0 18px}.q{margin:0 0 2px}.q+.bar{margin:4px 0 10px}.bar>div.low{background:#f85149}.advice{color:#d29922;margin:0}
 #ver{margin:0 0 4px}#ver button{margin:0 0 0 6px}
 </style></head><body><main>
