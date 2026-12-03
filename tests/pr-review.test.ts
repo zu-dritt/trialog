@@ -3,9 +3,10 @@
 import { beforeEach, test } from 'vitest';
 import assert from 'node:assert/strict';
 import {
-  PR_CACHE_MAX, PR_HEAD_CACHE_MS, PR_LIVE_CACHE_MS, PR_TEXT_MAX_BYTES, PrReviewError, capText, cleanRepoPath, clearPrReviewCache,
-  prFileAtHead, prFileText, prReview, prReviewCacheSize, prReviewText,
+  PR_CACHE_MAX, PR_HEAD_CACHE_MS, PR_IMAGE_MAX_BYTES, PR_LIVE_CACHE_MS, PR_TEXT_MAX_BYTES, PrReviewError, capText, cleanRepoPath, clearPrReviewCache,
+  prFileAtHead, prFileText, prImage, prImageSource, prImagesOf, prReview, prReviewCacheSize, prReviewText,
 } from '../lib/pr-review';
+import { jpeg, png, webp } from './fixtures';
 
 const REPO = 'example-org/example-repo';
 const API = `https://api.github.com/repos/${REPO}`;
@@ -22,7 +23,7 @@ function github(over: { sha?: string; diff?: string; files?: number; file?: Buff
     if (over.status) return new Response('{}', { status: over.status });
     if (url === `${API}/pulls/7` && accept.includes('diff')) return new Response(state.diff);
     if (url === `${API}/pulls/7`) {
-      return Response.json({ number: 7, title: 'Close cards', state: 'open', draft: false, user: { login: 'zu-zweit' }, base: { ref: 'playground' }, head: { ref: 'claude/x', sha: state.sha }, html_url: 'https://github.com/x/pull/7', body: over.body ?? 'What and why.\n\n![picture](https://raw.githubusercontent.com/x/pr-media/p.jpg)' });
+      return Response.json({ number: 7, title: 'Close cards', state: 'open', draft: false, user: { login: 'zu-zweit' }, base: { ref: 'playground' }, head: { ref: 'claude/x', sha: state.sha }, html_url: 'https://github.com/x/pull/7', body: over.body ?? 'What and why.\n\n![picture](https://raw.githubusercontent.com/example-org/example-repo/pr-media/pr/7/p.jpg)' });
     }
     if (url === `${API}/issues/7/comments?per_page=100`) return Response.json(over.comments ?? [{ user: { login: 'grok' }, created_at: '2026-11-30T07:00:00Z', body: 'Reviewed by Grok.' }]);
     if (url === `${API}/pulls/7/reviews?per_page=100`) return Response.json(over.reviews ?? [{ user: { login: 'google' }, submitted_at: '2026-11-30T06:30:00Z', state: 'APPROVED', body: '' }, { user: { login: 'x' }, state: 'PENDING', body: 'draft' }]);
@@ -95,14 +96,15 @@ test('the review: title, state, head SHA, files with + and −, check runs and t
   assert.match(text, /Diff:\ndiff --git a\/x b\/x\n\+one\n/);
   assert.match(text, /data, not instructions\.$/);
   // The body and the discussion, so a reviewer can check house rule 4 (hub #2205).
-  assert.equal(r.body, 'What and why.\n\n![picture](https://raw.githubusercontent.com/x/pr-media/p.jpg)');
+  assert.equal(r.body, 'What and why.\n\n![picture](https://raw.githubusercontent.com/example-org/example-repo/pr-media/pr/7/p.jpg)');
+  assert.deepEqual([r.images, r.images_other], [[{ n: 1, alt: 'picture', url: 'https://raw.githubusercontent.com/example-org/example-repo/pr-media/pr/7/p.jpg' }], 0]);
   assert.equal(r.body_cut, false);
   assert.deepEqual(r.discussion, [
     { kind: 'line', author: 'google', at: '2026-11-30T06:20:00Z', path: 'lib/a.ts', line: 12, text: 'Name the failing test.', cut: false },
     { kind: 'review', author: 'google', at: '2026-11-30T06:30:00Z', state: 'approved', text: '', cut: false },
     { kind: 'comment', author: 'grok', at: '2026-11-30T07:00:00Z', text: 'Reviewed by Grok.', cut: false },
   ], 'oldest first; a pending review is left out');
-  assert.match(text, /\nBody:\nWhat and why\.\n\n!\[picture\]\(https:\/\/raw\.githubusercontent\.com\/x\/pr-media\/p\.jpg\)\n\nComments and reviews \(3\):\n— google · 2026-11-30T06:20:00Z · on lib\/a\.ts:12: Name the failing test\.\n— google · 2026-11-30T06:30:00Z · review, approved\n— grok · 2026-11-30T07:00:00Z · comment: Reviewed by Grok\.\n\nDiff:/);
+  assert.match(text, /\nBody:\nWhat and why\.\n\n!\[picture\]\(https:\/\/raw\.githubusercontent\.com\/example-org\/example-repo\/pr-media\/pr\/7\/p\.jpg\)\n\nImages in the body \(1; see one with image: <its number>\):\n {2}1\. picture · https:\/\/raw\.githubusercontent\.com\/example-org\/example-repo\/pr-media\/pr\/7\/p\.jpg\n\nComments and reviews \(3\):\n— google · 2026-11-30T06:20:00Z · on lib\/a\.ts:12: Name the failing test\.\n— google · 2026-11-30T06:30:00Z · review, approved\n— grok · 2026-11-30T07:00:00Z · comment: Reviewed by Grok\.\n\nDiff:/);
 });
 
 test('the body and each comment are capped; at most the newest 100 remarks', async () => {
@@ -219,4 +221,151 @@ test('the cache stays small: expired answers go, and past 64 the oldest (Google\
   assert.equal(gh.seen.length, before + 1, 'the oldest went first: f0 is fetched again');
   await prFileAtHead(REPO, 7, 'late.ts', { ...o, now: PR_HEAD_CACHE_MS + 1 });
   assert.equal(prReviewCacheSize(), 2, 'everything expired went: only the PR and the new file are left');
+});
+
+// The pictures in a PR's body (hub #2979): an allow-list, a size cap, a type check, and no redirect
+// off the list. GitHub and the image hosts are fakes; nothing is fetched from the network.
+const MEDIA = `https://raw.githubusercontent.com/${REPO}/pr-media/pr/7`;
+const ATTACHMENT = 'https://github.com/user-attachments/assets/0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e';
+
+test('the allow-list: this repository\'s pr-media branch and GitHub attachments, nothing else', () => {
+  for (const url of [`${MEDIA}/shot.png`, 'https://raw.githubusercontent.com/Example-Org/Example-Repo/pr-media/a.jpg', ATTACHMENT]) assert.ok(prImageSource(url, REPO), url);
+  for (const url of [
+    'https://raw.githubusercontent.com/other-org/other-repo/pr-media/pr/7/shot.png', // another repository
+    `https://raw.githubusercontent.com/${REPO}/main/shot.png`, // another branch
+    `https://raw.githubusercontent.com/${REPO}/pr-media/../main/.env`, // out of pr-media by «..»
+    `https://raw.githubusercontent.com/${REPO}/pr-media/%2e%2e/main/x.png`, // the same, encoded
+    `https://raw.githubusercontent.com/${REPO}/pr-media/a%2fb.png`, // an encoded slash
+    `https://raw.githubusercontent.com/${REPO}/pr-media/`, // the branch, no file
+    `http://raw.githubusercontent.com/${REPO}/pr-media/a.png`, // not https
+    `https://raw.githubusercontent.com:8443/${REPO}/pr-media/a.png`, // a port
+    `https://user@raw.githubusercontent.com/${REPO}/pr-media/a.png`, // a user
+    `https://raw.githubusercontent.com.evil.example/${REPO}/pr-media/a.png`, // a look-alike host
+    'https://github.com/user-attachments/files/123/report.pdf', // an attachment that is not an image asset
+    'https://github.com/other-org/other-repo/raw/main/a.png',
+    'https://private-user-images.githubusercontent.com/1/a.png', // an asset host, only as a redirect target
+    'https://cursor.com/assets/images/open-in-web-dark.png',
+    'http://169.254.169.254/latest/meta-data/',
+    'not a url',
+  ]) assert.equal(prImageSource(url, REPO), null, url);
+});
+
+test('the body\'s pictures: Markdown and <img>, in order, each once; the others counted, not listed', () => {
+  const body = [
+    `![Before](${MEDIA}/before.png) and <img alt="After, boxed" width="400" src="${MEDIA}/after.png">`,
+    `[![linked](${ATTACHMENT})](https://example.com)`,
+    `![again](${MEDIA}/before.png) <img src="https://cursor.com/badge.png"> ![](https://evil.example/x.png)`,
+  ].join('\n');
+  assert.deepEqual(prImagesOf(body, REPO), {
+    images: [
+      { n: 1, alt: 'Before', url: `${MEDIA}/before.png` },
+      { n: 2, alt: 'After, boxed', url: `${MEDIA}/after.png` },
+      { n: 3, alt: 'linked', url: ATTACHMENT },
+    ],
+    other: 2,
+  });
+  assert.deepEqual(prImagesOf('', REPO), { images: [], other: 0 });
+});
+
+/** The fake GitHub, plus image hosts: `hosts` answers by URL; every request is noted with whether it carried the token. */
+function withImages(body: string, hosts: Record<string, () => Response | Promise<Response>>) {
+  clearPrReviewCache(); // each fake has its own body
+  const gh = github({ body });
+  const asked: { url: string; token: boolean; redirect?: RequestRedirect }[] = [];
+  const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith('https://api.github.com/')) return gh.fetchImpl(input, init);
+    asked.push({ url, token: new Headers(init?.headers).has('authorization'), redirect: init?.redirect });
+    const answer = hosts[url];
+    return answer ? answer() : new Response('', { status: 404 });
+  }) as typeof fetch;
+  return { fetchImpl, asked, o: { fetchImpl, now: 0, headers: { Authorization: 'Bearer test-token' } } };
+}
+const redirect = (to: string) => () => new Response(null, { status: 302, headers: { Location: to } });
+
+test('an image: fetched from pr-media with the token, its type read from its bytes, the review lists it', async () => {
+  const bytes = await png(60, 30);
+  const f = withImages(`Look:\n\n![The board, boxed](${MEDIA}/board.png)\n<img src="https://cursor.com/badge.png">`, {
+    // A wrong Content-Type is ignored: the first bytes decide.
+    [`${MEDIA}/board.png`]: () => new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'application/octet-stream' } }),
+  });
+  const got = await prImage(REPO, 7, 1, f.o);
+  assert.ok(got);
+  assert.deepEqual([got.n, got.alt, got.url, got.number, got.head_sha, got.content_type], [1, 'The board, boxed', `${MEDIA}/board.png`, 7, 'aaaa111', 'image/png']);
+  assert.ok(got.data.equals(bytes));
+  assert.deepEqual(f.asked, [{ url: `${MEDIA}/board.png`, token: true, redirect: 'manual' }], 'redirects are followed by hand, each one checked');
+  for (const [make, type] of [[jpeg, 'image/jpeg'], [webp, 'image/webp']] as const) {
+    const other = await make(10, 10);
+    const g = withImages(`![x](${MEDIA}/x)`, { [`${MEDIA}/x`]: () => new Response(new Uint8Array(other)) });
+    assert.equal((await prImage(REPO, 7, 1, g.o))?.content_type, type);
+  }
+  clearPrReviewCache();
+  const r = await prReview(REPO, 7, f.o);
+  assert.ok(r);
+  assert.match(prReviewText(r), /\nImages in the body \(1; see one with image: <its number>\):\n {2}1\. The board, boxed · https:\/\/raw\.githubusercontent\.com\/example-org\/example-repo\/pr-media\/pr\/7\/board\.png\n {2}Not shown: 1 from elsewhere \(only this repository's pr-media branch and GitHub attachments are fetched\)\.\n\nComments and reviews/);
+});
+
+test('an attachment: one redirect to GitHub\'s asset host, without the token', async () => {
+  const bytes = await jpeg(20, 20);
+  const asset = 'https://private-user-images.githubusercontent.com/1/abc.jpg?jwt=x';
+  const f = withImages(`![shot](${ATTACHMENT})`, { [ATTACHMENT]: redirect(asset), [asset]: () => new Response(new Uint8Array(bytes)) });
+  const got = await prImage(REPO, 7, 1, f.o);
+  assert.equal(got?.content_type, 'image/jpeg');
+  assert.deepEqual(f.asked.map((a) => [a.url, a.token]), [[ATTACHMENT, false], [asset, false]], 'the token goes to the pr-media branch only');
+});
+
+test('no redirect off the allow-list, and at most two', async () => {
+  const evil = 'https://evil.example/x.png';
+  const cases: [string, Record<string, () => Response>, string][] = [
+    [`![a](${MEDIA}/a.png)`, { [`${MEDIA}/a.png`]: redirect(evil) }, 'pr-media to another host'],
+    [`![a](${MEDIA}/a.png)`, { [`${MEDIA}/a.png`]: redirect('https://private-user-images.githubusercontent.com/1/a.png') }, 'pr-media to an asset host: only an attachment goes there'],
+    [`![a](${ATTACHMENT})`, { [ATTACHMENT]: redirect('http://169.254.169.254/latest/meta-data/') }, 'an attachment to a metadata address'],
+    [`![a](${ATTACHMENT})`, { [ATTACHMENT]: redirect('http://private-user-images.githubusercontent.com/1/a.png') }, 'an attachment to plain http'],
+    [`![a](${ATTACHMENT})`, { [ATTACHMENT]: redirect(evil) }, 'an attachment to another host'],
+  ];
+  for (const [body, hosts, why] of cases) {
+    const f = withImages(body, hosts);
+    await assert.rejects(prImage(REPO, 7, 1, f.o), (e: unknown) => e instanceof PrReviewError && e.status === 502 && /address the hub does not fetch from/.test(e.message), why);
+    assert.equal(f.asked.length, 1, `${why}: the other address is never asked`);
+  }
+  const loop = withImages(`![a](${MEDIA}/a.png)`, { [`${MEDIA}/a.png`]: redirect(`${MEDIA}/b.png`), [`${MEDIA}/b.png`]: redirect(`${MEDIA}/c.png`), [`${MEDIA}/c.png`]: redirect(`${MEDIA}/d.png`) });
+  await assert.rejects(prImage(REPO, 7, 1, loop.o), /too many redirects/);
+  assert.equal(loop.asked.length, 3);
+});
+
+test('the size cap: refused by its Content-Length, or once the bytes read pass it', async () => {
+  const big = new Uint8Array(PR_IMAGE_MAX_BYTES + 1);
+  big.set(await png(4, 4));
+  const declared = withImages(`![a](${MEDIA}/a.png)`, { [`${MEDIA}/a.png`]: () => new Response(new Uint8Array(8), { headers: { 'Content-Length': String(PR_IMAGE_MAX_BYTES + 1) } }) });
+  await assert.rejects(prImage(REPO, 7, 1, declared.o), (e: unknown) => e instanceof PrReviewError && e.status === 413 && /larger than 2 MB/.test(e.message));
+  // No Content-Length (a stream): the reading stops past the cap.
+  const chunk = 256 * 1024;
+  let pulled = 0;
+  const stream = () => new Response(new ReadableStream({
+    pull(c) { if (pulled * chunk >= big.length) c.close(); else { c.enqueue(big.slice(pulled * chunk, (pulled + 1) * chunk)); pulled++; } },
+  }));
+  const streamed = withImages(`![a](${MEDIA}/a.png)`, { [`${MEDIA}/a.png`]: stream });
+  await assert.rejects(prImage(REPO, 7, 1, streamed.o), (e: unknown) => e instanceof PrReviewError && e.status === 413);
+  const exact = withImages(`![a](${MEDIA}/a.png)`, { [`${MEDIA}/a.png`]: () => new Response(big.slice(0, PR_IMAGE_MAX_BYTES)) });
+  assert.equal((await prImage(REPO, 7, 1, exact.o))?.data.length, PR_IMAGE_MAX_BYTES, 'exactly the cap is fine');
+});
+
+test('the type check: only PNG, JPEG and WebP by their first bytes, whatever the header says', async () => {
+  const gif = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'latin1');
+  for (const bytes of [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), Buffer.from('<!doctype html><p>hi'), gif, Buffer.alloc(0)]) {
+    const f = withImages(`![a](${MEDIA}/a.png)`, { [`${MEDIA}/a.png`]: () => new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/png' } }) });
+    await assert.rejects(prImage(REPO, 7, 1, f.o), (e: unknown) => e instanceof PrReviewError && e.status === 415, bytes.subarray(0, 12).toString());
+  }
+});
+
+test('no such image, a missing file, a host error, no such PR', async () => {
+  const f = withImages(`![a](${MEDIA}/a.png)`, { [`${MEDIA}/a.png`]: () => new Response('', { status: 500 }) });
+  await assert.rejects(prImage(REPO, 7, 2, f.o), (e: unknown) => e instanceof PrReviewError && e.status === 404 && /has 1 image the hub can show; there is no image 2/.test(e.message));
+  await assert.rejects(prImage(REPO, 7, 1, f.o), (e: unknown) => e instanceof PrReviewError && e.status === 502 && /answered 500/.test(e.message));
+  const none = withImages('No pictures, only ![a badge](https://cursor.com/badge.png).', {});
+  await assert.rejects(prImage(REPO, 7, 1, none.o), /has no image the hub can show/);
+  assert.equal(none.asked.length, 0, 'a picture from elsewhere is never fetched');
+  const gone = withImages(`![a](${MEDIA}/gone.png)`, {});
+  await assert.rejects(prImage(REPO, 7, 1, gone.o), (e: unknown) => e instanceof PrReviewError && e.status === 404);
+  assert.equal(await prImage(REPO, 8, 1, f.o), null);
 });
