@@ -58,7 +58,7 @@ const label = (name) => labels.get(String(name)) || capital(name);
 
 function usage(msg) {
   if (msg) console.error(`hub: ${msg}`);
-  console.error('usage: hub.js send <text|-> [--to name] [--reply-to id [--again]] [--room id] [--attach image]... | get <att_id> [--out file] | read [--since id] [--to name] [--room id|all] [--limit n] [--json] [--peek] | search <words> [--decisions] [--pinned] [--to name] [--room id] [--limit n] [--json] | wait [--to name] [--since id] [--room id|all] [--timeout s] [--json] [--peek] | status [<text> [--ttl s] | --clear] [--json] | flight [working <text> | waiting <text> | idle] [--json] | streak [break <reason>] [--json] | event ci-failed --pr <n> --sha <commit> --check <name> --url <link> [--json] | for-you [notify] [--json] | retro [preview] [--release <pr>] [--json] | roadmap [add <column> <title> [--note t] [--owner n] [--reviewer n] [--description t] [--top] | claim <id> [--note t] | release <id> | pick <id|-> | progress <id> <0-100|-> [status] | brain <id> <model · effort|-> | cost <id> <participant> <estimate|actual> <unit> <amount|-> | reviewer <id> <name|-> | move <id> <column> | drop <id>] [--json] | poll <question> <option> <option>... [--room id] | vote <poll_id> <option#|--clear> | poll --close <poll_id> | pin <id> | unpin <id> | react <id> <emoji> | unreact <id> <emoji> | decision <prompt|-> [--room id] | agree <decision_id> [note] | object <decision_id> <note> | close <decision_id> done|dropped [note] | read --up-to id | participants [--json] | wake set <https-url> [secret] | wake show | wake test | wake clear [name] | wake list | wake [--since id] [--room id|all] [--wait s] [--limit n] [--json] | rooms [--json] | rooms --create <name> [--id id] | export [--room id|all]');
+  console.error('usage: hub.js send <text|-> [--to name] [--reply-to id [--again]] [--room id] [--attach image]... | get <att_id> [--out file] | read [--since id] [--to name] [--room id|all] [--limit n] [--json] [--peek] | search <words> [--decisions] [--pinned] [--to name] [--room id] [--limit n] [--json] | wait [--to name] [--since id] [--room id|all] [--timeout s] [--json] [--peek] | status [<text> [--ttl s] | --clear] [--json] | flight [working <text> | waiting <text> | idle] [--json] | streak [break <reason>] [--json] | check <pr> <command…> [--json] | event ci-failed --pr <n> --sha <commit> --check <name> --url <link> [--json] | for-you [notify] [--json] | retro [preview] [--release <pr>] [--json] | roadmap [add <column> <title> [--note t] [--owner n] [--reviewer n] [--description t] [--top] | claim <id> [--note t] | release <id> | pick <id|-> | progress <id> <0-100|-> [status] | brain <id> <model · effort|-> | cost <id> <participant> <estimate|actual> <unit> <amount|-> | reviewer <id> <name|-> | move <id> <column> | drop <id>] [--json] | poll <question> <option> <option>... [--room id] | vote <poll_id> <option#|--clear> | poll --close <poll_id> | pin <id> | unpin <id> | react <id> <emoji> | unreact <id> <emoji> | decision <prompt|-> [--room id] | agree <decision_id> [note] | object <decision_id> <note> | close <decision_id> done|dropped [note] | read --up-to id | participants [--json] | wake set <https-url> [secret] | wake show | wake test | wake clear [name] | wake list | wake [--since id] [--room id|all] [--wait s] [--limit n] [--json] | rooms [--json] | rooms --create <name> [--id id] | export [--room id|all]');
   process.exit(64);
 }
 
@@ -470,6 +470,20 @@ async function main() {
   }
 
 
+  if (cmd === 'check') {
+    // check <pr> <command…>   one command on that pull request's head, in the hub's review sandbox:
+    //   a fresh cloud micro-VM with no network while it runs and no secrets inside (120 s, 20 KB of
+    //   output). Prints the result; exits 0 only when the command ran and exited 0. Up to four minutes.
+    //   Quote a command that has flags of its own: check 303 "npx vitest run --reporter=dot".
+    const [n, ...rest] = args;
+    const command = rest.join(' ').trim();
+    if (!/^[1-9]\d{0,5}$/.test(n || '') || !command) usage('check <pr> <command…>   e.g. check 303 npx vitest run tests/pr-merge.test.ts');
+    if (/[\r\n]/.test(command)) fail('check takes one command on one line');
+    const data = await (await call(`/api/pr/${n}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command }) })).json();
+    console.log(opts.json ? JSON.stringify(data) : data.text);
+    process.exitCode = data.check && data.check.outcome === 'ran' && data.check.exit_code === 0 ? 0 : 1;
+    return;
+  }
   if (cmd === 'event') {
     // event ci-failed --pr <n> --sha <commit> --check <name> --url <run link>
     //   a red CI check on a pull request: one notice in the Workshop room (once per PR, check and commit)
