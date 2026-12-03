@@ -39,7 +39,7 @@ describe('the shared seat contract', () => {
 
   it('allows the reads and Agree or Object marked execute, as agy sends every MCP call (hub #2212, #2215)', () => {
     expect([...READ_ONLY_HUB_TOOLS]).toEqual(['read_messages', 'get_attachment', 'what_waits_on_me', 'roadmap', 'pull_request']);
-    expect([...SEAT_WRITE_HUB_TOOLS]).toEqual(['decide', 'merge_pr']);
+    expect([...SEAT_WRITE_HUB_TOOLS]).toEqual(['decide', 'merge_pr', 'run_check']);
     for (const tool of ['get_attachment', 'what_waits_on_me', 'pull_request']) {
       expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'trialog', ToolName: tool, Arguments: {} })), tool).toBe('y');
       expect(permit(ask(`MCP Tool ${tool}`, 'execute')), `${tool} by title`).toBe('y');
@@ -74,7 +74,31 @@ describe('the shared seat contract', () => {
     expect(permit(ask('trialog/merge_pr', 'delete'))).toBe('n');
     // The other tools keep their rule: an empty ServerName still counts for decide.
     expect(permit(ask('MCP Tool ', 'execute', { ServerName: '', ToolName: 'decide' }))).toBe('y');
-    expect([...NAMED_HUB_ONLY_TOOLS]).toEqual(['merge_pr']);
+    expect([...NAMED_HUB_ONLY_TOOLS]).toEqual(['merge_pr', 'run_check']);
+  });
+
+  it('allows run_check only as this hub\'s tool: the sandbox is the hub\'s, and a shell on this machine stays refused (playground #3023)', () => {
+    const args = { number: 303, command: 'npx vitest run tests/pr-merge.test.ts' };
+    for (const title of ['trialog/run_check', 'trialog: run_check', 'trialog/run_check (303)']) {
+      expect(permit(ask(title, 'other')), `${title} other`).toBe('y');
+      expect(permit(ask(title, 'execute')), `${title} execute`).toBe('y');
+    }
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'trialog-hub', ToolName: 'run_check', Arguments: args }))).toBe('y');
+    expect(permit(ask('MCP Tool run_check', 'execute', { ServerName: 'trialog', ToolName: 'run_check', Arguments: args }))).toBe('y');
+    // Another server's run_check could be a local shell: the call must name this hub.
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: 'shell', ToolName: 'run_check', Arguments: args })), 'another server').toBe('n');
+    expect(permit(ask('MCP Tool ', 'execute', { ServerName: '', ToolName: 'run_check', Arguments: args })), 'empty ServerName').toBe('n');
+    expect(permit(ask('MCP Tool ', 'execute', { ToolName: 'run_check', Arguments: args })), 'no ServerName').toBe('n');
+    expect(permit(ask('MCP Tool run_check', 'execute')), '«MCP Tool» names no server').toBe('n');
+    expect(permit(ask('run_check', 'execute')), 'a bare word').toBe('n');
+    expect(permit(ask('run_check', 'other'))).toBe('n');
+    // The command it would run in the sandbox is still refused as a command here.
+    expect(permit(ask('npx vitest run tests/pr-merge.test.ts', 'execute'))).toBe('n');
+    expect(permit(ask('trialog/run_check; npx vitest run', 'execute'))).toBe('n');
+    expect(permit(ask('run_check 303 "npx vitest run"', 'execute'))).toBe('n');
+    expect(permit(ask('bash -c "trialog/run_check"', 'execute'))).toBe('n');
+    expect(permit(ask('trialog/run_check', 'edit'))).toBe('n');
+    expect(permit(ask('trialog/run_check', 'delete'))).toBe('n');
   });
 
   it('allows read_messages, roadmap and decide on a title, including kind execute and trialog/roadmap', () => {

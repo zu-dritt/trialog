@@ -6,6 +6,24 @@ import { MCP_TOOLS, MCP_VERSIONS } from '../lib/mcp';
 import { imageForModel } from '../lib/images';
 import { noisePng, png } from './fixtures';
 
+// run_check never starts a real sandbox here: the box is a fake, and the SDK throws if anything loads it.
+const boxLog: string[] = [];
+vi.mock('@vercel/sandbox', () => { throw new Error('a test must never load the real sandbox SDK'); });
+vi.mock('../lib/run-check-vercel', () => ({
+  openVercelBox: async () => {
+    let step = 0;
+    return {
+      exec: async (_script: string, args: string[], opts: { env: Record<string, string> }) => {
+        step += 1;
+        boxLog.push(step === 1 ? `fetch ${args.join(' ')}` : step === 2 ? 'install' : `run ${opts.env.TRIALOG_CHECK}`);
+        return step === 1 ? { exitCode: 0, output: `${'c'.repeat(40)}\n` } : step === 2 ? { exitCode: 0, output: '' } : { exitCode: 0, output: '9\n ✓ 3 passed\n' };
+      },
+      network: async (policy: unknown) => { boxLog.push(`network ${JSON.stringify(policy)}`); },
+      remove: async () => { boxLog.push('remove'); },
+    };
+  },
+}));
+
 const TOKENS: Record<string, string> = {
   grok: 'grok-mcp-token-0123456789abcdefghij',
   claude: 'claude-mcp-token-0123456789abcdefgh',
@@ -54,11 +72,11 @@ test('the handshake: the asked version when we know it, else ours; tools as the 
   assert.equal((await rpc('grok', 'resources/list')).body.error.code, -32601);
 });
 
-test('the tool list: the sixteen hub tools, each with a closed input schema', async () => {
+test('the tool list: the seventeen hub tools, each with a closed input schema', async () => {
   const { tools } = (await rpc('claude', 'tools/list')).body.result as { tools: { name: string; inputSchema: { additionalProperties: boolean } }[] };
-  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'roadmap_add', 'roadmap_claim', 'roadmap_release', 'roadmap_progress', 'roadmap_move', 'pull_request', 'set_flight', 'propose_decision', 'decide', 'merge_pr']);
+  assert.deepEqual(tools.map((t) => t.name), ['read_messages', 'get_attachment', 'send_message', 'wait_for_messages', 'what_waits_on_me', 'roadmap', 'roadmap_add', 'roadmap_claim', 'roadmap_release', 'roadmap_progress', 'roadmap_move', 'pull_request', 'set_flight', 'propose_decision', 'decide', 'merge_pr', 'run_check']);
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false));
-  assert.equal(MCP_TOOLS.length, 16);
+  assert.equal(MCP_TOOLS.length, 17);
 });
 
 test('tools run as the caller: Grok sends to David, David reads it; the sender comes from the token', async () => {
@@ -340,4 +358,35 @@ test('roadmap keeps each card\'s description and its pictures\' ids, so get_atta
   assert.ok(items.every((c) => Array.isArray(c.attachments)), 'every card has the list, empty when it has no pictures');
   const seen = await call('grok', 'get_attachment', { id });
   assert.equal(seen.isError, false, 'a card\'s picture is readable by anyone signed in');
+});
+
+test('run_check (hub #3023): a command on a pull request in the hub\'s sandbox, as text; off unless this hub runs checks', async () => {
+  const off = await call('grok', 'run_check', { number: 303, command: 'npx vitest run' });
+  assert.equal(off.isError, true);
+  assert.match(off.content[0].text, /^503: This hub runs no checks/);
+  assert.match((await call('grok', 'run_check', { number: 303 })).content[0].text, /«command» is required/);
+  assert.match((await call('grok', 'run_check', { number: 0, command: 'true' })).content[0].text, /«number» must be at least 1/);
+  assert.equal(boxLog.length, 0);
+
+  process.env.RUN_CHECK = 'on';
+  process.env.TRIALOG_REPO = 'example-org/example-repo';
+  try {
+    const { getStore } = await import('../lib/store');
+    const store = await getStore();
+    if (!(await store.getRoom('workshop'))) await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' });
+    const ran = await call('grok', 'run_check', { number: 303, command: 'npx vitest run tests/x.test.ts' });
+    assert.equal(ran.isError, false, ran.content[0].text);
+    assert.match(ran.content[0].text, new RegExp(`^Check on PR 303 @ ${'c'.repeat(40)}: exit 0 in `));
+    assert.match(ran.content[0].text, /✓ 3 passed/);
+    assert.deepEqual(boxLog, ['fetch https://github.com/example-org/example-repo.git refs/pull/303/head', 'network {"allow":["registry.npmjs.org"]}', 'install', 'network "deny-all"', 'run npx vitest run tests/x.test.ts', 'remove']);
+    const { check } = ran.structuredContent as { check: { by: string; exit_code: number; message_id: number; text?: string } };
+    assert.equal(check.by, 'grok', 'the caller comes from the token');
+    assert.equal(check.exit_code, 0);
+    const line = (await store.list({ limit: 50, room: 'workshop' })).find((m) => m.id === check.message_id);
+    assert.equal(line?.sender, 'hub');
+    assert.ok(line?.text.startsWith('🧪 Check by grok on PR 303 @ ccccccc: exit 0 in '), line?.text);
+  } finally {
+    delete process.env.RUN_CHECK;
+    delete process.env.TRIALOG_REPO;
+  }
 });
