@@ -24,6 +24,7 @@ import type { Message, Sender } from './core';
 import type { GuardBudget, GuardLimit } from './guard';
 import { budgetForRoom, currentGuard } from './guard-hub';
 import { loadRoster } from './participants';
+import { STOPPED_WAKE_ERROR, stoppedNames } from './seat-stops';
 import { MAIN_ROOM, whoToWake, type Participant } from './shared';
 import type { PendingWake, Store, WakeDelivery } from './store';
 
@@ -491,14 +492,23 @@ export function createWakeup(options: WakeupOptions) {
     if (!pending.length) return { status: 'idle' };
 
     const deliveries: WakeDelivery[] = [];
+    // A stopped seat (lib/seat-stops.ts) gets none: its rows are closed as failed with the reason,
+    // like the guard's below, so starting it again doesn't send it every wake-up it missed.
+    const stopped = await stoppedNames(store);
+    const running: PendingWake[] = [];
+    for (const row of pending) {
+      if (!stopped.has(row.participant)) { running.push(row); continue; }
+      deliveries.push(await store.saveWakeDelivery(row.message_id, row.participant, 'failed', 0, STOPPED_WAKE_ERROR));
+    }
+    if (!running.length) return { status: 'failed', deliveries };
     // Asked after the claim, so it decides about exactly these rows, once per budget among them.
     // A held-back row is closed as failed with the reason, not left pending: a pause must not end
     // in a flood of old wake-ups. A Workshop pause holds back only Workshop's wake-ups, and the other way round.
     const held = new Map<GuardBudget, GuardLimit | null>();
-    for (const budget of new Set(pending.map((row) => budgetOf(row.room)))) held.set(budget, await guard(budget));
+    for (const budget of new Set(running.map((row) => budgetOf(row.room)))) held.set(budget, await guard(budget));
     const open: PendingWake[] = [];
     let limit: GuardLimit | null = null;
-    for (const row of pending) {
+    for (const row of running) {
       const paused = held.get(budgetOf(row.room)) ?? null;
       if (!paused) { open.push(row); continue; }
       limit ??= paused;

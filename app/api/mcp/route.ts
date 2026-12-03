@@ -62,7 +62,8 @@ function routeFor(method: string, path: string): { handler: Handler; params?: Re
 // POST /api/mcp: the hub as an MCP server (lib/mcp.ts), «streamable HTTP» without sessions. One
 // JSON-RPC message per request, answered with JSON; a notification gets 202 and no body. Sign in
 // with the usual hub token: «Authorization: Bearer <token>». Each tool runs as the caller, through
-// the same API route hub.js uses.
+// the same API route hub.js uses. The stop switch per seat (lib/seat-stops.ts) is checked there, on
+// each tool call's own route, not on this request: a stopped seat may still read, but not write.
 export const POST = safe(async (request: Request) => {
   const [, denied] = authenticate(request);
   if (denied) return denied;
@@ -94,7 +95,7 @@ export const POST = safe(async (request: Request) => {
   }
   const answer = await handleMcp(body, call);
   return answer ? json(answer) : new Response(null, { status: 202 });
-});
+}, { seatStops: false });
 
 // No event stream and no sessions: a GET (to open one) or a DELETE (to end one) has nothing to do.
 export const GET = safe(async () => error(405, 'This MCP server answers POST only: no event stream, no sessions.', { Allow: 'POST' }));
