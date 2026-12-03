@@ -2,10 +2,19 @@
 // The token stays in memory and is only sent as the Authorization header.
 import { messageByIdPath, replyParentFromList, type ReplyParent } from '../../lib/hub-permit.ts';
 import { parseSse, type HubMessage } from './decide.ts';
+import { stopFrom, type SeatStop } from './seat-stop.ts';
+
+/** The seat's own stop: known (a stop, or null when it runs), or unknown when the hub could not say. */
+export type OwnStop = { known: true; stop: SeatStop | null } | { known: false; status: number };
 
 export class HubClient {
   readonly url: string;
   private token: string;
+  /**
+   * Called when the hub refuses a write with 423: the seat is stopped (docs/api.md, «Stop switch per
+   * seat»). Every write goes through `call`, so this one place catches them all.
+   */
+  onStopped: ((stop: SeatStop) => void) | null = null;
 
   constructor(url: string, token: string) {
     this.url = url.replace(/\/+$/, '');
@@ -29,7 +38,22 @@ export class HubClient {
     } catch {
       /* keep the text */
     }
+    if (res.status === 423 && method !== 'GET') {
+      const said = stopFrom((data as { stopped?: unknown } | null)?.stopped);
+      this.onStopped?.(said ?? { participant: '', stopped_by: '', stopped_at: '' });
+    }
     return { status: res.status, data };
+  }
+
+  /**
+   * GET /api/seats/stops: this seat's own stop. A hub without the switch answers 404, which means
+   * «not stopped». Any other failure is unknown, and the caller keeps what it knew.
+   */
+  async ownStop(): Promise<OwnStop> {
+    const res = await this.call('GET', '/api/seats/stops');
+    if (res.status === 404) return { known: true, stop: null };
+    if (res.status !== 200 || !res.data || typeof res.data !== 'object') return { known: false, status: res.status };
+    return { known: true, stop: stopFrom((res.data as { stopped?: unknown }).stopped) };
   }
 
   async participants(): Promise<{ me: string; humans: Set<string> }> {

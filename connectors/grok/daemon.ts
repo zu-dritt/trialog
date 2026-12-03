@@ -34,6 +34,7 @@ import { Journal } from './journal.ts';
 import { BUDGET_RETRY_MS, askBudget, sharedCapNote, type BudgetAnswer } from './budget.ts';
 import { reviewDiffNote } from './review-diff.ts';
 import { decideUsage, planPauseNote, type UsageOutput } from './usage.ts';
+import { STARTED_LINE, SeatStopGate, stoppedLine, type SeatStop } from './seat-stop.ts';
 import { AcpWorker, type WorkerEvent } from './worker.ts';
 
 export interface GrokConfig {
@@ -75,6 +76,8 @@ export interface GrokConfig {
   readVersion?: () => Promise<ConsoleVersion | null>;
   /** Clock for the plan pause and the daily ledger. Tests pass a fake. Default is the wall clock. */
   now?: () => number;
+  /** While the seat is stopped, how often it asks the hub again. Absent: STOP_RECHECK_MS (30 s). */
+  seatStopRecheckMs?: number;
 }
 
 interface Saved {
@@ -137,6 +140,8 @@ export class GrokConnector {
   /** Public diffs saved for this turn. The follow-up repeats the paths and does not fetch again. */
   private reviewNote = '';
   private gapLoggedFor = 0;
+  /** The hub's stop switch for this seat (seat-stop.ts). While it is set, no run starts. */
+  private seat: SeatStopGate;
   private abort = new AbortController();
   private timers: ReturnType<typeof setInterval>[] = [];
   private writer: Promise<void> = Promise.resolve();
@@ -147,6 +152,12 @@ export class GrokConnector {
     this.hub = new HubClient(cfg.hubUrl, cfg.hubToken);
     this.journal = new Journal(cfg.logPath, [cfg.hubToken]);
     this.burst = new Burst(cfg.quietMs, cfg.maxWaitMs);
+    this.seat = new SeatStopGate(cfg.seatStopRecheckMs);
+    // A 423 is the hub's answer too, so the next ask waits the recheck time from it.
+    this.hub.onStopped = (stop) => {
+      this.seat.asked(this.now());
+      this.applyStop(stop);
+    };
     this.console = new ConsoleServer(
       (text) => this.checkIn(text),
       () => this.cancel(),
@@ -168,6 +179,7 @@ export class GrokConnector {
       cursors: { ...this.cursors },
       gapMs: waitForGap(ledger.lastRunAt, this.now(), this.cfg.minGapMs),
       planPauseUntil: this.planUntil > this.now() ? this.planUntil : 0,
+      seatStop: this.seat.stop,
     };
   }
 
@@ -289,15 +301,24 @@ export class GrokConnector {
     fresh.sort((a, b) => a.id - b.id);
     if (!fresh.length) return;
     const pongs: Promise<void>[] = [];
+    // A stopped seat answers nothing and queues nothing: the hub would refuse the post, and starting
+    // the seat again must not replay what came meanwhile (seat-stop.ts). The cursor still moves on.
+    const stopped = this.seat.stop !== null;
+    const dropped: number[] = [];
     for (const m of fresh) {
       this.journal.write({ kind: 'received', id: m.id, room: m.room || room, sender: m.sender, created_at: m.created_at });
       if (m.sender !== this.me) this.note('in', `#${m.id} ${m.sender}${m.recipient ? ` → ${m.recipient}` : ''}: ${m.text}`);
       const pong = pongFor(m, this.me);
+      const wakes = !pong && shouldWake(m, this.me, this.humans, this.cfg.wake ?? 'all');
+      if (stopped) {
+        if (pong || wakes) dropped.push(m.id);
+        continue;
+      }
       if (pong) {
         pongs.push(this.sendPong(m, pong));
         continue;
       }
-      if (shouldWake(m, this.me, this.humans, this.cfg.wake ?? 'all')) {
+      if (wakes) {
         this.burst.push(m, this.now());
         this.journal.write({ kind: 'queued', id: m.id });
         // Building as soon as it is queued, including a configured gap and the quiet spell.
@@ -307,6 +328,12 @@ export class GrokConnector {
     }
     this.cursors[room] = fresh[fresh.length - 1].id;
     this.save();
+    if (stopped) {
+      if (dropped.length) this.journal.write({ kind: 'dropped', ids: dropped, why: 'seat stopped' });
+      // No read tick: the hub refuses a stopped seat's writes. The start sends one per room.
+      this.console.pushState();
+      return;
+    }
     const read = this.hub.read(this.cursors[room], room).then((res) => {
       if (res.status >= 400) this.note('error', `read tick failed (${res.status})`);
       else this.journal.write({ kind: 'ack', id: this.cursors[room], room });
@@ -336,6 +363,11 @@ export class GrokConnector {
     if (this.ticking || this.busy || this.stopped) return;
     this.ticking = true;
     try {
+      // A stopped seat starts nothing, posts no notes, and asks the hub again now and then.
+      if (this.seat.stop) {
+        if (this.seat.due(this.now())) await this.seatIsStopped();
+        if (this.seat.stop) return;
+      }
       const now = this.now();
       const rolled = this.ledger.day;
       this.ledger = ledgerToday(this.ledger, new Date(now));
@@ -389,6 +421,12 @@ export class GrokConnector {
       this.ledger = ledgerToday(this.ledger, new Date(this.now()));
       if (this.ledger.used >= this.cfg.runsPerDay) {
         if (batch) await this.outOfRuns(batch);
+        return;
+      }
+      // Asked before the plan reading and the shared budget, so a stopped seat spends neither.
+      if (await this.seatIsStopped()) {
+        if (batch) this.dropStopped(batch);
+        else this.checkIns.unshift(...checkIns);
         return;
       }
       if (await this.holdIfPlanPaused(batch, checkIns)) return;
@@ -497,7 +535,7 @@ export class GrokConnector {
     this.ledger = ledgerToday(this.ledger, new Date());
     let secondText = '';
     let secondStop = '';
-    if (this.ledger.used < this.cfg.runsPerDay && this.agentUp && !this.dropInflight && (await this.askBudget()).ok) {
+    if (this.ledger.used < this.cfg.runsPerDay && this.agentUp && !this.dropInflight && !(await this.seatIsStopped()) && (await this.askBudget()).ok) {
       this.ledger.used += 1;
       this.ledger.lastRunAt = this.now();
       this.save(batch);
@@ -666,6 +704,59 @@ export class GrokConnector {
     ).catch((e: Error) => this.note('error', `could not say the runs are used: ${e.message}`));
   }
 
+  // ── seat stop ───────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Asks the hub whether this seat is stopped (GET /api/seats/stops) and returns the answer. When the
+   * hub can't say, the last known state holds: a stopped seat stays stopped, a running one runs.
+   */
+  private async seatIsStopped(): Promise<boolean> {
+    try {
+      const answer = await this.hub.ownStop();
+      if (answer.known) this.applyStop(answer.stop);
+      else this.journal.write({ kind: 'seat-stop', known: false, status: answer.status });
+    } catch (e) {
+      this.journal.write({ kind: 'seat-stop', known: false, error: (e as Error).message });
+    }
+    this.seat.asked(this.now());
+    return this.seat.stop !== null;
+  }
+
+  /** What the hub said about this seat's stop. One log line per change, not per message. */
+  private applyStop(stop: SeatStop | null): void {
+    const change = this.seat.set(stop);
+    if (change === 'stopped') {
+      this.note('info', stoppedLine(stop!));
+      // As the hub does with a stopped seat's webhook wake-ups: what waits is dropped, not kept.
+      const waiting = [...this.later, ...this.burst.take()];
+      this.later = [];
+      this.dropStopped(waiting);
+      this.mode = 'resting';
+      this.activity = '';
+      this.console.pushState();
+    } else if (change === 'started') {
+      this.note('info', STARTED_LINE);
+      void this.catchUpReads();
+      void this.publish();
+      this.console.pushState();
+    }
+  }
+
+  private dropStopped(batch: HubMessage[]): void {
+    if (!batch.length) return;
+    this.journal.write({ kind: 'dropped', ids: batch.map((m) => m.id), why: 'seat stopped' });
+    this.save([]);
+  }
+
+  /** After a start: the read tick per room that the stop held back. */
+  private async catchUpReads(): Promise<void> {
+    for (const room of this.cfg.rooms) {
+      const upTo = this.cursors[room] ?? 0;
+      if (upTo < 1) continue;
+      await this.hub.read(upTo, room).catch((e: Error) => this.note('error', `read tick failed: ${e.message}`));
+    }
+  }
+
   // ── status ──────────────────────────────────────────────────────────────────────────────────
 
   /** Writes the current mode to the hub. Calls are queued so a late "building" cannot land after "resting". */
@@ -676,7 +767,8 @@ export class GrokConnector {
   }
 
   private async writeMode(): Promise<void> {
-    if (this.stopped) return;
+    // A stopped seat's writes are refused (423); the status line expires on its own.
+    if (this.stopped || this.seat.stop) return;
     const building = this.mode === 'building';
     const up = this.agentUp;
     try {
