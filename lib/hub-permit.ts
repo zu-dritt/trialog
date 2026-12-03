@@ -6,8 +6,9 @@
 // A shell command that only mentions a hub tool («git grep roadmap», «MCP Tool roadmap; rm -rf ~»)
 // is not that tool. Execute, edit, delete and move stay refused, except the hub tools below: the
 // reads (messages, their images, what waits on you, the roadmap, a pull request), Agree or Object on
-// a decision card, and merging a pull request the seat approved. Nothing beyond the hub's own tools
-// is ever allowed this way.
+// a decision card, merging a pull request the seat approved, and run_check: a command on a pull
+// request's head in the hub's cloud sandbox (lib/run-check.ts), never on this machine. Nothing beyond
+// the hub's own tools is ever allowed this way, and a shell on this machine stays refused.
 import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
 
 /** The hub's MCP tool names, in the order the server lists them. */
@@ -23,10 +24,11 @@ export const READ_ONLY_HUB_TOOLS = ['read_messages', 'get_attachment', 'what_wai
  * Hub tools that write, which a seat may still run marked execute. decide: Agree or Object on a
  * decision card; the server still refuses an agent's Agree on a decision addressed only to a human.
  * merge_pr: merge a pull request the seat approved (playground #2243); the server decides whether it
- * may (lib/pr-merge.ts). Not here, so refused when marked execute: send_message, propose_decision,
+ * may (lib/pr-merge.ts). run_check: one command on a pull request's head, in a sandbox the hub starts
+ * in the cloud with no network and no secrets (playground #3023); nothing of it runs here. Not here, so refused when marked execute: send_message, propose_decision,
  * set_flight, wait_for_messages, and the rest.
  */
-export const SEAT_WRITE_HUB_TOOLS = ['decide', 'merge_pr'] as const;
+export const SEAT_WRITE_HUB_TOOLS = ['decide', 'merge_pr', 'run_check'] as const;
 
 /** Every hub tool a seat may run marked execute. */
 const EXECUTE_OK = new Set<string>([...READ_ONLY_HUB_TOOLS, ...SEAT_WRITE_HUB_TOOLS]);
@@ -34,9 +36,10 @@ const EXECUTE_OK = new Set<string>([...READ_ONLY_HUB_TOOLS, ...SEAT_WRITE_HUB_TO
 /**
  * Hub tools allowed only when the call names this hub: rawInput.ServerName is the hub's, or the title
  * starts with «trialog». An empty ServerName, «MCP Tool merge_pr» or a bare «merge_pr» could be any
- * server's tool of that name, so they are refused (Grok's review of PR 234, #2365).
+ * server's tool of that name, so they are refused (Grok's review of PR 234, #2365). run_check above
+ * all: another server's tool of that name could be a shell on this machine.
  */
-export const NAMED_HUB_ONLY_TOOLS = ['merge_pr'] as const;
+export const NAMED_HUB_ONLY_TOOLS = ['merge_pr', 'run_check'] as const;
 const NAMED_HUB_ONLY = new Set<string>(NAMED_HUB_ONLY_TOOLS);
 /** agy may name the hub `trialog` (the configured server) or by the MCP server name. */
 const HUB_SERVERS = new Set([MCP_SERVER.name, 'trialog'].map((name) => name.trim().toLowerCase()));

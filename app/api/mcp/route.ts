@@ -4,6 +4,7 @@ import * as decisionsRoute from '../decisions/route';
 import * as flightRoute from '../flight/route';
 import * as forYouRoute from '../for-you/route';
 import * as messagesRoute from '../messages/route';
+import * as checkRoute from '../pr/[n]/check/route';
 import * as mergeRoute from '../pr/[n]/merge/route';
 import * as prReviewRoute from '../pr/[n]/review/route';
 import * as roadmapRoute from '../roadmap/route';
@@ -17,8 +18,9 @@ import { MCP_BATCH_MAX, handleMcp, type HubCall, type RpcResponse } from '../../
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
-// wait_for_messages holds a request up to 25 seconds, as GET /api/wake does.
-export const maxDuration = 60;
+// wait_for_messages holds a request up to 25 seconds, as GET /api/wake does; run_check runs a
+// sandbox for up to four minutes, as POST /api/pr/<n>/check does.
+export const maxDuration = 300;
 
 type Handler = (request: Request, context?: { params: Promise<Record<string, string>> }) => Promise<Response>;
 
@@ -52,6 +54,8 @@ function routeFor(method: string, path: string): { handler: Handler; params?: Re
   if (decision && method === 'PUT') return { handler: decisionRoute.PUT as unknown as Handler, params: { id: decodeURIComponent(decision[1]) } };
   const merge = /^\/api\/pr\/(\d{1,6})\/merge$/.exec(pathname);
   if (merge && method === 'POST') return { handler: mergeRoute.POST as unknown as Handler, params: { n: merge[1] } };
+  const check = /^\/api\/pr\/(\d{1,6})\/check$/.exec(pathname);
+  if (check && method === 'POST') return { handler: checkRoute.POST as unknown as Handler, params: { n: check[1] } };
   return null;
 }
 
