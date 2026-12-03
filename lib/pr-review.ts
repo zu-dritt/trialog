@@ -5,6 +5,8 @@
 // What is fetched for one head commit never changes, so the files, the diff and each file are kept per
 // head SHA. The pull request itself (title, state, head) and its check runs change, so they are kept
 // only briefly: a reviewer asking again after CI finished sees the new result.
+import { sniffImageType } from './images';
+import type { ImageType } from './shared';
 import { githubHeaders } from './streak';
 
 /** The most diff (and file) text one answer carries. More is cut at a line, with a note. */
@@ -57,7 +59,13 @@ export interface PrRemark {
   text: string;
   cut: boolean;
 }
+/** A picture in the PR's body that the hub may fetch (prImageSource), numbered from 1 in body order. */
+export interface PrImage { n: number; alt: string; url: string }
 export interface PrReview extends PrHead {
+  /** The body's pictures the hub may fetch; see one with prImage. */
+  images: PrImage[];
+  /** How many other pictures the body links (another host, another branch): listed nowhere, never fetched. */
+  images_other: number;
   discussion: PrRemark[];
   discussion_cut: boolean;
   files: PrFile[];
@@ -226,8 +234,10 @@ export async function prReview(repo: string, n: number, o: Options = {}): Promis
       return { list: all.slice(-PR_DISCUSSION_MAX), cut: all.length > PR_DISCUSSION_MAX };
     }),
   ]);
+  const pictures = prImagesOf(head.body, repo);
   return {
     ...head,
+    images: pictures.images, images_other: pictures.other,
     files: files.slice(0, PR_FILES_MAX), files_cut: files.length >= PR_FILES_MAX,
     checks, diff: diff.text, diff_bytes: diff.bytes, diff_cut: diff.cut,
     discussion: discussion.list, discussion_cut: discussion.cut,
@@ -250,6 +260,127 @@ export async function prFileAtHead(repo: string, n: number, path: string, o: Opt
   return file ? { number: n, head_sha: head.head_sha, path, text: file.text, bytes: file.bytes, cut: file.cut } : null;
 }
 
+// The pictures in a PR's body, for a reviewer that can't open a browser (hub #2979): listed with
+// the review, and one at a time as the image itself. The hub fetches only from an allow-list, so a PR
+// body can't make it ask any other address: this repository's pr-media branch, and GitHub's
+// attachments, which redirect to GitHub's asset hosts.
+
+/** The most bytes of one picture. pr-media's largest is 0.8 MB; 2 MB stays under the MCP route's 4 MB in base64. */
+export const PR_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+/** At most this many pictures are listed. */
+export const PR_IMAGES_MAX = 30;
+/** At most this many redirects on the way to a picture (an attachment takes one). */
+export const PR_IMAGE_REDIRECTS_MAX = 2;
+/** Where GitHub keeps an attachment: a redirect from github.com/user-attachments may go here, nowhere else. */
+const ATTACHMENT_HOSTS = new Set(['private-user-images.githubusercontent.com', 'objects.githubusercontent.com', 'github-production-user-asset-6210df.s3.amazonaws.com']);
+const ATTACHMENT_PATH = /^\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function httpsUrl(url: string): URL | null {
+  let u: URL;
+  try { u = new URL(url); } catch { return null; }
+  // No user, no port, and no encoded slash, backslash or dot that a server might read as a path step.
+  return u.protocol === 'https:' && !u.username && !u.password && !u.port && !/%(2f|5c|2e)/i.test(u.pathname) ? u : null;
+}
+
+/**
+ * Whether the hub may fetch a picture at this address: «pr-media» for a file on this repository's
+ * pr-media branch (raw.githubusercontent.com), «attachment» for a GitHub upload
+ * (github.com/user-attachments/assets/<id>), else null.
+ */
+export function prImageSource(url: string, repo: string): 'pr-media' | 'attachment' | null {
+  const u = httpsUrl(url);
+  if (!u) return null;
+  // The URL parser has already resolved «..», so the prefix holds for the path as it will be asked.
+  if (u.hostname === 'raw.githubusercontent.com') {
+    const prefix = `/${repo.toLowerCase()}/pr-media/`;
+    return u.pathname.toLowerCase().startsWith(prefix) && u.pathname.length > prefix.length ? 'pr-media' : null;
+  }
+  return u.hostname === 'github.com' && ATTACHMENT_PATH.test(u.pathname) ? 'attachment' : null;
+}
+
+const IMAGE_IN_BODY = /!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)|<img\b[^>]*>/gi;
+
+/** The pictures in a PR body (Markdown or <img>), in order and each once: those the hub may fetch, numbered, and how many others. */
+export function prImagesOf(body: string, repo: string): { images: PrImage[]; other: number } {
+  const images: PrImage[] = [];
+  const seen = new Set<string>();
+  let other = 0;
+  for (const m of String(body || '').matchAll(IMAGE_IN_BODY)) {
+    const tag = m[2] ? null : m[0];
+    const url = m[2] ?? /\ssrc\s*=\s*["']([^"']+)["']/i.exec(tag ?? '')?.[1];
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    if (!prImageSource(url, repo)) { other++; continue; }
+    if (images.length >= PR_IMAGES_MAX) continue;
+    const alt = m[2] ? m[1] : /\salt\s*=\s*["']([^"']*)["']/i.exec(tag ?? '')?.[1] ?? '';
+    images.push({ n: images.length + 1, alt: alt.replace(/\s+/g, ' ').trim().slice(0, 200), url });
+  }
+  return { images, other };
+}
+
+export interface PrImageAtHead extends PrImage { number: number; head_sha: string; content_type: ImageType; data: Buffer }
+
+/** The body read to at most `max` bytes; over that, refused without reading the rest. */
+async function readCapped(res: Response, max: number): Promise<Buffer> {
+  const tooLarge = () => new PrReviewError(`The image is larger than ${max / 1024 / 1024} MB; open it on GitHub.`, 413);
+  if (Number(res.headers.get('content-length')) > max) { await res.body?.cancel().catch(() => {}); throw tooLarge(); }
+  if (!res.body) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) { await reader.cancel().catch(() => {}); throw tooLarge(); }
+    parts.push(value);
+  }
+  return Buffer.concat(parts);
+}
+
+/** One picture's bytes, through at most PR_IMAGE_REDIRECTS_MAX redirects, each checked against the allow-list. */
+async function fetchPrImage(first: string, repo: string, o: Options): Promise<{ data: Buffer; content_type: ImageType }> {
+  const from = prImageSource(first, repo);
+  let url = first;
+  for (let hop = 0; ; hop++) {
+    const source = prImageSource(url, repo);
+    const allowed = source !== null || (hop > 0 && from === 'attachment' && ATTACHMENT_HOSTS.has(httpsUrl(url)?.hostname ?? ''));
+    if (!allowed) throw new PrReviewError('The image moved to an address the hub does not fetch from; open it on GitHub.', 502);
+    // The token goes to this repository's pr-media files only, never to a host a redirect names.
+    const auth = source === 'pr-media' ? (o.headers ?? githubHeaders()).Authorization : undefined;
+    const headers: Record<string, string> = { 'User-Agent': 'trialog-hub', Accept: 'image/png, image/jpeg, image/webp', ...(auth ? { Authorization: auth } : {}) };
+    const res = await (o.fetchImpl ?? fetch)(url, { headers, redirect: 'manual', cache: 'no-store' });
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => {});
+      const location = res.headers.get('location');
+      if (!location || hop >= PR_IMAGE_REDIRECTS_MAX) throw new PrReviewError('The image could not be reached (too many redirects).', 502);
+      url = new URL(location, url).toString();
+      continue;
+    }
+    if (res.status === 404) throw new PrReviewError('The image is not there (404).', 404);
+    if (!res.ok) throw new PrReviewError(`The image's host answered ${res.status}.`, 502);
+    const data = await readCapped(res, PR_IMAGE_MAX_BYTES);
+    // The type is read from the first bytes: a Content-Type header or a file name proves nothing.
+    const content_type = sniffImageType(data);
+    if (!content_type) throw new PrReviewError('That is not a PNG, JPEG or WebP image.', 415);
+    return { data, content_type };
+  }
+}
+
+/**
+ * Picture `k` of the PR's body (numbered as in the review's «Images» list), fetched by the hub. Null
+ * when there is no such PR; a PrReviewError when there is no such picture or it can't be fetched.
+ * Not kept: a picture can be 2 MB, and a reviewer asks for each one once.
+ */
+export async function prImage(repo: string, n: number, k: number, o: Options = {}): Promise<PrImageAtHead | null> {
+  const head = await prHead(repo, n, o, o.now ?? Date.now());
+  if (!head) return null;
+  const { images } = prImagesOf(head.body, repo);
+  const image = images.find((i) => i.n === k);
+  if (!image) throw new PrReviewError(images.length ? `PR ${n}'s body has ${images.length} image${images.length === 1 ? '' : 's'} the hub can show; there is no image ${k}.` : `PR ${n}'s body has no image the hub can show.`, 404);
+  return { ...image, number: n, head_sha: head.head_sha, ...(await fetchPrImage(image.url, repo, o)) };
+}
+
 /** The review as plain text for a model: a head, the checks, the files, then the diff. */
 /** The review as text. `sandbox`, when given, goes right under the CI checks: the hub's run_check lines for it. */
 export function prReviewText(r: PrReview, sandbox = ''): string {
@@ -267,6 +398,7 @@ export function prReviewText(r: PrReview, sandbox = ''): string {
     `Body${r.body_cut ? ` (cut at ${PR_BODY_MAX_CHARS} characters)` : ''}:`,
     r.body || '(empty)',
     '',
+    ...imageLines(r),
     `Comments and reviews (${r.discussion.length}${r.discussion_cut ? `, the newest ${PR_DISCUSSION_MAX}` : ''}):`,
     ...(r.discussion.length ? r.discussion.map(remarkLine) : ['  none']),
     '',
@@ -289,6 +421,17 @@ function checkNoteLines(c: PrCheck): string[] {
       ...n.message.split('\n').map((l) => `      ${l}`),
       ...(n.cut ? [`      (cut at ${PR_CHECK_NOTE_MAX_CHARS} characters)`] : []),
     ]),
+  ];
+}
+
+/** The body's pictures, numbered, for «image: <n>»; nothing when the body has none. */
+function imageLines(r: PrReview): string[] {
+  if (!r.images.length && !r.images_other) return [];
+  return [
+    `Images in the body (${r.images.length}${r.images.length ? '; see one with image: <its number>' : ''}):`,
+    ...r.images.map((i) => `  ${i.n}. ${i.alt || '(no alt text)'} · ${i.url}`),
+    ...(r.images_other ? [`  Not shown: ${r.images_other} from elsewhere (only this repository's pr-media branch and GitHub attachments are fetched).`] : []),
+    '',
   ];
 }
 

@@ -827,9 +827,18 @@ test('check sends the command for that pull request to the review sandbox, print
     assert.equal((await run('check', '303', 'false')).code, 1, 'a failing command fails the CLI');
     answer = { check: { outcome: 'timed_out', exit_code: null }, text: 'stopped' };
     assert.equal((await run('check', '303', 'sleep 999')).code, 1);
-    assert.equal(seen.length, 3);
+    answer = { error: 'the sandbox is busy' };
+    const noText = await run('check', '303', 'true');
+    assert.equal(noText.code, 1, 'an answer without a check fails the CLI');
+    assert.equal(noText.stdout, '', 'never «undefined» on stdout (Grok, #3043)');
+    assert.match(noText.stderr, /had no text: the sandbox is busy/);
+    answer = { check: { outcome: 'ran', exit_code: 0 } };
+    const bare = await run('check', '303', 'true');
+    assert.equal(bare.stdout, '');
+    assert.match(bare.stderr, /had no text: \{"check":\{"outcome":"ran","exit_code":0\}\}/);
+    assert.equal(seen.length, 5);
     for (const bad of [['check'], ['check', '303'], ['check', 'abc', 'true'], ['check', '0', 'true']]) assert.equal((await run(...bad)).code, 64, bad.join(' '));
-    assert.equal(seen.length, 3, 'nothing is sent for a bad call');
+    assert.equal(seen.length, 5, 'nothing is sent for a bad call');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
