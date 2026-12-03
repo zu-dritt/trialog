@@ -11,7 +11,7 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFi
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { retryDelay } from '../grok/decide.ts';
-import { baseEnvironment, budgetKeyFile, loadEnvFile, pageKeyFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
+import { baseEnvironment, budgetKeyFile, loadEnvFile, pageKeyFile, quotaFile, seatDir, seatEnvironment, type SeatConfig, type SupervisorConfig } from './config.ts';
 import { Ledger, total } from './ledger.ts';
 import { FAVICON, PAGE, jobFromEvents, tail, type JobNow } from './page.ts';
 import { quotaAdvice, readQuota, type QuotaReading, type QuotaResult } from './quota.ts';
@@ -277,7 +277,7 @@ export class Supervisor {
     this.quota = { at, rows: result.rows, advice: quotaAdvice(result.rows, this.quotaHistory) };
     this.quotaError = null;
     try {
-      const path = join(this.cfg.stateDir, 'quota.json');
+      const path = quotaFile(this.cfg);
       writeFileSync(`${path}.tmp`, JSON.stringify(this.quota), { mode: 0o600 });
       renameSync(`${path}.tmp`, path);
     } catch {

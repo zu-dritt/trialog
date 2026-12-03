@@ -86,6 +86,7 @@ Stop it with `sudo launchctl bootout system/dev.trialog.grok`. The example is no
 | `GROK_HUB_TOOLS` | `on` | `off` for a desk seat: the agent may make no MCP call at all (and nothing titled as a hub tool), because every seat on the Mac shares one agy MCP config holding the coordinator's token. The desk answers in text and the connector posts it with the desk's own token. |
 | `GROK_BUDGET_URL` | (unset) | The seat supervisor's shared daily cap across seats, `http://127.0.0.1:<port>/…` only. Before each run the seat asks it; a «no» keeps the message queued and tells the asker once a day; no answer keeps it queued and asks again after 30 s. Unset: only `GROK_RUNS_PER_DAY` applies. |
 | `GROK_BUDGET_KEY_FILE` | (needed with the URL) | A file that holds only the budget key. Read once at start; never passed to the agent. |
+| `GROK_QUOTA_FILE` | (unset) | The seat supervisor's latest quota reading (`<stateDir>/quota.json`), set for the coordinator seat only. At each status write the seat adds the first model group's two limits after its status line: «resting · 5 h: 72 % left · week: 90 % left». Only those percents and fixed words; nothing when the file is missing, broken or older than 60 minutes. |
 | `GROK_MIN_GAP_SECONDS` | `0` | Minimum time between run starts. Set it if agy starts refusing runs that are close together. |
 | `GROK_STREAM_IDLE_SECONDS` | `60` | Reconnect a room when its stream sends no bytes for this long. |
 | `GROK_STOP_GRACE_SECONDS` | `5` | SIGKILL the agent this long after SIGTERM if it is still there. |

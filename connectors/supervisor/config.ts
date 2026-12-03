@@ -211,6 +211,11 @@ export function pageKeyFile(cfg: SupervisorConfig): string {
   return join(cfg.stateDir, 'page.key');
 }
 
+/** The latest good quota reading (`{ at, rows, advice }`), mode 600. */
+export function quotaFile(cfg: SupervisorConfig): string {
+  return join(cfg.stateDir, 'quota.json');
+}
+
 /** HOME, PATH, USER, LANG and TMPDIR from the supervisor's own environment: all that is passed on from it. */
 export function baseEnvironment(base: Readonly<Record<string, string | undefined>>): Record<string, string> {
   const env: Record<string, string> = {};
@@ -250,5 +255,7 @@ export function seatEnvironment(
     GROK_CONSOLE_PORT: String(seat.consolePort),
     GROK_BUDGET_URL: `http://127.0.0.1:${cfg.port}/budget`,
     GROK_BUDGET_KEY_FILE: budgetKeyFile(cfg),
+    // The coordinator puts the shared plan quota on its hub status line; desks would only repeat it.
+    ...(seat.wake === 'all' && cfg.quota.enabled ? { GROK_QUOTA_FILE: quotaFile(cfg) } : {}),
   };
 }

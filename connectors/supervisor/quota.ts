@@ -82,6 +82,35 @@ export function seatLimits(rows: readonly QuotaRow[]): { fiveHour: QuotaRow | nu
   return { fiveHour: mine.find((r) => r.limit === 'five-hour') ?? null, weekly: mine.find((r) => r.limit === 'weekly') ?? null };
 }
 
+/** A reading older than this is left out of the hub's status line: the supervisor reads every 15 minutes by default. */
+export const QUOTA_HUB_STALE_MINUTES = 60;
+
+const percentOf = (row: unknown): number | null => {
+  const remaining = (row as { remaining?: unknown } | null)?.remaining;
+  return typeof remaining === 'number' && remaining >= 0 && remaining <= 100 ? Math.round(remaining) : null;
+};
+
+/**
+ * The quota as the coordinator seat puts it on its hub status line: «5 h: 72 % left · week: 90 % left».
+ * `reading` is the parsed <stateDir>/quota.json. Only numbers and fixed words cross to the hub: no model
+ * group, no refresh time, no advice. Null for anything that is not a fresh reading with at least one limit.
+ */
+export function quotaStatusText(reading: unknown, now: number): string | null {
+  if (!reading || typeof reading !== 'object') return null;
+  const { at, rows } = reading as { at?: unknown; rows?: unknown };
+  const taken = typeof at === 'string' ? Date.parse(at) : NaN;
+  // Not stale, and not from a clock far ahead.
+  if (!Number.isFinite(taken) || now - taken > QUOTA_HUB_STALE_MINUTES * 60_000 || taken - now > 5 * 60_000) return null;
+  if (!Array.isArray(rows)) return null;
+  const valid = rows.filter((r): r is QuotaRow => !!r && typeof r === 'object' && typeof r.group === 'string' && (r.limit === 'weekly' || r.limit === 'five-hour') && percentOf(r) !== null);
+  const { fiveHour, weekly } = seatLimits(valid);
+  const parts = [
+    fiveHour ? `5 h: ${percentOf(fiveHour)} % left` : null,
+    weekly ? `week: ${percentOf(weekly)} % left` : null,
+  ].filter((p): p is string => p !== null);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 function until(row: QuotaRow): string {
   return row.refreshes ? ` until ${row.refreshes}` : '';
 }

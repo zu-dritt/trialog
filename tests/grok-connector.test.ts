@@ -543,6 +543,16 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(gap - 250);
   });
 
+  it('puts the plan quota after the status line, and keeps the line when the reader throws', async () => {
+    let quota: () => string | null = () => '5 h: 72 % left · week: 90 % left';
+    const { hub, connector } = await start({ heartbeatMs: 50, readQuota: () => quota() });
+    await until(() => connector.snapshot().agentUp);
+    await until(() => hub.calls.some((c) => c.path === '/api/status' && c.body.text === 'resting · 5 h: 72 % left · week: 90 % left'));
+    quota = () => { throw new Error('unreadable'); };
+    const seen = hub.calls.length;
+    await until(() => hub.calls.slice(seen).some((c) => c.path === '/api/status' && c.body.text === 'resting'));
+  });
+
   it('says building while a turn runs and resting after it', async () => {
     const { hub, connector } = await start();
     await until(() => connector.snapshot().agentUp);

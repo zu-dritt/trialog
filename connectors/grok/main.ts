@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { quotaStatusText } from '../supervisor/quota.ts';
 import { buildName, currentVersion } from '../supervisor/update.ts';
 import { budgetUrlAllowed } from './budget.ts';
 import type { ConsoleVersion } from './console.ts';
@@ -80,6 +81,22 @@ export function readBudget(
   return { url, key };
 }
 
+/**
+ * The status line's quota from the supervisor's reading (GROK_QUOTA_FILE, its <stateDir>/quota.json):
+ * «5 h: 72 % left · week: 90 % left». Null when there is no file, it can't be read, or the reading is stale.
+ */
+export function readQuotaFile(
+  file: string,
+  now: () => number = Date.now,
+  read: (path: string) => string = (path) => readFileSync(path, 'utf8'),
+): string | null {
+  try {
+    return quotaStatusText(JSON.parse(read(file)), now());
+  } catch {
+    return null;
+  }
+}
+
 /** The checkout's commit and its name («Trialog v0.3 · build 302 · PR 300»). Null when git cannot say. Never rejects. */
 export async function checkoutVersion(checkout: string): Promise<ConsoleVersion | null> {
   const result = await currentVersion(checkout);
@@ -122,6 +139,8 @@ export function loadConfig(source: Readonly<Record<string, string | undefined>>,
     readUsage: isAgyCommand(command) ? () => spawnUsage(command, agentEnvironment(source, hubToken)) : undefined,
     // The supervisor names the checkout it runs from; the console shows that commit as the supervisor's page does.
     readVersion: source.GROK_AGENT_CWD ? () => checkoutVersion(source.GROK_AGENT_CWD!) : undefined,
+    // The supervisor names its quota reading for the coordinator seat only; the status line carries its numbers.
+    readQuota: source.GROK_QUOTA_FILE?.trim() ? () => readQuotaFile(source.GROK_QUOTA_FILE!.trim()) : undefined,
   };
 }
 
