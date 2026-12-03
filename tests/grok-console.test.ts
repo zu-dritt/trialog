@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ConsoleServer, consolePage, versionLine, type ConsoleLook } from '../connectors/grok/console.ts';
+import { ConsoleServer, FOLLOW_SCRIPT, consolePage, versionLine, type ConsoleLook } from '../connectors/grok/console.ts';
 import { supervisorPage } from '../connectors/grok/daemon.ts';
 import { checkoutVersion, loadConfig } from '../connectors/grok/main.ts';
 import { BASE_CSS, COLOURS, FAVICON } from '../connectors/look.ts';
@@ -59,6 +59,123 @@ describe('the console page wears the supervisor’s look', () => {
     expect(html).toContain('<button type="button" class="stop" id="stop">Cancel turn</button>');
     expect(html).toContain("fetch('/say'");
     expect(html).toContain("fetch('/cancel'");
+  });
+});
+
+describe('the console follows the newest line', () => {
+  type Handler = () => void;
+  /** A window 600 high over a page that starts 600 high: just enough of a browser for the script. */
+  function page() {
+    const on: Record<string, Handler[]> = {};
+    const listen = (name: string, fn: Handler) => void (on[name] ??= []).push(fn);
+    const fire = (name: string) => (on[name] ?? []).forEach((fn) => fn());
+    const doc = { documentElement: { scrollHeight: 600 }, hidden: false, addEventListener: listen };
+    const win = {
+      innerHeight: 600,
+      scrollY: 0,
+      addEventListener: listen,
+      scrollTo(_x: number, y: number) {
+        win.scrollY = Math.max(0, Math.min(y, doc.documentElement.scrollHeight - win.innerHeight));
+      },
+    };
+    const button = { hidden: true, addEventListener: listen };
+    const follow = new Function('win', 'doc', 'button', `${FOLLOW_SCRIPT}; return follower(win, doc, button);`)(win, doc, button) as {
+      added(): void;
+      following(): boolean;
+    };
+    const grow = (by: number) => {
+      doc.documentElement.scrollHeight += by;
+      follow.added();
+    };
+    const userScrollsTo = (y: number) => {
+      win.scrollY = y;
+      fire('scroll');
+    };
+    const atEnd = () => win.scrollY === doc.documentElement.scrollHeight - win.innerHeight;
+    return { win, doc, button, follow, grow, userScrollsTo, atEnd, fire };
+  }
+
+  it('stays at the end however much is added at once', () => {
+    const p = page();
+    p.grow(5000);
+    expect(p.atEnd()).toBe(true);
+    p.fire('scroll');
+    p.grow(40);
+    expect(p.atEnd()).toBe(true);
+    expect(p.button.hidden).toBe(true);
+  });
+
+  it('scrolling up pauses it and shows «Newest»; new lines then leave the view alone', () => {
+    const p = page();
+    p.grow(5000);
+    p.userScrollsTo(1000);
+    expect(p.follow.following()).toBe(false);
+    expect(p.button.hidden).toBe(false);
+    p.grow(300);
+    expect(p.win.scrollY).toBe(1000);
+  });
+
+  it('a small nudge up, within the slack, keeps following', () => {
+    const p = page();
+    p.grow(5000);
+    p.userScrollsTo(p.win.scrollY - 60);
+    expect(p.follow.following()).toBe(true);
+    p.grow(100);
+    expect(p.atEnd()).toBe(true);
+  });
+
+  it('follows again from the button, from scrolling back to the end, and on coming back to the tab', () => {
+    for (const back of ['click', 'scroll', 'visibilitychange'] as const) {
+      const p = page();
+      p.grow(5000);
+      p.userScrollsTo(1000);
+      if (back === 'scroll') p.userScrollsTo(p.doc.documentElement.scrollHeight - p.win.innerHeight);
+      else p.fire(back);
+      expect(p.follow.following(), back).toBe(true);
+      expect(p.button.hidden, back).toBe(true);
+      p.grow(200);
+      expect(p.atEnd(), back).toBe(true);
+    }
+  });
+
+  it('leaving the tab does not move a paused view, and a resize keeps the end in view', () => {
+    const p = page();
+    p.grow(5000);
+    p.userScrollsTo(1000);
+    p.doc.hidden = true;
+    p.fire('visibilitychange');
+    expect(p.follow.following()).toBe(false);
+    const q = page();
+    q.grow(5000);
+    q.win.innerHeight = 400;
+    q.fire('resize');
+    expect(q.atEnd()).toBe(true);
+  });
+
+  it('a page that grows under the view (a reflow) does not pause it: only a move up does', () => {
+    const p = page();
+    p.grow(5000);
+    p.fire('scroll');
+    p.doc.documentElement.scrollHeight += 3000;
+    p.fire('scroll');
+    expect(p.follow.following()).toBe(true);
+    expect(p.atEnd()).toBe(true);
+    expect(p.button.hidden).toBe(true);
+    // Paused, a drag down that stops short of the end stays paused.
+    p.userScrollsTo(1000);
+    p.userScrollsTo(2000);
+    expect(p.follow.following()).toBe(false);
+    expect(p.win.scrollY).toBe(2000);
+  });
+
+  it('the page carries the script, the button, and follows streamed text too', () => {
+    const html = consolePage(LOOK);
+    expect(html).toContain(FOLLOW_SCRIPT);
+    expect(html).toContain('<button type="button" id="newest" hidden>↓ Newest</button>');
+    expect(html).toContain('#newest[hidden]{display:none}');
+    // Both ways a line grows: text added to the last line, and a new line.
+    expect(html.match(/follow\.added\(\);/g)).toHaveLength(2);
+    expect(html).toMatch(/textContent \+= e\.text;\s+follow\.added\(\);/);
   });
 });
 

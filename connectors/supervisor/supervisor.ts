@@ -21,6 +21,11 @@ import { applyUpdate, buildName, checkForUpdate, currentVersion, type ApplyResul
 export const HEALTHY_MS = 60_000;
 /** Longer than the seat's own 5 s grace for its agy, so the seat can stop agy before it is killed (Google, #2447). */
 export const STOP_GRACE_MS = 10_000;
+/**
+ * After an accepted update the process ends at the latest this long after it answered, even if
+ * stopping the seats hangs: launchd can start the new code only once this process is gone.
+ */
+export const UPDATE_EXIT_DEADLINE_MS = STOP_GRACE_MS + 5_000;
 
 /** How many readings are kept in memory for the pace in the advice line. */
 export const QUOTA_HISTORY = 12;
@@ -74,6 +79,8 @@ export interface SupervisorOptions {
    * Default: process.exit. Tests pass their own.
    */
   exit?: (code: number) => void;
+  /** How long after an accepted update the process ends at the latest. Default UPDATE_EXIT_DEADLINE_MS. Tests pass a short one. */
+  exitDeadlineMs?: number;
   /** Stand-ins for update.ts, for tests. None of them may throw. */
   update?: {
     current?: (checkout: string, opts: UpdateOptions) => ReturnType<typeof currentVersion>;
@@ -584,10 +591,20 @@ export class Supervisor {
         resolve();
       });
     });
+    // Exit exactly once: when the seats are stopped, or at the deadline if a stop hangs. Either way
+    // the process ends, so launchd always brings the new code up and never leaves the old one serving.
+    let exited = false;
+    const exit = (): void => {
+      if (exited) return;
+      exited = true;
+      clearTimeout(deadline);
+      (this.opts.exit ?? ((code: number) => process.exit(code)))(0);
+    };
+    const deadline = setTimeout(exit, this.opts.exitDeadlineMs ?? UPDATE_EXIT_DEADLINE_MS);
     try {
       await this.stop();
     } finally {
-      (this.opts.exit ?? ((code: number) => process.exit(code)))(0);
+      exit();
     }
   }
 

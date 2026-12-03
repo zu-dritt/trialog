@@ -31,17 +31,17 @@ export function ringLevel(report: Pick<GuardReport, 'now' | 'limits' | 'tripped'
   return report.now.day >= headsUpAt(report.limits) ? 'warn' : 'ok';
 }
 
-/** Why wake-ups are held back, in a few words. */
-export function limitText(limit: GuardLimit, limits: GuardReport['limits']): string {
-  if (limit === 'in-a-row') return `${limits.inARow} agent messages in a row without a human`;
+/** Why wake-ups are held back, in a few words. `inARowOf` is the cap of the current run (30 for a review thread). */
+export function limitText(limit: GuardLimit, limits: GuardReport['limits'], inARowOf: number = limits.inARow): string {
+  if (limit === 'in-a-row') return `${inARowOf} agent messages in a row without a human`;
   if (limit === 'hour') return `${limits.perHour} agent messages in the last hour`;
   return `${limits.perDay} agent messages today`;
 }
 
 /** What the ring says to a screen reader and on hover. */
-export function ringLabel(report: Pick<GuardReport, 'now' | 'limits' | 'tripped'>): string {
+export function ringLabel(report: Pick<GuardReport, 'now' | 'limits' | 'tripped' | 'inARowLimit'>): string {
   const base = `Agent messages today: ${report.now.day} of ${report.limits.perDay} (${percent(report.now.day, report.limits.perDay)}%)`;
-  return report.tripped ? `${base}. Wake-ups paused: ${limitText(report.tripped, report.limits)}.` : base;
+  return report.tripped ? `${base}. Wake-ups paused: ${limitText(report.tripped, report.limits, report.inARowLimit)}.` : base;
 }
 
 const RING_R = 7;
@@ -221,13 +221,13 @@ export function GuardPanel({ id, report, error, participants, onClose, children 
         <>
           <p className="mb-2 text-xs" role="status">
             {report.tripped
-              ? <><span className="font-semibold text-bad">Wake-ups paused</span>: {limitText(report.tripped, report.limits)}. Write anything to continue.</>
+              ? <><span className="font-semibold text-bad">Wake-ups paused</span>: {limitText(report.tripped, report.limits, report.inARowLimit)}. Write anything to continue.</>
               : <><span className="font-semibold text-ok">Wake-ups go out.</span> They pause when an agent limit is reached.</>}
           </p>
           <GuardChart report={report} participants={participants} />
           <div className="mt-3 flex flex-col gap-2">
             <GuardFigure label="Agent messages today" value={report.now.day} of={report.limits.perDay} />
-            <GuardFigure label="In a row without a human" value={report.now.inARow} of={report.limits.inARow} />
+            <GuardFigure label="In a row without a human" value={report.now.inARow} of={report.inARowLimit} />
             <GuardFigure label="Pauses today" value={report.pausesToday} />
           </div>
           {children}
