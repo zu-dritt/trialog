@@ -18,6 +18,7 @@
 // seat's hub token. The path comes from the request (rawInput, ACP locations), not only its title.
 import { homedir } from 'node:os';
 import { isAbsolute, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
 
 /** The hub's MCP tool names, in the order the server lists them. */
@@ -101,8 +102,11 @@ export function seatPlace(checkout: string, home: string = homedir()): SeatPlace
 const LOOKS_AT_FILES = new Set(['read', 'search']);
 /** Argument names that hold a path: Path, AbsolutePath, FilePath, SearchPath, DirectoryPath, Uri… */
 const PATH_KEY = /path|file|dir|folder|uri|cwd|target/i;
-/** In a read's title: a token that is an absolute path, a home path, a file URI or one that climbs up. */
-const TITLE_PATH = /(?:^|[\s"'`(=:])((?:file:\/\/|~(?=\/|$)|\/)[^\s"'`)]*|[^\s"'`()]*\.\.\/[^\s"'`)]*)/g;
+/**
+ * In a read's title: a token that is an absolute path, starts with ~ (any ~, so «~seat/…» is caught
+ * and refused), is a file URI in any case, or climbs up.
+ */
+const TITLE_PATH = /(?:^|[\s"'`(=:])((?:file:|~|\/)[^\s"'`)]*|[^\s"'`()]*\.\.\/[^\s"'`)]*)/gi;
 
 /**
  * A secret file by its path, wherever it is: env files, keys, and the seat's own token files. Narrower
@@ -121,8 +125,13 @@ function namedPaths(req: PermissionRequest, kind: string): string[] {
   };
   const locations = req.toolCall?.locations;
   if (Array.isArray(locations)) for (const at of locations) if (at && typeof at === 'object') take((at as { path?: unknown }).path);
+  // Objects and lists, four levels deep: { files: [{ path: … }] } counts too (Google's nit on PR 320).
   const walk = (value: unknown, depth: number) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 2) return;
+    if (!value || typeof value !== 'object' || depth > 4) return;
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, depth + 1);
+      return;
+    }
     for (const [key, inner] of Object.entries(value)) {
       if (PATH_KEY.test(key)) take(inner);
       walk(inner, depth + 1);
@@ -133,17 +142,40 @@ function namedPaths(req: PermissionRequest, kind: string): string[] {
   return found;
 }
 
-/** A path as the agent would open it: ~ is the home, a relative path starts in the checkout. */
-function placed(raw: string, place: SeatPlace): string {
-  let path = raw.startsWith('file://') ? decodeURIComponent(raw.slice('file://'.length)) : raw;
-  if (path === '~' || path.startsWith('~/')) path = place.home + path.slice(1);
+/**
+ * A path as the agent would open it: ~ is the home, a relative path starts in the checkout. null when
+ * it cannot be placed for sure, which refuses it: a file: URI (in any case) that is malformed or names
+ * another host, and a ~ other than «~» or «~/» (another user's home, «~seat/…»). Google's review of PR 320.
+ */
+function placed(raw: string, place: SeatPlace): string | null {
+  let path = raw;
+  if (/^file:/i.test(path)) {
+    try {
+      const url = new URL(path);
+      if (url.hostname !== '' && url.hostname.toLowerCase() !== 'localhost') return null;
+      url.hostname = '';
+      path = fileURLToPath(url);
+    } catch {
+      return null;
+    }
+  }
+  if (path.startsWith('~')) {
+    if (path !== '~' && !path.startsWith('~/')) return null;
+    path = place.home + path.slice(1);
+  }
   return isAbsolute(path) ? resolve(path) : resolve(place.checkout, path);
 }
 
 /** True when a read or search may look at this path: inside the checkout, or one of agy's two files, and no secret file. */
 export function mayLookAt(raw: string, place: SeatPlace): boolean {
-  const path = placed(raw, place);
-  if (SECRET_FILE.test(path)) return false;
+  let path: string | null;
+  try {
+    path = placed(raw, place);
+  } catch {
+    // Fail closed: the worker answers permission requests with no try around it.
+    return false;
+  }
+  if (path === null || SECRET_FILE.test(path)) return false;
   const checkout = resolve(place.checkout);
   if (path === checkout || path.startsWith(checkout + sep)) return true;
   const agy = escapeRe(resolve(place.home, '.gemini/antigravity-cli'));

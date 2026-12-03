@@ -208,6 +208,41 @@ describe('where a seat may look (playground #2963, #2967, #2970)', () => {
     expect(permit(read('Read', { Arguments: { FilePath: '/etc/passwd' } }), place)).toBe('n');
   });
 
+  it('a file: URI in any case, with a host, or malformed is refused, never thrown (Google\'s review of PR 320, #3188)', () => {
+    for (const path of [
+      'file://localhost/Users/seat/.gemini/config/mcp_config.json',
+      'FILE:///Users/seat/.gemini/config/mcp_config.json',
+      'File:///etc/passwd',
+      'file://evil.example/Users/seat/trialog-google/lib/a.ts',
+      'file:///Users/seat/100%real',
+      'file:///Users/seat/trialog-google/%E0%A4%A',
+      'file:',
+      'file://',
+    ]) {
+      expect(() => mayLookAt(path, place), path).not.toThrow();
+      expect(mayLookAt(path, place), path).toBe(false);
+      expect(permit(read('Read', { AbsolutePath: path }), place), `rawInput ${path}`).toBe('n');
+    }
+    expect(permit(read('Read FILE:///etc/passwd'), place)).toBe('n');
+    expect(permit(read('Read file://localhost/etc/passwd'), place)).toBe('n');
+    // The checkout and agy's files by a proper file URI still work, with or without localhost.
+    expect(mayLookAt('file:///Users/seat/trialog-google/lib/a.ts', place)).toBe(true);
+    expect(mayLookAt('FILE://localhost/Users/seat/trialog-google/lib/a.ts', place)).toBe(true);
+    expect(mayLookAt('file:///Users/seat/trialog-google/a%20b.ts', place)).toBe(true);
+    expect(mayLookAt('file:///Users/seat/.gemini/antigravity-cli/mcp/trialog/roadmap.json', place)).toBe(true);
+  });
+
+  it('a ~ other than «~» or «~/» and paths in lists of objects are refused (Google\'s nits on PR 320)', () => {
+    for (const path of ['~seat/.gemini/config/mcp_config.json', '~root/.ssh/id_ed25519', '~seat']) {
+      expect(mayLookAt(path, place), path).toBe(false);
+      expect(permit(read('Read', { Path: path }), place), path).toBe('n');
+    }
+    expect(permit(read('Read ~seat/.gemini/config/mcp_config.json'), place)).toBe('n');
+    expect(permit(read('Read', { files: [{ path: '/etc/passwd' }] }), place)).toBe('n');
+    expect(permit(read('Read', { Arguments: { items: [{ FilePath: 'lib/a.ts' }, { FilePath: '/etc/passwd' }] } }), place)).toBe('n');
+    expect(permit(read('Read', { files: [{ path: 'lib/a.ts' }] }), place)).toBe('y');
+  });
+
   it('a web fetch and thinking name no file, and without a place (Claude\'s bridge) nothing changes', () => {
     expect(permit(read('https://example.com/a', undefined, undefined, 'fetch'), place)).toBe('y');
     expect(permit(read('Thinking', undefined, undefined, 'think'), place)).toBe('y');
