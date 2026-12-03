@@ -94,6 +94,10 @@ export const PROTECTED_PATHS: readonly { test: (path: string) => boolean; label:
   // The merge_pr tool, and the route that sends it to the merge route.
   { label: 'lib/mcp.ts', test: (p) => p === 'lib/mcp.ts' },
   { label: 'app/api/mcp/', test: (p) => p.startsWith('app/api/mcp/') },
+  // The review sandbox: what runs a pull request's code, and what keeps it away from everything else.
+  { label: 'lib/run-check.ts', test: (p) => p === 'lib/run-check.ts' },
+  { label: 'lib/run-check-vercel.ts', test: (p) => p === 'lib/run-check-vercel.ts' },
+  { label: 'app/api/pr/[n]/check/', test: (p) => p.startsWith('app/api/pr/[n]/check/') },
 ];
 
 /** The protected rule a path falls under, or null. Compared in lower case, so «Migrations/» counts too. */

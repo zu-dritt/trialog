@@ -92,7 +92,8 @@ test('the settings: google by default, the merge token alone, the repository and
 
 test('protected paths: the database, CI, deploy scripts, the bridge, the permit, and the merge route and tool', () => {
   for (const path of ['lib/http.ts', 'lib/participants.ts', 'app/links.ts', 'lib/store.ts', 'lib/shared.ts', 'Lib/Store.ts', 'bridge/core.ts', 'lib/extra.sql', 'docs/seed.sql', 'drizzle.config.ts', 'drizzle/0001.sql', 'lib/schema.ts', 'migrations/024_x.sql', 'Migrations/024.sql', 'schema.sql', '.github/workflows/ci.yml', 'scripts/playground-deploy.sh', 'scripts/sub/deploy.ts',
-    'lib/hub-permit.ts', 'lib/pr-merge.ts', 'app/api/pr/[n]/merge/route.ts', 'lib/mcp.ts', 'app/api/mcp/route.ts', './schema.sql']) {
+    'lib/hub-permit.ts', 'lib/pr-merge.ts', 'app/api/pr/[n]/merge/route.ts', 'lib/mcp.ts', 'app/api/mcp/route.ts', './schema.sql',
+    'lib/run-check.ts', 'Lib/Run-Check-Vercel.ts', 'app/api/pr/[n]/check/route.ts']) {
     assert.notEqual(protectedBy(path), null, path);
   }
   // Since playground decision #2952 the connectors are merged by the reviewer, like any other file.
