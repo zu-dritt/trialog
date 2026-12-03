@@ -274,6 +274,19 @@ export function statusForTurn(activity: string): string {
   return fitStatus(`building: ${clean}`);
 }
 
+/**
+ * The status line with the plan quota after it («resting · 5 h: 72 % left · week: 90 % left»). The
+ * quota is kept whole: a long turn line is cut before it, so the line still fits in 80 characters.
+ */
+export function withQuota(status: string, quota: string | null | undefined): string {
+  if (!quota) return status;
+  const tail = ` · ${quota}`;
+  const room = STATUS_MAX - [...tail].length;
+  if (room < 8) return status;
+  const head = [...status];
+  return `${head.length <= room ? status : `${head.slice(0, room - 1).join('').trimEnd()}…`}${tail}`;
+}
+
 export interface SseEvent {
   event: string;
   data: string;

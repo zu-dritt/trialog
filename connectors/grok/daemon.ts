@@ -25,6 +25,7 @@ import {
   statusForTurn,
   timeoutNote,
   waitForGap,
+  withQuota,
   type HubMessage,
   type Ledger,
   type WakeMode,
@@ -74,6 +75,11 @@ export interface GrokConfig {
    * how tests run. `loadConfig` sets it when the supervisor names the checkout (GROK_AGENT_CWD).
    */
   readVersion?: () => Promise<ConsoleVersion | null>;
+  /**
+   * The plan quota for the status line («5 h: 72 % left · week: 90 % left»), or null. Read at every
+   * status write; must not throw. `loadConfig` sets it from GROK_QUOTA_FILE (the supervisor's reading).
+   */
+  readQuota?: () => string | null;
   /** Clock for the plan pause and the daily ledger. Tests pass a fake. Default is the wall clock. */
   now?: () => number;
   /** While the seat is stopped, how often it asks the hub again. Absent: STOP_RECHECK_MS (30 s). */
@@ -775,14 +781,22 @@ export class GrokConnector {
       if (building) {
         await this.hub.flight('working', FLIGHT_BUILDING);
         if (this.mode !== 'building' || this.stopped) return;
-        await this.hub.status(statusForTurn(this.activity), this.cfg.statusTtlSeconds);
+        await this.hub.status(withQuota(statusForTurn(this.activity), this.quotaText()), this.cfg.statusTtlSeconds);
         return;
       }
       await this.hub.flight('idle');
       if (this.mode !== 'resting' || this.stopped) return;
-      await this.hub.status(up ? STATUS_RESTING : 'agent down', this.cfg.statusTtlSeconds);
+      await this.hub.status(withQuota(up ? STATUS_RESTING : 'agent down', this.quotaText()), this.cfg.statusTtlSeconds);
     } catch (e) {
       this.note('error', `status failed: ${(e as Error).message}`);
+    }
+  }
+
+  private quotaText(): string | null {
+    try {
+      return this.cfg.readQuota?.() ?? null;
+    } catch {
+      return null;
     }
   }
 
