@@ -19,6 +19,7 @@ import { lastHeard } from './health';
 import { MISSED_WAKE_SCAN, missedWakesOf, type MissedWake } from './missed-wake';
 import { inQuietHours } from './paging';
 import { loadRoster } from './participants';
+import { stoppedNames } from './seat-stops';
 import type { Participant } from './shared';
 import type { Store, WakeDelivery } from './store';
 import { getWakeup } from './webhook';
@@ -74,9 +75,11 @@ export async function remindMissedWakes(store: Store, wakeup: Reminder, options:
   ]);
   const wakes = await store.listWakes(messages.map((m) => m.id));
   const byId = new Map(messages.map((m) => [m.id, m]));
+  // A stopped seat (lib/seat-stops.ts) gets no reminder, and no notice that it missed one.
+  const stopped = await stoppedNames(store);
   const done: Reminded[] = [];
   for (const p of roster) {
-    if (p.kind !== 'agent') continue;
+    if (p.kind !== 'agent' || stopped.has(p.name)) continue;
     const heardAt = lastHeard({ flight: flights.find((f) => f.participant === p.name), status: statuses.find((s) => s.participant === p.name) });
     for (const missed of missedWakesOf({ agent: p.name, wakes, messages, reads, heardAt, now })) {
       const m = byId.get(missed.message_id);

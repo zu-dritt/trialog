@@ -6,6 +6,7 @@ import { RoomError, getStore, type Store } from './store';
 import { scheduleDeployNotice } from './deploy-notice';
 import { scheduleReminders } from './re-wake';
 import { scheduleCiWatch } from './ci-watch';
+import { stoppedWriteRefusal } from './seat-stops';
 
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 
@@ -123,10 +124,19 @@ export async function readBytes(request: Request, maxBytes: number, tooLarge: st
   return [Buffer.concat(chunks), null];
 }
 
-/** Wraps a handler so unexpected failures return a JSON 500 instead of an HTML error page. */
-export function safe<A extends unknown[]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
+/**
+ * Wraps a handler so unexpected failures return a JSON 500 instead of an HTML error page. It also
+ * refuses a write by a stopped seat (lib/seat-stops.ts) before the handler runs: every route goes
+ * through here, so this is the one place that holds it. `seatStops: false` skips that check, only for
+ * the MCP endpoint, whose tool calls each go through a wrapped handler of their own.
+ */
+export function safe<A extends unknown[]>(handler: (...args: A) => Promise<Response>, { seatStops = true }: { seatStops?: boolean } = {}): (...args: A) => Promise<Response> {
   return async (...args: A) => {
     try {
+      if (seatStops && args[0] instanceof Request) {
+        const refused = await stoppedWriteRefusal(args[0], getStore);
+        if (refused) return refused;
+      }
       return await handler(...args);
     } catch (e) {
       if (e instanceof ConfigError) return misconfigured(e, args[0]);

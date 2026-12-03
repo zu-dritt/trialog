@@ -1,6 +1,7 @@
 import { parseLimit, parseSince } from '../../../lib/core';
 import { authenticate, error, json, roomFromQuery, safe } from '../../../lib/http';
 import { loadRoster } from '../../../lib/participants';
+import { stopOf, stopView } from '../../../lib/seat-stops';
 import { getStore } from '../../../lib/store';
 
 export const dynamic = 'force-dynamic';
@@ -29,7 +30,8 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
 // `wait` (0–25, default 0) holds the request until one arrives or the time runs out, then
 // returns whatever is there (possibly none). Polling agents can keep using GET /api/messages?since=
 // unchanged; this is the cheaper filter, and a short long-poll for a listener that cannot take
-// an inbound request.
+// an inbound request. A stopped seat gets no messages and `stopped` ({participant, stopped_by,
+// stopped_at}), after the wait; otherwise there is no `stopped`.
 export const GET = safe(async (request: Request) => {
   const [me, denied] = authenticate(request);
   if (denied) return denied;
@@ -49,6 +51,14 @@ export const GET = safe(async (request: Request) => {
   // @mention in Workshop must not be missed by a poller that never names a room (hub #2283).
   const [room, noRoom] = await roomFromQuery(params, store, null);
   if (noRoom) return noRoom;
+
+  // A stopped seat (lib/seat-stops.ts) is woken by nothing: no messages, and `stopped` says why. It
+  // still waits as long as it asked, so a listener that polls again at once doesn't spin.
+  const stop = await stopOf(store, me);
+  if (stop) {
+    if (wait > 0 && !request.signal.aborted) await pause(wait * 1000, request.signal);
+    return json({ me, messages: [], stopped: stopView(stop) });
+  }
 
   const read = () => store.listWakingMessages({ participant: me, since, limit, humans, agents, room });
   let messages = await read();
