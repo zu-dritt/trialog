@@ -798,3 +798,39 @@ test('close <decision_id> done|dropped [note] posts the outcome and the note', a
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('check sends the command for that pull request to the review sandbox, prints the text and exits by the result', async () => {
+  const seen: { url: string; auth: string; body: string }[] = [];
+  let answer: unknown = { check: { outcome: 'ran', exit_code: 0 }, text: 'Check on PR 303 @ abc: exit 0 in 4 s' };
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      seen.push({ url: `${req.method} ${req.url}`, auth: String(req.headers.authorization), body });
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(answer));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  const run = (...args: string[]) => new Promise<{ code: number; stderr: string; stdout: string }>((resolve) => {
+    const child = execFile(process.execPath, [HUB, ...args], { env: { ...process.env, HUB_URL: `http://127.0.0.1:${port}`, HUB_TOKEN: 'cli-test-token-0123456789abcdef' } },
+      (error, stdout, stderr) => resolve({ code: error ? Number(error.code ?? 1) : 0, stderr, stdout }));
+    child.stdin?.end();
+  });
+  try {
+    const ok = await run('check', '303', 'npx', 'vitest', 'run', 'tests/a.test.ts');
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.equal(ok.stdout.trim(), 'Check on PR 303 @ abc: exit 0 in 4 s');
+    assert.deepEqual(seen, [{ url: 'POST /api/pr/303/check', auth: 'Bearer cli-test-token-0123456789abcdef', body: '{"command":"npx vitest run tests/a.test.ts"}' }]);
+    answer = { check: { outcome: 'ran', exit_code: 1 }, text: 'Check on PR 303 @ abc: exit 1 in 4 s' };
+    assert.equal((await run('check', '303', 'false')).code, 1, 'a failing command fails the CLI');
+    answer = { check: { outcome: 'timed_out', exit_code: null }, text: 'stopped' };
+    assert.equal((await run('check', '303', 'sleep 999')).code, 1);
+    assert.equal(seen.length, 3);
+    for (const bad of [['check'], ['check', '303'], ['check', 'abc', 'true'], ['check', '0', 'true']]) assert.equal((await run(...bad)).code, 64, bad.join(' '));
+    assert.equal(seen.length, 3, 'nothing is sent for a bad call');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
