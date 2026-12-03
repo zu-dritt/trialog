@@ -11,10 +11,12 @@ import {
   SEAT_WRITE_HUB_TOOLS,
   hubToolName,
   loadReplyParents,
+  mayLookAt,
   messageByIdPath,
   permit,
   replyParentFromList,
   replySuffix,
+  seatPlace,
   type PermissionRequest,
   type ReplyParent,
 } from '../lib/hub-permit.ts';
@@ -151,6 +153,70 @@ describe('the shared seat contract', () => {
     expect(permit(ask('notes.md', 'read'))).toBe('y');
     expect(hubToolName('trialog/send_message')).toBe('send_message');
     expect(hubToolName('notebook/post')).toBeNull();
+  });
+});
+
+describe('where a seat may look (playground #2963, #2967, #2970)', () => {
+  const place = seatPlace('/Users/seat/trialog-google', '/Users/seat');
+  const read = (title: string, rawInput?: unknown, locations?: unknown, kind = 'read'): PermissionRequest => ({
+    toolCall: { title, kind, ...(rawInput === undefined ? {} : { rawInput }), ...(locations === undefined ? {} : { locations }) },
+    options: once,
+  });
+  const agy = '/Users/seat/.gemini/antigravity-cli';
+
+  it('allows the checkout, by relative or absolute path, from rawInput, ACP locations or the title', () => {
+    expect(permit(read('Read lib/store.ts', { AbsolutePath: '/Users/seat/trialog-google/lib/store.ts' }), place)).toBe('y');
+    expect(permit(read('Read', { Path: 'reviews/3120.diff' }), place)).toBe('y');
+    expect(permit(read('Read', undefined, [{ path: '/Users/seat/trialog-google/app/page.tsx', line: 3 }]), place)).toBe('y');
+    expect(permit(read('/Users/seat/trialog-google/package.json'), place)).toBe('y');
+    expect(permit(read('Search', { SearchPath: '.', Query: 'a/b /api/pr' }, undefined, 'search'), place)).toBe('y');
+    expect(permit(read('notes.md'), place)).toBe('y');
+  });
+
+  it('allows agy\'s two files: the hub\'s tool schemas and the spill files of large answers (Google, #2967)', () => {
+    expect(permit(read('Read', { AbsolutePath: `${agy}/mcp/trialog/run_check.json` }), place)).toBe('y');
+    expect(permit(read('Read', { AbsolutePath: '~/.gemini/antigravity-cli/mcp/trialog/pull_request.json' }), place)).toBe('y');
+    expect(permit(read('Read', { AbsolutePath: `${agy}/brain/5f1c/.system_generated/steps/12/output.txt` }), place)).toBe('y');
+    expect(permit(read(`Read file://${agy}/brain/5f1c/.system_generated/steps/12/output.txt`), place)).toBe('y');
+  });
+
+  it('refuses agy\'s config, the home, other users, climbing out, and anything else outside', () => {
+    for (const path of [
+      '/Users/seat/.gemini/config/mcp_config.json',
+      '~/.gemini/config/mcp_config.json',
+      `${agy}/mcp/other-server/tool.json`,
+      `${agy}/mcp/trialog/../../config/mcp_config.json`,
+      `${agy}/brain/5f1c/.system_generated/steps/12/other.txt`,
+      `${agy}/brain/5f1c/notes.txt`,
+      '/Users/seat/.trialog-tokens/google',
+      '/Users/seat/trialog-google-old/lib/a.ts',
+      '/Users/other/trialog/lib/a.ts',
+      '../.zsh_history',
+      'lib/../../.ssh/config',
+      '/etc/hosts',
+      '~',
+    ]) {
+      expect(mayLookAt(path, place), path).toBe(false);
+      expect(permit(read('Read', { AbsolutePath: path }), place), `rawInput ${path}`).toBe('n');
+      expect(permit(read('Read', undefined, [{ path }]), place), `locations ${path}`).toBe('n');
+      expect(permit(read('Search', { DirectoryPath: path }, undefined, 'search'), place), `search ${path}`).toBe('n');
+    }
+    // By the title alone, and when one of several paths is outside.
+    expect(permit(read('Read /Users/seat/.gemini/config/mcp_config.json'), place)).toBe('n');
+    expect(permit(read('Read ../hub.env'), place)).toBe('n');
+    expect(permit(read('Read', { Paths: ['lib/a.ts', '/etc/passwd'] }), place)).toBe('n');
+    expect(permit(read('Read', { Arguments: { FilePath: '/etc/passwd' } }), place)).toBe('n');
+  });
+
+  it('a web fetch and thinking name no file, and without a place (Claude\'s bridge) nothing changes', () => {
+    expect(permit(read('https://example.com/a', undefined, undefined, 'fetch'), place)).toBe('y');
+    expect(permit(read('Thinking', undefined, undefined, 'think'), place)).toBe('y');
+    expect(permit(read('Read', { AbsolutePath: '/etc/hosts' }))).toBe('y');
+    // Secrets by title stay refused either way.
+    expect(permit(read('Read lib/a.ts', { AbsolutePath: '/Users/seat/trialog-google/.env' }), place)).toBe('n');
+    for (const path of ['.env', '.env.local', 'hub-token', 'certs/a.pem', 'AuthKey_X.p8']) expect(permit(read('Read', { Path: path }), place), path).toBe('n');
+    // Code that only has «token» in its name is still code (app/token.tsx, tests/token-form.test.tsx).
+    for (const path of ['app/token.tsx', 'tests/token-form.test.tsx', 'lib/environment.ts']) expect(permit(read('Read', { Path: path }), place), path).toBe('y');
   });
 });
 

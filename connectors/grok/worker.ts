@@ -4,7 +4,7 @@
 // fails, the daemon restarts the process and keeps probing without it.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { permit, seatPermit, type PermissionRequest } from './decide.ts';
+import { seatPermit, seatPlace, type PermissionRequest } from './decide.ts';
 
 export type WorkerEvent =
   | { kind: 'text'; text: string }
@@ -218,7 +218,8 @@ export class AcpWorker {
   private answer(id: number | string, method: string, params: Record<string, unknown>): void {
     if (method === 'session/request_permission') {
       const req = params as PermissionRequest;
-      const optionId = this.opts.hubTools === false ? seatPermit(req, false) : permit(req);
+      // Reads and searches stay inside the agent's folder (lib/hub-permit.ts, playground #2970).
+      const optionId = seatPermit(req, this.opts.hubTools !== false, seatPlace(this.opts.cwd));
       const chosen = req.options?.find((option) => option.optionId === optionId);
       const allowed = (chosen?.kind ?? '').toLowerCase().startsWith('allow');
       this.opts.onEvent?.({ kind: 'permission', title: req.toolCall?.title ?? '', outcome: optionId ?? 'cancelled', allowed });

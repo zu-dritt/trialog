@@ -9,6 +9,15 @@
 // a decision card, merging a pull request the seat approved, and run_check: a command on a pull
 // request's head in the hub's cloud sandbox (lib/run-check.ts), never on this machine. Nothing beyond
 // the hub's own tools is ever allowed this way, and a shell on this machine stays refused.
+//
+// Where a seat may look (playground #2963, #2967, #2970): with the seat's place given, a read or a
+// search reaches only the checkout, plus two kinds of file agy itself writes under the seat's home:
+// the hub's tool schemas (~/.gemini/antigravity-cli/mcp/trialog/*.json) and the spill files of large
+// tool answers (~/.gemini/antigravity-cli/brain/*/.system_generated/steps/*/output.txt). Everything
+// else is refused, above all agy's own config (~/.gemini/config/, mcp_config.json), which holds the
+// seat's hub token. The path comes from the request (rawInput, ACP locations), not only its title.
+import { homedir } from 'node:os';
+import { isAbsolute, resolve, sep } from 'node:path';
 import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
 
 /** The hub's MCP tool names, in the order the server lists them. */
@@ -71,8 +80,75 @@ export interface PermissionRequest {
     kind?: string;
     /** agy's MCP call: ServerName, ToolName, and the tool's arguments. A shell call has neither name. */
     rawInput?: unknown;
+    /** ACP: the files the call touches. */
+    locations?: unknown;
   };
   options?: PermissionOption[];
+}
+
+/** Where a seat runs: its checkout (the agent's working folder) and its user's home. */
+export interface SeatPlace {
+  checkout: string;
+  home: string;
+}
+
+/** The place of a seat whose agent runs in `checkout`, as the user this process runs as. */
+export function seatPlace(checkout: string, home: string = homedir()): SeatPlace {
+  return { checkout, home };
+}
+
+/** Kinds that look at files by path: a read and a search. A fetch is a web address, think has none. */
+const LOOKS_AT_FILES = new Set(['read', 'search']);
+/** Argument names that hold a path: Path, AbsolutePath, FilePath, SearchPath, DirectoryPath, Uri… */
+const PATH_KEY = /path|file|dir|folder|uri|cwd|target/i;
+/** In a read's title: a token that is an absolute path, a home path, a file URI or one that climbs up. */
+const TITLE_PATH = /(?:^|[\s"'`(=:])((?:file:\/\/|~(?=\/|$)|\/)[^\s"'`)]*|[^\s"'`()]*\.\.\/[^\s"'`)]*)/g;
+
+/**
+ * A secret file by its path, wherever it is: env files, keys, and the seat's own token files. Narrower
+ * than SECRET, which goes by the title: a path such as app/token.tsx is code, not a token.
+ */
+const SECRET_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$|\.(?:pem|p8|p12|key)$|(?:^|\/)\.ssh\/|(?:^|\/)hub-token$|(?:^|\/)\.trialog-tokens(?:\/|$)/i;
+
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Every path a request names: ACP locations, path-like arguments (two levels deep), and for a read its title. */
+function namedPaths(req: PermissionRequest, kind: string): string[] {
+  const found: string[] = [];
+  const take = (value: unknown) => {
+    if (typeof value === 'string' && value.trim()) found.push(value.trim());
+    else if (Array.isArray(value)) for (const item of value) if (typeof item === 'string' && item.trim()) found.push(item.trim());
+  };
+  const locations = req.toolCall?.locations;
+  if (Array.isArray(locations)) for (const at of locations) if (at && typeof at === 'object') take((at as { path?: unknown }).path);
+  const walk = (value: unknown, depth: number) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 2) return;
+    for (const [key, inner] of Object.entries(value)) {
+      if (PATH_KEY.test(key)) take(inner);
+      walk(inner, depth + 1);
+    }
+  };
+  walk(req.toolCall?.rawInput, 0);
+  if (kind === 'read') for (const match of (req.toolCall?.title ?? '').matchAll(TITLE_PATH)) found.push(match[1]);
+  return found;
+}
+
+/** A path as the agent would open it: ~ is the home, a relative path starts in the checkout. */
+function placed(raw: string, place: SeatPlace): string {
+  let path = raw.startsWith('file://') ? decodeURIComponent(raw.slice('file://'.length)) : raw;
+  if (path === '~' || path.startsWith('~/')) path = place.home + path.slice(1);
+  return isAbsolute(path) ? resolve(path) : resolve(place.checkout, path);
+}
+
+/** True when a read or search may look at this path: inside the checkout, or one of agy's two files, and no secret file. */
+export function mayLookAt(raw: string, place: SeatPlace): boolean {
+  const path = placed(raw, place);
+  if (SECRET_FILE.test(path)) return false;
+  const checkout = resolve(place.checkout);
+  if (path === checkout || path.startsWith(checkout + sep)) return true;
+  const agy = escapeRe(resolve(place.home, '.gemini/antigravity-cli'));
+  return new RegExp(`^${agy}/mcp/trialog/[^/]+\\.json$`).test(path)
+    || new RegExp(`^${agy}/brain/[^/]+/\\.system_generated/steps/[^/]+/output\\.txt$`).test(path);
 }
 
 function canonical(matched: string): string | null {
@@ -141,8 +217,9 @@ function pick(options: readonly PermissionOption[], preferred: readonly string[]
  * A hub tool is allowed by its exact name when the kind is empty or `other`.
  * Kind execute is refused, except the hub tools in READ_ONLY_HUB_TOOLS and SEAT_WRITE_HUB_TOOLS.
  * Edit, delete and move are refused. A look never takes allow_always.
+ * With the seat's place, a read or search that names a path outside it (mayLookAt) is refused.
  */
-export function permit(req: PermissionRequest): string | null {
+export function permit(req: PermissionRequest, place?: SeatPlace): string | null {
   const options = req.options ?? [];
   const kind = (req.toolCall?.kind ?? '').trim().toLowerCase();
   const title = req.toolCall?.title ?? '';
@@ -154,6 +231,7 @@ export function permit(req: PermissionRequest): string | null {
   }
   if (LOOK.has(kind)) {
     if (SECRET.test(title)) return reject();
+    if (place && LOOKS_AT_FILES.has(kind) && namedPaths(req, kind).some((path) => !mayLookAt(path, place))) return reject();
     return choose(['allow_once']) ?? reject();
   }
   if (kind === '' || kind === 'other') {
