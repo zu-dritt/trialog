@@ -50,7 +50,7 @@ export const BOX_LIFETIME_MS = 280_000;
 /** Every check line starts with this; the caps count these lines. */
 export const CHECK_LINE_PREFIX = '🧪 Check by ';
 const DAY_MS = 24 * 60 * 60_000;
-/** How many lines one count reads. When the search fills it, the hub can't tell and refuses. */
+/** How many lines one count reads, newest first. When even the oldest of them is from the last 24 hours, the hub can't tell and refuses. */
 const COUNT_LIMIT = 300;
 
 /** What a sandbox may reach: nothing, or these hosts only. */
@@ -235,9 +235,9 @@ export async function checkInBox(box: CheckBox, input: { repo: string; number: n
 
   await box.network(NETWORK_INSTALL);
   const install = await timed('install', () => box.exec(INSTALL_SCRIPT, [], { env: { CI: '1' }, timeoutMs: (INSTALL_SECONDS + 15) * 1000 }));
-  const installed = install.output.trim() !== 'no-lockfile';
-  if (install.exitCode !== 0) return result('install_failed', { sha, installed, output: plainOutput(install.output).trim() });
+  if (install.exitCode !== 0) return result('install_failed', { sha, output: plainOutput(install.output).trim() });
 
+  const installed = install.output.trim() !== 'no-lockfile';
   // Off before any code of the pull request runs. A throw here ends the run: runCheck deletes the box.
   await box.network(NETWORK_OFF);
   const ran = await timed('run', () => box.exec(RUN_SCRIPT, [], { env: { CI: '1', TRIALOG_CHECK: input.command }, timeoutMs: (CHECK_SECONDS + 15) * 1000 }));
@@ -260,11 +260,17 @@ const flying = () => [...inFlight.values()].reduce((a, b) => a + b, 0);
 /** For tests. */
 export function resetChecksInFlightForTests(): void { inFlight.clear(); }
 
-/** How many check lines of the last 24 hours there are: by `caller`, and in all. Null when there are too many to tell. */
+/**
+ * How many check lines of the last 24 hours there are: by `caller`, and in all. Null when there are
+ * too many to tell: the search is full and its oldest line is still inside the 24 hours. Older lines
+ * filling it are no reason to refuse (Google's review of PR 307, #3034).
+ */
 export async function checksInLastDay(store: Store, room: string, caller: string, now: number = Date.now()): Promise<{ own: number; all: number } | null> {
   const found = await store.search({ words: [CHECK_LINE_PREFIX.trim()], room, limit: COUNT_LIMIT });
-  if (found.length >= COUNT_LIMIT) return null;
-  const recent = found.filter((m) => m.sender === 'hub' && m.text.startsWith(CHECK_LINE_PREFIX) && now - Date.parse(m.created_at) < DAY_MS);
+  const inDay = (m: { created_at: string }) => now - Date.parse(m.created_at) < DAY_MS;
+  // Newest first: the last one found is the oldest.
+  if (found.length >= COUNT_LIMIT && inDay(found[found.length - 1])) return null;
+  const recent = found.filter((m) => m.sender === 'hub' && m.text.startsWith(CHECK_LINE_PREFIX) && inDay(m));
   return { own: recent.filter((m) => m.text.startsWith(callerPrefix(caller))).length, all: recent.length };
 }
 

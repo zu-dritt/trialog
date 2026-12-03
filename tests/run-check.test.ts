@@ -188,6 +188,25 @@ for (const [name, make] of stores) {
     assert.match(String(full.data.error), /100 checks in 24 hours for everyone together/);
     assert.equal(box.opened.length, 0);
   });
+
+  test(`${name}: many old check lines never lock the hub out; only a search full of today's lines does (Google's review of PR 307)`, async () => {
+    const { store, age } = await make();
+    await withWorkshop(store);
+    const ids: number[] = [];
+    for (let i = 0; i < 300; i++) ids.push((await store.addHubNoticeOnce({ room: 'workshop', prefix: callerPrefix('google'), decide: () => checkLine(result({ output: '' })) }))!.id);
+    assert.equal(await checksInLastDay(store, 'workshop', 'claude'), null, '300 lines of today: more than the hub can count');
+    const refused = await runCheck(store, { caller: 'claude', number: 303, command: 'true' }, fake().open, settings());
+    assert.equal(refused.status, 429);
+    assert.match(String(refused.data.error), /cannot count/);
+    // 300 lines of other days, read at a later time: nothing of the last 24 hours.
+    const later = Date.now() + 25 * 60 * 60_000;
+    assert.deepEqual(await checksInLastDay(store, 'workshop', 'google', later), { own: 0, all: 0 });
+    if (age) {
+      for (const id of ids.slice(0, 299)) await age(id);
+      assert.deepEqual(await checksInLastDay(store, 'workshop', 'google'), { own: 1, all: 1 }, 'a full search whose oldest line is old still counts');
+      assert.equal((await runCheck(store, { caller: 'google', number: 303, command: 'true' }, fake().open, settings())).status, 200);
+    }
+  });
 }
 
 test('refusals before any sandbox: checks off, no repository, a bad number or command, no Workshop room', async () => {
@@ -240,6 +259,7 @@ test('a pull request that cannot be fetched, and packages that cannot be install
   const b = await runCheck(store, { caller: 'claude', number: 303, command: 'true' }, broken.open, settings());
   assert.equal((b.data.check as { outcome: string }).outcome, 'install_failed');
   assert.ok(!broken.log.includes('run') && !broken.log.includes(`network ${JSON.stringify(NETWORK_OFF)}`));
+  assert.equal((b.data.check as { installed: boolean }).installed, false, 'a failed install installed nothing');
   assert.equal(broken.removed, 1);
   assert.equal((await lines(store)).length, 3, 'each started sandbox counts toward the caps');
 
