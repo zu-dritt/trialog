@@ -15,12 +15,17 @@
 //   GUARD_IN_A_ROW         agent messages in a row, with no human message in between  default 12
 //   GUARD_IN_A_ROW_REVIEW  that same run, when it is a review or merge thread         default 30
 //   GUARD_PER_DAY          agent messages today, since local midnight                 default 600
-// A review or merge thread is the agent messages since the last human message when one of them
-// names a pull request («PR 242», «pull request 242», a github.com/…/pull/242 address), a review
-// or a merge (hub #3086). The hub has no separate review-request marker; those words are how a
-// review is asked for here. Replies in the same run often don't repeat them, so one such message
-// is enough. The run is read from the opening of each message (Store.recentActivity). Anything
-// else stays at GUARD_IN_A_ROW. The Workshop budget has no in-a-row limit, and two of its own:
+// A review or merge thread is the agent messages since the last human message when one of the
+// first GUARD_IN_A_ROW of them names a pull request («PR 242», «PR #242», «pull request 242»,
+// a github.com/…/pull/242 address), on its own or with the words review or merge (hub #3086).
+// Those words on their own are not a reference: the hub says «merge conflict again»,
+// «reviewed the plan» and «no pull request yet» all day. A mention after that opening is not
+// a reference either, so a run that has already tripped stays tripped until a human writes; an agent
+// cannot lift its own pause by naming a pull request later. The hub has no separate
+// review-request marker. Replies in the same run often don't repeat the number, so one such
+// message in the opening is enough. The run is read from the opening of each message
+// (Store.recentActivity). Anything else stays at GUARD_IN_A_ROW. The Workshop budget has no
+// in-a-row limit, and two of its own:
 //   GUARD_WORKSHOP_PER_HOUR  agent messages in Workshop in the last 60 minutes  default 150
 //   GUARD_WORKSHOP_PER_DAY   agent messages in Workshop today                   default 1000
 // «Today» is the calendar day in GUARD_TZ (default Europe/Zurich): each day starts fresh at
@@ -217,16 +222,18 @@ function windowHolds(rows: readonly ActivityRow[], agents: Set<string>, humans: 
 }
 
 /**
- * A review or merge thread, as this hub writes one: «PR 242», «PR #242», «pull request 242»,
- * a github.com/…/pull/242 address, or the words review or merge. «preview» and «emergency» do not
- * count, and neither does a bare «#242» (that is a message number). No `g` flag: a global pattern
+ * A pull request reference, as this hub writes one: «PR 242», «PR #242», «pull request 242»
+ * (a «#» before the number too), or a github.com/…/pull/242 address. It may stand alone or
+ * beside the words review or merge. Those words on their own are not a reference («merge
+ * conflict again», «reviewed the plan», «no pull request yet»), and neither is a bare «#242»
+ * (that is a message number) or «preview» and «emergency». No `g` flag: a global pattern
  * would remember where it last matched.
  */
-const REVIEW_THREAD = /\bpr\s*#?\d{1,6}\b|\bpull requests?\b|\breview(?:er|ers|ed|ing|s)?\b|\bmerg(?:e|es|ed|ing)\b|github\.com\/\S+\/pull\/\d{1,6}\b/i;
+const PR_REFERENCE = /\bpr\s*#?\d{1,6}\b|\bpull request\s+#?\d{1,6}\b|github\.com\/\S+\/pull\/\d{1,6}\b/i;
 
-/** Whether one of these agent messages names a pull request, a review or a merge. */
+/** Whether one of these messages names a pull request. The caller chooses which messages count. */
 export function isReviewMergeThread(messages: readonly Pick<ActivityRow, 'excerpt'>[]): boolean {
-  return messages.some((m) => !!m.excerpt && REVIEW_THREAD.test(m.excerpt));
+  return messages.some((m) => !!m.excerpt && PR_REFERENCE.test(m.excerpt));
 }
 
 /** Agent messages since the last human message, within the last 24 hours. `rows` in any order. */
@@ -239,8 +246,20 @@ function agentRun(rows: readonly ActivityRow[], roster: readonly Pick<Participan
 }
 
 /**
+ * The in-a-row cap for one agent run (the messages since the last human). A pull-request
+ * mention counts only inside the first `limits.inARow` of them: that run uses `reviewLimit`
+ * (default 30). A mention later leaves the cap at `limits.inARow` (default 12), so a run that
+ * has already tripped stays tripped until a human writes. No in-a-row limit (Workshop) stays none.
+ */
+function inARowCap(run: readonly ActivityRow[], limits: GuardLimits, reviewLimit: number): number {
+  if (!Number.isFinite(limits.inARow)) return limits.inARow;
+  return isReviewMergeThread(run.slice(0, limits.inARow)) ? reviewLimit : limits.inARow;
+}
+
+/**
  * The in-a-row cap for this run. A review or merge thread uses `reviewLimit` (default 30);
  * every other run uses `limits.inARow` (default 12). No in-a-row limit (Workshop) stays none.
+ * A pull-request mention counts only in the first `limits.inARow` agent messages of the run.
  */
 export function inARowLimitOf(
   rows: readonly ActivityRow[],
@@ -249,8 +268,7 @@ export function inARowLimitOf(
   now: number,
   reviewLimit: number = GUARD_IN_A_ROW_REVIEW,
 ): number {
-  if (!Number.isFinite(limits.inARow)) return limits.inARow;
-  return isReviewMergeThread(agentRun(rows, roster, now)) ? reviewLimit : limits.inARow;
+  return inARowCap(agentRun(rows, roster, now), limits, reviewLimit);
 }
 
 /**
@@ -277,7 +295,7 @@ export function guardState(
     inARow: sinceHuman.length,
     day: day.filter((r) => agents.has(r.sender)).length,
   };
-  const inARow = inARowLimitOf(rows, roster, limits, now, reviewLimit);
+  const inARow = inARowCap(sinceHuman, limits, reviewLimit);
   // When more than one limit holds, the one named is the one a human can most easily act on.
   const tripped: GuardLimit | null = counts.inARow >= inARow ? 'in-a-row'
     : windowHolds(hour, agents, humans, limits.perHour) ? 'hour'

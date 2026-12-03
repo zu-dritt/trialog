@@ -95,14 +95,47 @@ test('a review or merge thread trips at 30; any other run still trips at 12 (hub
 
   assert.equal(guardState(agents(11, 'ping'), ROSTER, limits, NOW).tripped, null);
   assert.equal(guardState(agents(12, 'ping'), ROSTER, limits, NOW).tripped, 'in-a-row', '12 still trips when the run is not a review');
-  assert.equal(guardState(agents(12, 'preview the emergency plan'), ROSTER, limits, NOW).tripped, 'in-a-row', '«preview» and «emergency» are not a review or a merge');
+  assert.equal(guardState(agents(12, 'preview the emergency plan'), ROSTER, limits, NOW).tripped, 'in-a-row', '«preview» and «emergency» are not a pull request');
   assert.equal(guardState(agents(12, 'see #8'), ROSTER, limits, NOW).tripped, 'in-a-row', 'a message number is not a pull request');
 
-  for (const text of ['please review PR 8', 'Approved PR #8 @ abc', 'the pull request', 'time to merge', 'https://github.com/zu-dritt/trialog/pull/8']) {
+  // A pull request reference, on its own or beside review or merge. The words alone are not one.
+  for (const text of [
+    'please review PR 8', 'Approved PR #8 @ abc', 'PR 9', 'pr#8', 'pull request 242', 'Pull request #62',
+    'merge PR 9', 'https://github.com/zu-dritt/trialog/pull/8', 'review https://github.com/zu-dritt/trialog/pull/8',
+  ]) {
     assert.equal(guardState(agents(12, text), ROSTER, limits, NOW).tripped, null, text);
     assert.equal(guardState(agents(29, text), ROSTER, limits, NOW).tripped, null, text);
     assert.equal(guardState(agents(30, text), ROSTER, limits, NOW).tripped, 'in-a-row', text);
+    assert.equal(inARowLimitOf(agents(12, text), ROSTER, limits, NOW), 30, text);
   }
+  for (const text of [
+    'the pull request', 'time to merge', 'merge it', 'merged', 'review', 'merge conflict again',
+    'reviewed the plan', 'no pull request yet', 'I will review the logs', 'https://github.com/zu-dritt/trialog/issues/8',
+    'https://github.com/zu-dritt/trialog/pulls',
+  ]) {
+    assert.equal(guardState(agents(12, text), ROSTER, limits, NOW).tripped, 'in-a-row', text);
+    assert.equal(inARowLimitOf(agents(12, text), ROSTER, limits, NOW), 12, text);
+  }
+
+  // The last message inside the plain cap still counts. The next one does not.
+  const atCap = [...agents(11, 'ping'), at(12, 'quill', NOW - 30_000, null, 'main', 'pull request 8')];
+  assert.equal(guardState(atCap, ROSTER, limits, NOW).tripped, null);
+  assert.equal(inARowLimitOf(atCap, ROSTER, limits, NOW), 30);
+  const late = [...agents(12, 'ping'), at(13, 'scout', NOW - 30_000, null, 'main', 'I will review PR 9')];
+  const lateState = guardState(late, ROSTER, limits, NOW);
+  assert.deepEqual({ inARow: lateState.inARow, tripped: lateState.tripped }, { inARow: 13, tripped: 'in-a-row' });
+  assert.equal(inARowLimitOf(late, ROSTER, limits, NOW), 12);
+  const logs = [...agents(12, 'ping'), at(13, 'scout', NOW - 30_000, null, 'main', 'I will review the logs')];
+  const logsState = guardState(logs, ROSTER, limits, NOW);
+  assert.deepEqual({ inARow: logsState.inARow, tripped: logsState.tripped }, { inARow: 13, tripped: 'in-a-row' });
+  // The window is the plain cap, whatever it is set to: a mention on the 5th of a cap of 4 does not count.
+  const small = { ...limits, inARow: 4 };
+  const inside = [...agents(3, 'ping'), at(4, 'quill', NOW - 30_000, null, 'main', 'PR 2')];
+  assert.equal(inARowLimitOf(inside, ROSTER, small, NOW), 30);
+  assert.equal(guardState(inside, ROSTER, small, NOW).tripped, null);
+  const outside = [...agents(4, 'ping'), at(5, 'quill', NOW - 30_000, null, 'main', 'PR 2')];
+  assert.equal(inARowLimitOf(outside, ROSTER, small, NOW), 4);
+  assert.equal(guardState(outside, ROSTER, small, NOW).tripped, 'in-a-row');
   // One mention is enough: the replies in a review often don't repeat it.
   const mixed = [at(1, 'scout', NOW - 12 * 60_000, null, 'main', 'please review PR 3'), ...agents(11, 'ping', 2)];
   assert.equal(guardState(mixed, ROSTER, limits, NOW).tripped, null);
@@ -120,9 +153,10 @@ test('a review or merge thread trips at 30; any other run still trips at 12 (hub
   assert.equal(guardState(lifted, ROSTER, limits, NOW).tripped, 'in-a-row');
 
   const sixteen = guardReviewLimit({ GUARD_IN_A_ROW_REVIEW: '16' });
-  assert.equal(guardState(agents(15, 'merge it'), ROSTER, limits, NOW, GUARD_TZ, sixteen).tripped, null);
-  assert.equal(guardState(agents(16, 'merge it'), ROSTER, limits, NOW, GUARD_TZ, sixteen).tripped, 'in-a-row');
+  assert.equal(guardState(agents(15, 'merge PR 8'), ROSTER, limits, NOW, GUARD_TZ, sixteen).tripped, null);
+  assert.equal(guardState(agents(16, 'merge PR 8'), ROSTER, limits, NOW, GUARD_TZ, sixteen).tripped, 'in-a-row');
   assert.equal(guardState(agents(12, 'ping'), ROSTER, limits, NOW, GUARD_TZ, sixteen).tripped, 'in-a-row', 'the override does not raise a run that is not a review');
+  assert.equal(guardState(agents(12, 'merge it'), ROSTER, limits, NOW, GUARD_TZ, sixteen).tripped, 'in-a-row', '«merge» without a pull request stays at 12');
   assert.equal(pauseText('in-a-row', { ...limits, inARow: sixteen }), 'Guard: wake-ups paused, 16 agent messages in a row without a human. Write anything to continue.');
 
   const review = guardReport(agents(12, 'please review PR 8'), ROSTER, limits, NOW);
@@ -304,6 +338,42 @@ for (const [name, make] of stores) {
     assert.ok((list[0].excerpt?.length ?? 0) <= ACTIVITY_EXCERPT_CHARS);
     assert.ok(list.every((r, i) => i === 0 || r.id > list[i - 1].id));
     assert.deepEqual(await store.recentActivity(Date.now() + 60_000), [], 'nothing from the future');
+  });
+
+  test(`${name}: twelve pings trip the guard, and a 13th message does not lift it`, async () => {
+    const store = await make();
+    const limits = { perHour: 100, inARow: 12, perDay: 1000 };
+    const ctx = { roster: ROSTER, limits, reviewLimit: GUARD_IN_A_ROW_REVIEW };
+    for (let i = 0; i < 12; i++) {
+      const m = await store.add({ sender: i % 2 ? 'quill' : 'scout', recipient: null, text: 'ping' });
+      assert.ok(m, 'posting is never refused');
+    }
+    const tripped = await currentGuard(store, ctx);
+    assert.deepEqual({ inARow: tripped.inARow, tripped: tripped.tripped }, { inARow: 12, tripped: 'in-a-row' });
+
+    // The reported case: a 13th «I will review the logs» used to reclassify the run and clear the pause.
+    const logs = await store.add({ sender: 'scout', recipient: 'quill', text: 'I will review the logs' });
+    assert.ok(logs, 'posting is never refused');
+    const at13 = await currentGuard(store, ctx);
+    assert.deepEqual({ inARow: at13.inARow, tripped: at13.tripped }, { inARow: 13, tripped: 'in-a-row' });
+
+    // A pull-request mention past the plain cap does not raise it either, so wake-ups stay paused.
+    const pr = await store.add({ sender: 'quill', recipient: 'scout', text: 'PR 9' });
+    assert.ok(pr, 'posting is never refused');
+    const later = await currentGuard(store, ctx);
+    assert.deepEqual({ inARow: later.inARow, tripped: later.tripped }, { inARow: 14, tripped: 'in-a-row' });
+    const rows = await store.recentActivity(Date.now() - DAY_MS);
+    assert.equal(inARowLimitOf(rows, ROSTER, limits, Date.now()), 12);
+
+    const sent: string[] = [];
+    const wakeup = createWakeup({
+      store, roster: ROSTER, sleep: async () => {}, debounceMs: 0, enforcePublicTarget: false,
+      fallbackTargets: { scout: { url: 'https://scout.example/wake', secret: 'scout-secret-0123456789' } },
+      fetch: (async (url: string) => { sent.push(url); return new Response(null, { status: 204 }); }) as unknown as typeof fetch,
+      guard: async () => (await currentGuard(store, ctx)).tripped,
+    });
+    assert.equal((await wakeup.onMessage(pr!))?.status, 'paused');
+    assert.deepEqual(sent, []);
   });
 
   test(`${name}: a review thread trips at its own cap, and a mention past the opening does not count`, async () => {
