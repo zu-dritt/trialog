@@ -251,7 +251,8 @@ export async function prFileAtHead(repo: string, n: number, path: string, o: Opt
 }
 
 /** The review as plain text for a model: a head, the checks, the files, then the diff. */
-export function prReviewText(r: PrReview): string {
+/** The review as text. `sandbox`, when given, goes right under the CI checks: the hub's run_check lines for it. */
+export function prReviewText(r: PrReview, sandbox = ''): string {
   const add = r.files.reduce((s, f) => s + f.additions, 0);
   const del = r.files.reduce((s, f) => s + f.deletions, 0);
   const lines = [
@@ -259,6 +260,7 @@ export function prReviewText(r: PrReview): string {
     `${r.head} → ${r.base} · head ${r.head_sha}`,
     `Checks: ${r.checks.length ? r.checks.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join('; ') : 'none yet'}`,
     ...r.checks.flatMap(checkNoteLines),
+    ...(sandbox ? sandbox.split('\n') : []),
     `Files (${r.files.length}${r.files_cut ? '+, list cut' : ''}, +${add} −${del}):`,
     ...r.files.map((f) => `  ${f.status} ${f.path} +${f.additions} −${f.deletions}`),
     '',
