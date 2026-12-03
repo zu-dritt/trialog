@@ -1,6 +1,6 @@
 // A stand-in for connectors/grok/main.ts under the seat supervisor's test. It prints the start
 // lines the supervisor reads and serves a console whose /cancel ends the open turn in its log;
-// a seat whose rooms include «crash» exits at once.
+// a seat whose rooms include «crash» exits at once, and one whose rooms include «stubborn» ignores SIGTERM.
 import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
@@ -22,4 +22,6 @@ const server = createServer((req, res) => {
 server.listen(port, '127.0.0.1', () => {
   process.stdout.write(`Grok connector is up.\nConsole: http://127.0.0.1:${port}/?k=${KEY}\n`);
 });
-process.on('SIGTERM', () => process.exit(0));
+process.on('SIGTERM', () => {
+  if (!rooms.includes('stubborn')) process.exit(0);
+});

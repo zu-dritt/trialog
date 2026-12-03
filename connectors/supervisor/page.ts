@@ -150,11 +150,18 @@ function quota(s) {
 // The version line. «moving» is the commit an accepted update is going to, until /status reports it.
 const FULL = /^[0-9a-f]{40}$/;
 let ver = null, moving = '', movingSince = 0;
+const UPDATED = 'trialogSupervisorUpdated';
+let updated = '';
+try { updated = sessionStorage.getItem(UPDATED) || ''; sessionStorage.removeItem(UPDATED); } catch (e) { /* no storage */ }
+if (updated) document.getElementById('msg').textContent = 'Updated to ' + updated + '.';
 function version(v) {
   ver = v || null;
   if (moving && v && v.current && v.current.sha === moving) {
     moving = '';
-    document.getElementById('msg').textContent = 'Updated to ' + (v.name || v.current.sha.slice(0, 7)) + '.';
+    // The new version serves a new page: load it, so the look and the buttons are the new code's
+    // too, not the old script left running in this tab. The note survives the reload, once.
+    try { sessionStorage.setItem(UPDATED, v.name || v.current.sha.slice(0, 7)); } catch (e) { /* no storage */ }
+    location.reload();
   }
   if (moving) return restarting();
   if (!v || !v.current) return 'Version: unknown';

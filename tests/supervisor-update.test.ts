@@ -270,7 +270,7 @@ describe('the supervisor, with a checkout that can be updated', () => {
     sup = null;
   });
 
-  function config(dir: string, checkout: string, enabled = true): SupervisorConfig {
+  function config(dir: string, checkout: string, enabled = true, rooms = ['main']): SupervisorConfig {
     return {
       hubUrl: 'http://127.0.0.1:9',
       checkout,
@@ -281,7 +281,7 @@ describe('the supervisor, with a checkout that can be updated', () => {
       shared: { runsPerDay: 5, chfPerRun: 0 },
       quota: { everyMinutes: 15, enabled: false },
       update: { enabled, remote: 'origin', branch: 'playground', checkEveryMinutes: 60 },
-      seats: [{ name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms: ['main'], consolePort: 4641, hubTools: true }],
+      seats: [{ name: 'google', tokenFile: '/nowhere', model: 'gemini-4-neon-medium', runsPerDay: 10, wake: 'all', rooms, consolePort: 4641, hubTools: true }],
     };
   }
   const seatCommand = () => ({ command: process.execPath, args: [STANDIN] });
@@ -294,9 +294,9 @@ describe('the supervisor, with a checkout that can be updated', () => {
     }
   }
 
-  const begin = async (r: Repos, more: { enabled?: boolean; exits?: number[] } = {}): Promise<{ dir: string; base: string; key: string }> => {
+  const begin = async (r: Repos, more: { enabled?: boolean; exits?: number[]; rooms?: string[]; exitDeadlineMs?: number } = {}): Promise<{ dir: string; base: string; key: string }> => {
     const dir = mkdtempSync(join(tmpdir(), 'supervisor-update-'));
-    sup = new Supervisor(config(dir, r.checkout, more.enabled ?? true), { seatCommand, env: ENV, clock: () => new Date('2026-12-02T09:00:00Z'), exit: (code) => void more.exits?.push(code) });
+    sup = new Supervisor(config(dir, r.checkout, more.enabled ?? true, more.rooms), { seatCommand, env: ENV, clock: () => new Date('2026-12-02T09:00:00Z'), exit: (code) => void more.exits?.push(code), exitDeadlineMs: more.exitDeadlineMs });
     await sup.start();
     return { dir, base: `http://127.0.0.1:${sup.port}`, key: new URL(sup.pageUrl).searchParams.get('k')! };
   };
@@ -439,6 +439,28 @@ describe('the supervisor, with a checkout that can be updated', () => {
     expect(r.head()).toBe(latest);
   });
 
+  it('ends the process at the deadline when a seat will not stop, so launchd always starts the new code, and only once', async () => {
+    const r = repos();
+    const latest = r.push('second commit');
+    const exits: number[] = [];
+    const { base, key } = await begin(r, { exits, rooms: ['main', 'stubborn'], exitDeadlineMs: 300 });
+    await until(() => sup!.status().seats[0].state === 'up');
+    const pid = sup!.status().seats[0].pid!;
+    const started = Date.now();
+    const res = await fetch(`${base}/update/apply`, { method: 'POST', headers: { 'X-Page-Key': key }, body: JSON.stringify({ sha: latest }) });
+    expect(res.status).toBe(200);
+    // The seat ignores SIGTERM, so stop() would wait the full 10 s grace; the deadline ends the process long before.
+    await until(() => exits.length > 0, 5_000);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(exits).toEqual([0]);
+    expect(r.head()).toBe(latest);
+    // The stop finishes later (here: the seat is killed by hand); that does not exit a second time.
+    process.kill(pid, 'SIGKILL');
+    await until(() => sup!.status().seats[0].state === 'stopped');
+    await new Promise((res) => setTimeout(res, 100));
+    expect(exits).toEqual([0]);
+  });
+
   it('with update.enabled false: shows the commit it is on, fetches nothing, and answers 404 to check and apply', async () => {
     const r = repos();
     const first = r.head();
@@ -480,6 +502,45 @@ describe('the page: version line and Update button', () => {
     expect(PAGE).toContain('restart the supervisor by hand');
     expect(PAGE).toContain('v.current.sha === moving');
     expect(PAGE).not.toMatch(/https?:\/\//);
+  });
+
+  it('reloads itself once the new version answers, so the new code\'s page shows, and says so once after the reload', () => {
+    const source = /const FULL = [\s\S]*?\nfunction restarting\(\) \{[\s\S]*?\n\}/.exec(script)?.[0] ?? '';
+    const esc = /const esc = .*/.exec(script)?.[0] ?? '';
+    const page = (stored: Record<string, string>) => {
+      const msg = { textContent: '' };
+      const reloads: number[] = [];
+      const sessionStorage = {
+        getItem: (k: string) => stored[k] ?? null,
+        setItem: (k: string, v: string) => void (stored[k] = v),
+        removeItem: (k: string) => void delete stored[k],
+      };
+      const run = new Function('document', 'location', 'sessionStorage', `${esc}\nconst hm = () => '10:00';\n${source}\nreturn { version, move: (sha) => { moving = sha; movingSince = Date.now(); } };`);
+      const api = run({ getElementById: (id: string) => (id === 'msg' ? msg : {}) }, { reload: () => reloads.push(1) }, sessionStorage) as { version: (v: unknown) => string; move: (sha: string) => void };
+      return { ...api, msg, reloads, stored };
+    };
+    const a = 'a'.repeat(40);
+    const b = 'b'.repeat(40);
+    const v = (sha: string) => ({ enabled: true, branch: 'playground', current: { sha, subject: 's' }, name: sha === b ? 'Trialog v0.3 · build 311 · PR 310' : '', latest: { sha: b, subject: 's' }, behind: 0, diverged: false, checkedAt: null, error: null });
+
+    const before = page({});
+    before.move(b);
+    // The old process still answers with the old commit while it stops the seats: keep waiting, no reload.
+    expect(before.version(v(a))).toContain('restarting…');
+    expect(before.reloads).toEqual([]);
+    // The new process answers with the new commit: the tab loads the new page, and leaves the note for it.
+    before.version(v(b));
+    expect(before.reloads).toEqual([1]);
+    expect(before.stored).toEqual({ trialogSupervisorUpdated: 'Trialog v0.3 · build 311 · PR 310' });
+    // A later answer does not reload again.
+    before.version(v(b));
+    expect(before.reloads).toEqual([1]);
+
+    // The reloaded page shows the note once and forgets it.
+    const after = page(before.stored);
+    expect(after.msg.textContent).toBe('Updated to Trialog v0.3 · build 311 · PR 310.');
+    expect(after.stored).toEqual({});
+    expect(page(after.stored).msg.textContent).toBe('');
   });
 
   it('wears the hub\'s dark look and links back to the hub, as the Roadmap does', () => {
