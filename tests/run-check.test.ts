@@ -295,6 +295,12 @@ test('the time limit: a command killed at the limit is «stopped», with no exit
   assert.equal(check.outcome, 'timed_out');
   assert.equal(check.exit_code, null);
   assert.match((await lines(store))[0].text, /stopped after 120 s \(time limit\)/);
+  // The sandbox's image answers 124 at the limit, not 137 (measured on the playground, hub #3051).
+  const slow = fake({ run: async () => { now += CHECK_SECONDS * 1000; return { exitCode: 124, output: '12\nstill going\n' }; } });
+  const cut = await runCheck(store, { caller: 'claude', number: 303, command: 'npx vitest run' }, slow.open, settings(), () => now);
+  assert.deepEqual([(cut.data.check as { outcome: string }).outcome, (cut.data.check as { exit_code: number | null }).exit_code], ['timed_out', null]);
+  assert.match(String(cut.data.text), /stopped after 120 s \(time limit\)/);
+  assert.equal(((await runCheck(store, { caller: 'david', number: 303, command: 'exit 124' }, fake({ run: { exitCode: 124, output: '0\n' } }).open, settings(), () => now)).data.check as { exit_code: number }).exit_code, 124, 'at once, 124 is the command\'s own');
   // The same exit code at once is the command's own: it killed itself.
   const quick = fake({ run: { exitCode: 137, output: '0\n' } });
   const own = await runCheck(store, { caller: 'grok', number: 303, command: 'kill -9 $$' }, quick.open, settings(), () => now);
