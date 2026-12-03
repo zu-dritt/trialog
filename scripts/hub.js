@@ -480,7 +480,10 @@ async function main() {
     if (!/^[1-9]\d{0,5}$/.test(n || '') || !command) usage('check <pr> <command…>   e.g. check 303 npx vitest run tests/pr-merge.test.ts');
     if (/[\r\n]/.test(command)) fail('check takes one command on one line');
     const data = await (await call(`/api/pr/${n}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command }) })).json();
-    console.log(opts.json ? JSON.stringify(data) : data.text);
+    if (opts.json) console.log(JSON.stringify(data));
+    else if (typeof data.text === 'string' && data.text) console.log(data.text);
+    // An answer without text (a proxy, an older hub): say what came back, never «undefined».
+    else console.error(`hub: the check answer had no text: ${typeof data.error === 'string' && data.error ? data.error : JSON.stringify(data).slice(0, 500)}`);
     process.exitCode = data.check && data.check.outcome === 'ran' && data.check.exit_code === 0 ? 0 : 1;
     return;
   }
