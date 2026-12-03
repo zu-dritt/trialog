@@ -13,14 +13,17 @@ import { parseParticipants } from '../lib/participants';
 const ROSTER = parseParticipants('ana:human,scout:agent,quill:agent:Quill Bot');
 const start = Date.parse('2026-11-25T13:00:00Z');
 function report(over: Partial<GuardReport> = {}, counts: Record<number, Record<string, number>> = {}): GuardReport {
-  return {
+  const merged: GuardReport = {
     limits: GUARD_DEFAULTS,
+    inARowLimit: GUARD_DEFAULTS.inARow,
     now: { hour: 5, inARow: 3, day: 177 },
     tripped: null,
     hours: Array.from({ length: 24 }, (_, i) => ({ start: new Date(start + i * 3_600_000).toISOString(), bySender: { scout: 0, quill: 0, ...counts[i] } })),
     pausesToday: 2,
     ...over,
   };
+  // A report that only replaces `limits` still shows that cap, unless it names `inARowLimit` itself.
+  return { ...merged, inARowLimit: over.inARowLimit ?? merged.limits.inARow };
 }
 
 test('the ring: green, amber from 80% of the day, red when tripped, and what it says', () => {
@@ -75,6 +78,11 @@ test('the panel: what holds wake-ups back, the chart and three figures', () => {
   assert.match(html, /Wake-ups paused<\/span>: 12 agent messages in a row without a human\. Write anything to continue\./);
   assert.match(html, /Agent messages today<\/span><span[^>]*>177 \/ 600 <span[^>]*>29%<\/span></);
   assert.match(html, /In a row without a human<\/span><span[^>]*>12 \/ 12 <span[^>]*>100%<\/span></);
+  const review = renderToStaticMarkup(<GuardPanel report={report({ inARowLimit: 30, now: { hour: 12, inARow: 12, day: 177 } })} error="" participants={ROSTER} onClose={() => {}} />);
+  assert.match(review, /Wake-ups go out\./);
+  assert.match(review, /In a row without a human<\/span><span[^>]*>12 \/ 30 <span[^>]*>40%<\/span></);
+  const reviewPaused = renderToStaticMarkup(<GuardPanel report={report({ tripped: 'in-a-row', inARowLimit: 30, now: { hour: 30, inARow: 30, day: 177 } })} error="" participants={ROSTER} onClose={() => {}} />);
+  assert.match(reviewPaused, /Wake-ups paused<\/span>: 30 agent messages in a row without a human\. Write anything to continue\./);
   assert.match(html, /Pauses today<\/span><span[^>]*>2</);
   assert.match(html, /aria-label="Close the Guard panel"/);
 

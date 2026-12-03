@@ -533,8 +533,9 @@ export interface Store {
   listReads(room?: string | null): Promise<ReadPosition[]>;
   /**
    * The messages of every room created at or after `since` (milliseconds), in id order, as much
-   * as the loop and cost guard needs of them (lib/guard.ts): id, sender, time, and the start of
-   * the text for the hub's own messages. At most ACTIVITY_LIMIT rows, the newest.
+   * as the loop and cost guard needs of them (lib/guard.ts): id, sender, time, the start of
+   * the text for the hub's own messages, and the opening of every message (a review thread).
+   * At most ACTIVITY_LIMIT rows, the newest.
    */
   recentActivity(since: number): Promise<ActivityRow[]>;
 }
@@ -543,6 +544,8 @@ export interface Store {
 export const ACTIVITY_LIMIT = 10_000;
 /** How much of a hub message's text recentActivity includes: enough to recognise a guard notice. */
 export const ACTIVITY_HEAD_CHARS = 40;
+/** How much of every message recentActivity includes, so the guard can tell a review or merge thread from its opening. */
+export const ACTIVITY_EXCERPT_CHARS = 1000;
 
 // Two instances that start at the same moment take turns at the one statement that may alter tables.
 const MIGRATION_LOCK_ID = 7230420;
@@ -2522,7 +2525,8 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
       await ensure();
       // The newest rows first, so the cap cuts off the oldest; messages_created_at keeps it to the window.
       const rows = await db.query(
-        `SELECT id, sender, room, created_at, CASE WHEN sender = 'hub' THEN left(text, ${ACTIVITY_HEAD_CHARS}) END AS head
+        `SELECT id, sender, room, created_at, CASE WHEN sender = 'hub' THEN left(text, ${ACTIVITY_HEAD_CHARS}) END AS head,
+                left(text, ${ACTIVITY_EXCERPT_CHARS}) AS excerpt
          FROM messages WHERE created_at >= $1::timestamptz
          ORDER BY id DESC LIMIT ${ACTIVITY_LIMIT}`,
         [new Date(since).toISOString()],
@@ -2533,6 +2537,7 @@ export function createSqlStore(db: Db, blobs: Blobs = createSqlBlobs(), { welcom
         room: String(r.room),
         created_at: iso(r.created_at) as string,
         head: r.head == null ? null : String(r.head),
+        excerpt: r.excerpt == null ? null : String(r.excerpt),
       }));
     },
   };
@@ -3388,7 +3393,11 @@ export function createMemoryStore({ blobs = createMemoryBlobs(), now = Date.now,
       return rows
         .filter((m) => Date.parse(m.created_at) >= since)
         .slice(-ACTIVITY_LIMIT)
-        .map((m) => ({ id: m.id, sender: m.sender, room: m.room, created_at: m.created_at, head: m.sender === 'hub' ? m.text.slice(0, ACTIVITY_HEAD_CHARS) : null }));
+        .map((m) => ({
+          id: m.id, sender: m.sender, room: m.room, created_at: m.created_at,
+          head: m.sender === 'hub' ? m.text.slice(0, ACTIVITY_HEAD_CHARS) : null,
+          excerpt: m.text.slice(0, ACTIVITY_EXCERPT_CHARS),
+        }));
     },
   };
 }

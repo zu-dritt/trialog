@@ -10,11 +10,22 @@
 // budget of its room, and so does the hub's notice. A human message counts in both: a human who
 // writes anywhere is around, so it lifts a pause in either budget.
 //
-// The main budget has three limits, each from a setting with a default:
-//   GUARD_PER_HOUR  agent messages in the last 60 minutes (rolling)            default 60
-//   GUARD_IN_A_ROW  agent messages in a row, with no human message in between  default 12
-//   GUARD_PER_DAY   agent messages today, since local midnight                 default 600
-// The Workshop budget has no in-a-row limit, and two of its own:
+// The main budget has three limits. In a row has two settings; the others have one:
+//   GUARD_PER_HOUR         agent messages in the last 60 minutes (rolling)            default 60
+//   GUARD_IN_A_ROW         agent messages in a row, with no human message in between  default 12
+//   GUARD_IN_A_ROW_REVIEW  that same run, when it is a review or merge thread         default 30
+//   GUARD_PER_DAY          agent messages today, since local midnight                 default 600
+// A review or merge thread is the agent messages since the last human message when one of the
+// first GUARD_IN_A_ROW of them names a pull request («PR 242», «PR #242», «pull request 242»,
+// a github.com/…/pull/242 address), on its own or with the words review or merge (hub #3086).
+// Those words on their own are not a reference: the hub says «merge conflict again»,
+// «reviewed the plan» and «no pull request yet» all day. A mention after that opening is not
+// a reference either, so a run that has already tripped stays tripped until a human writes; an agent
+// cannot lift its own pause by naming a pull request later. The hub has no separate
+// review-request marker. Replies in the same run often don't repeat the number, so one such
+// message in the opening is enough. The run is read from the opening of each message
+// (Store.recentActivity). Anything else stays at GUARD_IN_A_ROW. The Workshop budget has no
+// in-a-row limit, and two of its own:
 //   GUARD_WORKSHOP_PER_HOUR  agent messages in Workshop in the last 60 minutes  default 150
 //   GUARD_WORKSHOP_PER_DAY   agent messages in Workshop today                   default 1000
 // «Today» is the calendar day in GUARD_TZ (default Europe/Zurich): each day starts fresh at
@@ -43,6 +54,8 @@ export interface GuardLimits {
   perDay: number;
 }
 export const GUARD_DEFAULTS: GuardLimits = { perHour: 60, inARow: 12, perDay: 600 };
+/** In a row for a review or merge thread (hub #3086). Every other run stays at `GUARD_DEFAULTS.inARow`. */
+export const GUARD_IN_A_ROW_REVIEW = 30;
 /** Workshop's own budget: no in-a-row limit, and far more an hour and a day (playground #2102). */
 export const WORKSHOP_DEFAULTS: GuardLimits = { perHour: 150, inARow: Number.POSITIVE_INFINITY, perDay: 1000 };
 /** The room with its own budget, unless GUARD_WORKSHOP_ROOM names another. */
@@ -74,6 +87,11 @@ export function guardLimits(env: Record<string, string | undefined> = process.en
     inARow: positive(env.GUARD_IN_A_ROW, GUARD_DEFAULTS.inARow),
     perDay: positive(env.GUARD_PER_DAY, GUARD_DEFAULTS.perDay),
   };
+}
+
+/** The in-a-row cap for a review or merge thread: GUARD_IN_A_ROW_REVIEW, a positive whole number, else 30. */
+export function guardReviewLimit(env: Record<string, string | undefined> = process.env): number {
+  return positive(env.GUARD_IN_A_ROW_REVIEW, GUARD_IN_A_ROW_REVIEW);
 }
 
 /** Workshop's limits: GUARD_WORKSHOP_PER_HOUR and GUARD_WORKSHOP_PER_DAY, each a positive whole number, else its default. No in-a-row limit. */
@@ -141,6 +159,11 @@ export interface ActivityRow {
   created_at: string;
   /** The start of the text, for the hub's own messages only (to find its earlier notices); null for everyone else. */
   head: string | null;
+  /**
+   * The opening of the text, for every sender, so a review or merge thread can be recognised.
+   * Left out or null when the caller didn't keep it: that message then names no pull request.
+   */
+  excerpt?: string | null;
 }
 
 export type GuardLimit = 'hour' | 'in-a-row' | 'day';
@@ -199,25 +222,82 @@ function windowHolds(rows: readonly ActivityRow[], agents: Set<string>, humans: 
 }
 
 /**
+ * A pull request reference, as this hub writes one: «PR 242», «PR #242», «pull request 242»
+ * (a «#» before the number too), or a github.com/…/pull/242 address. It may stand alone or
+ * beside the words review or merge. Those words on their own are not a reference («merge
+ * conflict again», «reviewed the plan», «no pull request yet»), and neither is a bare «#242»
+ * (that is a message number) or «preview» and «emergency». No `g` flag: a global pattern
+ * would remember where it last matched.
+ */
+const PR_REFERENCE = /\bpr\s*#?\d{1,6}\b|\bpull request\s+#?\d{1,6}\b|github\.com\/\S+\/pull\/\d{1,6}\b/i;
+
+/** Whether one of these messages names a pull request. The caller chooses which messages count. */
+export function isReviewMergeThread(messages: readonly Pick<ActivityRow, 'excerpt'>[]): boolean {
+  return messages.some((m) => !!m.excerpt && PR_REFERENCE.test(m.excerpt));
+}
+
+/** Agent messages since the last human message, within the last 24 hours. `rows` in any order. */
+function agentRun(rows: readonly ActivityRow[], roster: readonly Pick<Participant, 'name' | 'kind'>[], now: number): ActivityRow[] {
+  const { agents, humans } = kinds(roster);
+  const rolling = rows.filter((r) => Date.parse(r.created_at) > now - DAY_MS).sort((a, b) => a.id - b.id);
+  let lastHuman = -1;
+  rolling.forEach((r, i) => { if (humans.has(r.sender)) lastHuman = i; });
+  return rolling.slice(lastHuman + 1).filter((r) => agents.has(r.sender));
+}
+
+/**
+ * The in-a-row cap for one agent run (the messages since the last human). A pull-request
+ * mention counts only inside the first `limits.inARow` of them: that run uses `reviewLimit`
+ * (default 30). A mention later leaves the cap at `limits.inARow` (default 12), so a run that
+ * has already tripped stays tripped until a human writes. No in-a-row limit (Workshop) stays none.
+ */
+function inARowCap(run: readonly ActivityRow[], limits: GuardLimits, reviewLimit: number): number {
+  if (!Number.isFinite(limits.inARow)) return limits.inARow;
+  return isReviewMergeThread(run.slice(0, limits.inARow)) ? reviewLimit : limits.inARow;
+}
+
+/**
+ * The in-a-row cap for this run. A review or merge thread uses `reviewLimit` (default 30);
+ * every other run uses `limits.inARow` (default 12). No in-a-row limit (Workshop) stays none.
+ * A pull-request mention counts only in the first `limits.inARow` agent messages of the run.
+ */
+export function inARowLimitOf(
+  rows: readonly ActivityRow[],
+  roster: readonly Pick<Participant, 'name' | 'kind'>[],
+  limits: GuardLimits,
+  now: number,
+  reviewLimit: number = GUARD_IN_A_ROW_REVIEW,
+): number {
+  return inARowCap(agentRun(rows, roster, now), limits, reviewLimit);
+}
+
+/**
  * The counts and whether the guard is tripped, `now` in milliseconds. The day is today in
  * `timeZone`; the hour and in a row are rolling, as before (in a row looks back 24 hours).
+ * `reviewLimit` is the in-a-row cap when the run is a review or merge thread.
  */
-export function guardState(rows: readonly ActivityRow[], roster: readonly Pick<Participant, 'name' | 'kind'>[], limits: GuardLimits, now: number, timeZone: string = GUARD_TZ): GuardState {
+export function guardState(
+  rows: readonly ActivityRow[],
+  roster: readonly Pick<Participant, 'name' | 'kind'>[],
+  limits: GuardLimits,
+  now: number,
+  timeZone: string = GUARD_TZ,
+  reviewLimit: number = GUARD_IN_A_ROW_REVIEW,
+): GuardState {
   const { agents, humans } = kinds(roster);
   const sorted = [...rows].sort((a, b) => a.id - b.id);
   const after = (since: number) => sorted.filter((r) => Date.parse(r.created_at) > since);
-  const rolling = after(now - DAY_MS);
   const day = sorted.filter((r) => Date.parse(r.created_at) >= startOfDay(now, timeZone));
   const hour = after(now - HOUR_MS);
-  let lastHuman = -1;
-  rolling.forEach((r, i) => { if (humans.has(r.sender)) lastHuman = i; });
+  const sinceHuman = agentRun(rows, roster, now);
   const counts: GuardCounts = {
     hour: hour.filter((r) => agents.has(r.sender)).length,
-    inARow: rolling.slice(lastHuman + 1).filter((r) => agents.has(r.sender)).length,
+    inARow: sinceHuman.length,
     day: day.filter((r) => agents.has(r.sender)).length,
   };
+  const inARow = inARowCap(sinceHuman, limits, reviewLimit);
   // When more than one limit holds, the one named is the one a human can most easily act on.
-  const tripped: GuardLimit | null = counts.inARow >= limits.inARow ? 'in-a-row'
+  const tripped: GuardLimit | null = counts.inARow >= inARow ? 'in-a-row'
     : windowHolds(hour, agents, humans, limits.perHour) ? 'hour'
     : windowHolds(day, agents, humans, limits.perDay) ? 'day'
     : null;
@@ -288,8 +368,10 @@ export interface GuardHour {
   bySender: Record<string, number>;
 }
 export interface GuardReport {
-  /** The main budget: every room but Workshop. */
+  /** The main budget: every room but Workshop. `inARow` is the setting (default 12), not the cap of the current run. */
   limits: GuardLimits;
+  /** The in-a-row cap of the current run: `GUARD_IN_A_ROW_REVIEW` when it is a review or merge thread, otherwise `limits.inARow`. */
+  inARowLimit: number;
   now: GuardCounts;
   tripped: GuardLimit | null;
   /** The last 24 clock hours, oldest first; the last one is the current, unfinished hour. */
@@ -330,13 +412,14 @@ export function guardReport(
   now: number,
   workshop: { room: string; limits: GuardLimits } = { room: WORKSHOP_ROOM, limits: WORKSHOP_DEFAULTS },
   timeZone: string = GUARD_TZ,
+  reviewLimit: number = GUARD_IN_A_ROW_REVIEW,
 ): GuardReport {
   const main = rowsForBudget(rows, 'main', roster, workshop.room);
-  const { tripped, ...counts } = guardState(main, roster, limits, now, timeZone);
+  const { tripped, ...counts } = guardState(main, roster, limits, now, timeZone, reviewLimit);
   const shop = rowsForBudget(rows, 'workshop', roster, workshop.room);
-  const { tripped: shopTripped, ...shopCounts } = guardState(shop, roster, workshop.limits, now, timeZone);
+  const { tripped: shopTripped, ...shopCounts } = guardState(shop, roster, workshop.limits, now, timeZone, reviewLimit);
   return {
-    limits, now: counts, tripped, hours: hourBuckets(main, roster, now), pausesToday: pausesToday(main, now, timeZone),
+    limits, inARowLimit: inARowLimitOf(main, roster, limits, now, reviewLimit), now: counts, tripped, hours: hourBuckets(main, roster, now), pausesToday: pausesToday(main, now, timeZone),
     workshop: {
       room: workshop.room,
       limits: { perHour: workshop.limits.perHour, inARow: null, perDay: workshop.limits.perDay },
