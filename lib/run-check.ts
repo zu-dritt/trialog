@@ -204,7 +204,8 @@ const INSTALL_SCRIPT = [
 ].join('\n');
 
 // The command runs under `timeout`; only the end of its output is printed, after a first line with
-// the size of all of it. 137 is `timeout -s KILL` (or the command killed itself that way).
+// the size of all of it. At the limit `timeout -s KILL` exits 137 or, in the sandbox's image, 124
+// (measured on the playground, hub #3051); a command can also exit with either by itself.
 const RUN_SCRIPT = [
   'cd pr',
   `timeout -s KILL ${CHECK_SECONDS} bash -c "$TRIALOG_CHECK" >/tmp/trialog-check.out 2>&1 </dev/null`,
@@ -246,7 +247,7 @@ export async function checkInBox(box: CheckBox, input: { repo: string; number: n
   const body = plainOutput(firstBreak < 0 ? '' : ran.output.slice(firstBreak + 1));
   const kept = tail(body, CHECK_OUTPUT_BYTES);
   const outputBytes = Number.isSafeInteger(size) && size >= 0 ? size : Buffer.byteLength(body, 'utf8');
-  const timedOut = ran.exitCode === 137 && ms.run >= CHECK_SECONDS * 1000 - 500;
+  const timedOut = (ran.exitCode === 137 || ran.exitCode === 124) && ms.run >= CHECK_SECONDS * 1000 - 500;
   return result(timedOut ? 'timed_out' : 'ran', {
     sha, installed, exit_code: timedOut ? null : ran.exitCode, output: kept.text, output_bytes: outputBytes,
     output_cut: kept.cut || outputBytes > CHECK_OUTPUT_BYTES,
