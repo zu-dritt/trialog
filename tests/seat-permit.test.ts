@@ -224,6 +224,11 @@ describe('where a seat may look (playground #2963, #2967, #2970)', () => {
       expect(permit(read('Read', { AbsolutePath: path }), place), `rawInput ${path}`).toBe('n');
     }
     expect(permit(read('Read FILE:///etc/passwd'), place)).toBe('n');
+    // A bare «file:» in a title is a word: the path after it counts (#3195).
+    expect(permit(read('Read file: lib/store.ts', { Path: 'lib/store.ts' }), place)).toBe('y');
+    expect(permit(read('Read File: lib/store.ts'), place)).toBe('y');
+    expect(permit(read('Read file: /etc/passwd'), place)).toBe('n');
+    expect(permit(read('Read file:/etc/passwd'), place)).toBe('n');
     expect(permit(read('Read file://localhost/etc/passwd'), place)).toBe('n');
     // The checkout and agy's files by a proper file URI still work, with or without localhost.
     expect(mayLookAt('file:///Users/seat/trialog-google/lib/a.ts', place)).toBe(true);

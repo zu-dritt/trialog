@@ -104,9 +104,10 @@ const LOOKS_AT_FILES = new Set(['read', 'search']);
 const PATH_KEY = /path|file|dir|folder|uri|cwd|target/i;
 /**
  * In a read's title: a token that is an absolute path, starts with ~ (any ~, so «~seat/…» is caught
- * and refused), is a file URI in any case, or climbs up.
+ * and refused), is a file URI in any case, or climbs up. A bare «file:» is a word, not a URI:
+ * «Read file: lib/store.ts» names lib/store.ts (Google's re-read of PR 320, #3195).
  */
-const TITLE_PATH = /(?:^|[\s"'`(=:])((?:file:|~|\/)[^\s"'`)]*|[^\s"'`()]*\.\.\/[^\s"'`)]*)/gi;
+const TITLE_PATH = /(?:^|[\s"'`(=:])((?:file:(?=[^\s"'`)])|~|\/)[^\s"'`)]*|[^\s"'`()]*\.\.\/[^\s"'`)]*)/gi;
 
 /**
  * A secret file by its path, wherever it is: env files, keys, and the seat's own token files. Narrower
