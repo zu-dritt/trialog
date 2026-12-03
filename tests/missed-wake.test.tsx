@@ -61,7 +61,7 @@ const agent = (over: Partial<AgentHealth> = {}): AgentHealth => ({
 });
 
 test('the desktop chip says «stuck» with a link to the message; blocked on a human wins', () => {
-  assert.deepEqual(chipLook(agent(), 5 * MIN), { heartbeat: 'green', emoji: '💤', word: 'stuck', blocked: false, stuck: true });
+  assert.deepEqual(chipLook(agent(), 5 * MIN), { heartbeat: 'green', emoji: '💤', word: 'stuck', blocked: false, stuck: true, stopped: false });
   assert.equal(chipLook(agent({ missed_wake: null }), 5 * MIN).word, 'reviewing');
   assert.equal(chipLook(agent({ blocked: { on: 'Orchestrator', text: 'a secret', since: '' } }), 5 * MIN).word, 'blocked');
   assert.equal(missedWakeLine(agent().missed_wake!, () => '10:04'), 'woken 10:04, nothing since');

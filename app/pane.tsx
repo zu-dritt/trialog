@@ -1170,7 +1170,7 @@ export function RoomPane({
             send={{ disabled: !canSend, label: uploading ? 'Uploading…' : 'Send' }}
             // In split view the ring is shown once, in the leading pane: the guard is the hub's, not the room's.
             guard={lead && token ? <Guard api={api} participants={participants} /> : undefined}
-            health={lead && token ? <HealthChips api={api} participants={participants} /> : undefined}
+            health={lead && token ? <HealthChips api={api} participants={participants} me={me} /> : undefined}
             openDecisions={lead && token && me ? (
               <OpenDecisionChips
                 api={api}
