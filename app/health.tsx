@@ -87,7 +87,7 @@ export function StopSwitch({ label, stopped, confirming, busy, error, onAsk, onC
   label: string; stopped: boolean; confirming: boolean; busy: boolean; error: string;
   onAsk: () => void; onConfirm: () => void; onCancel: () => void; onStart: () => void;
 }) {
-  const btn = 'cursor-pointer rounded-md border px-2 py-1 text-xs font-semibold disabled:cursor-default disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
+  const btn = 'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold disabled:cursor-default disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
   return (
     <div data-stop-switch="" className="mt-2 border-t border-line pt-2">
       {confirming ? (
@@ -99,9 +99,9 @@ export function StopSwitch({ label, stopped, confirming, busy, error, onAsk, onC
           </div>
         </div>
       ) : stopped ? (
-        <button type="button" disabled={busy} onClick={onStart} data-stop-action="start" className={`${btn} border-[#2ea043] bg-[#12261a] text-[#3fb950]`}>{busy ? 'Starting…' : `▶️ Start ${label}`}</button>
+        <button type="button" disabled={busy} onClick={onStart} data-stop-action="start" className={`${btn} border-[#2ea043] bg-[#12261a] text-[#3fb950]`}>{busy ? 'Starting…' : <><span aria-hidden="true">▶️</span>Start {label}</>}</button>
       ) : (
-        <button type="button" disabled={busy} onClick={onAsk} data-stop-action="stop" className={`${btn} border-line bg-transparent text-muted hover:text-fg`}>⏸️ Stop {label}</button>
+        <button type="button" disabled={busy} onClick={onAsk} data-stop-action="stop" className={`${btn} border-line bg-transparent text-muted hover:text-fg`}><span aria-hidden="true">⏸️</span>Stop {label}</button>
       )}
       {error && <p role="alert" className="m-0 mt-1 text-bad">{error}</p>}
     </div>
@@ -192,7 +192,7 @@ export function HealthChip({ agent, ageMs, participants, stop = null, onSwitch }
             </p>
           )}
           {agent.blocked && <p className="m-0 mt-1 font-semibold text-[#ff7b72]" data-blocked-on="">Blocked on {agent.blocked.on}: <FlightText text={agent.blocked.text} /></p>}
-          {stop && <p className="m-0 mt-1 font-semibold text-fg" data-stopped-line="">⏸️ {stoppedLine(stop, participants)}</p>}
+          {stop && <p className="m-0 mt-1 font-semibold text-fg" data-stopped-line=""><span aria-hidden="true" className="mr-1">⏸️</span>{stoppedLine(stop, participants)}</p>}
           {onSwitch && (
             <StopSwitch
               label={label} stopped={stop !== null} confirming={confirming} busy={busy} error={switchError}

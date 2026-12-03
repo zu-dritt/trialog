@@ -37,7 +37,7 @@ test('a stopped seat: ⏸️ «stopped» on a grey dashed chip, and the card say
   assert.match(google, /<span class="font-semibold">stopped<\/span>/);
   assert.match(google, /border-dashed/);
   assert.match(google, /aria-label="Google: stopped, heard 2 min ago"/);
-  assert.match(google, /data-stopped-line="">⏸️ Stopped by Orchestrator at \d\d:\d\d: no wake-ups, can&#x27;t post\./);
+  assert.match(google, /data-stopped-line=""><span aria-hidden="true" class="mr-1">⏸️<\/span>Stopped by Orchestrator at \d\d:\d\d: no wake-ups, can&#x27;t post\./);
   assert.doesNotMatch(claude, /data-stopped/, 'a seat that runs looks as before');
   assert.doesNotMatch(claude, /stopped/);
   assert.doesNotMatch(html, /data-stop-switch/, 'without onSwitch (an agent signed in) there is no switch');
@@ -58,11 +58,11 @@ test('a human sees «Stop Google» on a seat that runs and «Start Google» on a
   const { HealthRow } = await load();
   const onSwitch = async () => {};
   const running = renderToStaticMarkup(<HealthRow report={report(agent({}))} fetchedAt={FETCHED} now={FETCHED} participants={P} onSwitch={onSwitch} />);
-  assert.match(running, /data-stop-action="stop"[^>]*>⏸️ Stop Google</);
+  assert.match(running, /data-stop-action="stop"[^>]*><span aria-hidden="true">⏸️<\/span>Stop Google</);
   assert.doesNotMatch(running, /data-stop-action="start"/);
   assert.doesNotMatch(running, /data-stop-confirm/, 'no question until the button is pressed');
   const stopped = renderToStaticMarkup(<HealthRow report={report(agent({}))} fetchedAt={FETCHED} now={FETCHED} participants={P} stops={[STOP]} onSwitch={onSwitch} />);
-  assert.match(stopped, /data-stop-action="start"[^>]*>▶️ Start Google</);
+  assert.match(stopped, /data-stop-action="start"[^>]*><span aria-hidden="true">▶️<\/span>Start Google</);
   assert.doesNotMatch(stopped, /data-stop-action="stop"/);
 });
 
