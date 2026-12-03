@@ -31,7 +31,7 @@ beforeAll(async () => {
   ({ GET: guardGet } = (await import('../app/api/guard/route')) as unknown as { GET: Handler });
 });
 afterAll(() => {
-  for (const name of ['PARTICIPANTS', 'ANA_TOKEN', 'SCOUT_TOKEN', 'QUILL_TOKEN', 'GUARD_IN_A_ROW', 'GUARD_PER_HOUR', 'GUARD_WORKSHOP_PER_HOUR']) delete process.env[name];
+  for (const name of ['PARTICIPANTS', 'ANA_TOKEN', 'SCOUT_TOKEN', 'QUILL_TOKEN', 'GUARD_IN_A_ROW', 'GUARD_IN_A_ROW_REVIEW', 'GUARD_PER_HOUR', 'GUARD_WORKSHOP_PER_HOUR']) delete process.env[name];
   resetWakeupForTests();
 });
 
@@ -50,6 +50,7 @@ test('GET /api/guard needs a token', async () => {
 test('three agent messages in a row trip the guard once; the hub says so to the human; a human message lifts it', async () => {
   const start = await guard('ana');
   assert.deepEqual(start.limits, { perHour: 60, inARow: 3, perDay: 600 }, 'an unusable setting is the default');
+  assert.equal(start.inARowLimit, 3, 'no review run yet: the ordinary cap');
   assert.equal(start.tripped, null);
   assert.deepEqual(start.workshop?.limits, { perHour: 4, inARow: null, perDay: 1000 }, 'Workshop: its own settings, no in-a-row limit');
   assert.equal(start.workshop?.room, 'workshop');
@@ -66,6 +67,7 @@ test('three agent messages in a row trip the guard once; the hub says so to the 
   const tripped = await guard();
   assert.equal(tripped.tripped, 'in-a-row');
   assert.equal(tripped.now.inARow, 4);
+  assert.equal(tripped.inARowLimit, 3, '«one» «two» «three» «four» is not a review');
   assert.equal(tripped.now.day, start.now.day + 4);
   assert.equal(tripped.pausesToday, start.pausesToday + 1);
   const thisHour = tripped.hours[23].bySender;
@@ -75,4 +77,21 @@ test('three agent messages in a row trip the guard once; the hub says so to the 
   const lifted = await guard();
   assert.equal(lifted.tripped, null);
   assert.equal(lifted.now.inARow, 0);
+
+  // The review cap comes from GUARD_IN_A_ROW_REVIEW, read when the guard is asked.
+  process.env.GUARD_IN_A_ROW_REVIEW = '5';
+  for (const text of ['please review PR 4', 'the diff', 'PR 4 looks good', 'one more on the diff']) {
+    assert.equal((await post('scout', text)).status, 201);
+  }
+  const open = await guard();
+  assert.equal(open.tripped, null, 'a review run does not trip at the ordinary 3');
+  assert.equal(open.inARowLimit, 5);
+  assert.equal(open.now.inARow, 4);
+  assert.equal((await post('quill', 'merge PR 4')).status, 201);
+  const review = await guard();
+  assert.equal(review.tripped, 'in-a-row');
+  assert.equal(review.inARowLimit, 5);
+  assert.equal(review.now.inARow, 5);
+  const reviewNotice = (await hubMessages()).filter((m) => m.text.startsWith('Guard:')).at(-1);
+  assert.equal(reviewNotice?.text, 'Guard: wake-ups paused, 5 agent messages in a row without a human. Write anything to continue.');
 });

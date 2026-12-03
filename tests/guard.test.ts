@@ -4,12 +4,12 @@ import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import {
-  DAY_MS, GUARD_DEFAULTS, GUARD_TZ, HOUR_MS, WORKSHOP_DEFAULTS, activitySince, budgetOf, chartStart, guardLimits, guardTimeZone, guardReport, guardState, headsUpAt, headsUpGiven, headsUpText,
-  hourBuckets, noticeFor, noticeRecipient, pauseText, pausesToday, rowsForBudget, startOfDay, workshopLimits, workshopRoom, type ActivityRow, type GuardLimits,
+  DAY_MS, GUARD_DEFAULTS, GUARD_IN_A_ROW_REVIEW, GUARD_TZ, HOUR_MS, WORKSHOP_DEFAULTS, activitySince, budgetOf, chartStart, guardLimits, guardReviewLimit, guardTimeZone, guardReport, guardState, headsUpAt, headsUpGiven, headsUpText,
+  hourBuckets, inARowLimitOf, noticeFor, noticeRecipient, pauseText, pausesToday, rowsForBudget, startOfDay, workshopLimits, workshopRoom, type ActivityRow, type GuardLimits,
 } from '../lib/guard';
 import { currentGuard, postGuardNotice } from '../lib/guard-hub';
 import { parseParticipants } from '../lib/participants';
-import { createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
+import { ACTIVITY_EXCERPT_CHARS, createMemoryStore, createSqlStore, type Db, type Row, type Store } from '../lib/store';
 import { PAUSED_ERROR, createWakeup } from '../lib/webhook';
 
 const ROSTER = parseParticipants('ana:human,scout:agent,quill:agent');
@@ -26,7 +26,12 @@ function rows(senders: string[], end = NOW, room = 'main'): ActivityRow[] {
     head: sender === 'hub' ? 'Welcome' : null,
   }));
 }
-const at = (id: number, sender: string, t: number, head: string | null = null, room = 'main'): ActivityRow => ({ id, sender, room, created_at: new Date(t).toISOString(), head });
+const at = (id: number, sender: string, t: number, head: string | null = null, room = 'main', excerpt: string | null = null): ActivityRow =>
+  ({ id, sender, room, created_at: new Date(t).toISOString(), head, excerpt });
+/** `n` agent messages ending a minute before `end`, alternating scout and quill, each with `excerpt`. */
+function agents(n: number, excerpt: string | null, startId = 1, end = NOW): ActivityRow[] {
+  return Array.from({ length: n }, (_, i) => at(startId + i, i % 2 ? 'quill' : 'scout', end - (n - i) * 60_000, null, 'main', excerpt));
+}
 
 test('the limits come from GUARD_PER_HOUR, GUARD_IN_A_ROW and GUARD_PER_DAY; anything unusable is the default', () => {
   assert.deepEqual(guardLimits({}), GUARD_DEFAULTS);
@@ -76,6 +81,62 @@ test('per day: today since midnight in Zurich, the same way (playground #2197)',
   const lateYesterday = Array.from({ length: 9 }, (_, i) => at(i + 1, 'scout', midnight - HOUR_MS + i * 6 * 60_000));
   const night = [...lateYesterday, at(10, 'quill', midnight + 30 * 60_000)];
   assert.deepEqual(guardState(night, ROSTER, limits, midnight + HOUR_MS), { hour: 1, inARow: 10, day: 1, tripped: null });
+});
+
+test('a review or merge thread trips at 30; any other run still trips at 12 (hub #3086)', () => {
+  const limits: GuardLimits = { perHour: 100, inARow: 12, perDay: 1000 };
+  assert.equal(GUARD_IN_A_ROW_REVIEW, 30);
+  assert.equal(guardReviewLimit({}), 30);
+  assert.equal(guardReviewLimit({ GUARD_IN_A_ROW_REVIEW: ' 16 ' }), 16);
+  for (const bad of ['0', '-3', '2.5', 'ten', '', '1e3', '99999999']) assert.equal(guardReviewLimit({ GUARD_IN_A_ROW_REVIEW: bad }), 30, bad);
+  // The ordinary settings never read the review one, and a review setting does not move them.
+  assert.deepEqual(guardLimits({ GUARD_IN_A_ROW_REVIEW: '16' }), GUARD_DEFAULTS);
+  assert.equal(guardReviewLimit({ GUARD_IN_A_ROW: '4' }), 30);
+
+  assert.equal(guardState(agents(11, 'ping'), ROSTER, limits, NOW).tripped, null);
+  assert.equal(guardState(agents(12, 'ping'), ROSTER, limits, NOW).tripped, 'in-a-row', '12 still trips when the run is not a review');
+  assert.equal(guardState(agents(12, 'preview the emergency plan'), ROSTER, limits, NOW).tripped, 'in-a-row', '«preview» and «emergency» are not a review or a merge');
+  assert.equal(guardState(agents(12, 'see #8'), ROSTER, limits, NOW).tripped, 'in-a-row', 'a message number is not a pull request');
+
+  for (const text of ['please review PR 8', 'Approved PR #8 @ abc', 'the pull request', 'time to merge', 'https://github.com/zu-dritt/trialog/pull/8']) {
+    assert.equal(guardState(agents(12, text), ROSTER, limits, NOW).tripped, null, text);
+    assert.equal(guardState(agents(29, text), ROSTER, limits, NOW).tripped, null, text);
+    assert.equal(guardState(agents(30, text), ROSTER, limits, NOW).tripped, 'in-a-row', text);
+  }
+  // One mention is enough: the replies in a review often don't repeat it.
+  const mixed = [at(1, 'scout', NOW - 12 * 60_000, null, 'main', 'please review PR 3'), ...agents(11, 'ping', 2)];
+  assert.equal(guardState(mixed, ROSTER, limits, NOW).tripped, null);
+  assert.equal(inARowLimitOf(mixed, ROSTER, limits, NOW), 30);
+  // The hub's own text is not an agent message, so it does not make the run a review.
+  const hub = [at(1, 'hub', NOW - 13 * 60_000, 'Guard: heads-up', 'main', 'please review PR 1'), ...agents(12, 'ping', 2)];
+  assert.equal(guardState(hub, ROSTER, limits, NOW).tripped, 'in-a-row');
+  // A human message starts the count again, and the new run is judged on its own.
+  const lifted = [
+    ...agents(20, 'please review PR 3'),
+    at(21, 'ana', NOW - 19 * 60_000),
+    ...agents(12, 'ping', 22),
+  ];
+  assert.equal(guardState(lifted, ROSTER, limits, NOW).inARow, 12);
+  assert.equal(guardState(lifted, ROSTER, limits, NOW).tripped, 'in-a-row');
+
+  const sixteen = guardReviewLimit({ GUARD_IN_A_ROW_REVIEW: '16' });
+  assert.equal(guardState(agents(15, 'merge it'), ROSTER, limits, NOW, GUARD_TZ, sixteen).tripped, null);
+  assert.equal(guardState(agents(16, 'merge it'), ROSTER, limits, NOW, GUARD_TZ, sixteen).tripped, 'in-a-row');
+  assert.equal(guardState(agents(12, 'ping'), ROSTER, limits, NOW, GUARD_TZ, sixteen).tripped, 'in-a-row', 'the override does not raise a run that is not a review');
+  assert.equal(pauseText('in-a-row', { ...limits, inARow: sixteen }), 'Guard: wake-ups paused, 16 agent messages in a row without a human. Write anything to continue.');
+
+  const review = guardReport(agents(12, 'please review PR 8'), ROSTER, limits, NOW);
+  assert.equal(review.inARowLimit, 30);
+  assert.equal(review.tripped, null);
+  assert.equal(review.limits.inARow, 12, 'the setting stays 12; the panel reads inARowLimit');
+  const plain = guardReport(agents(12, 'ping'), ROSTER, limits, NOW);
+  assert.equal(plain.inARowLimit, 12);
+  assert.equal(plain.tripped, 'in-a-row');
+  // Workshop still has no in-a-row limit, review thread or not.
+  const shop = agents(40, 'please review PR 1').map((r) => ({ ...r, room: 'workshop' }));
+  const shopLimits: GuardLimits = { perHour: 100, inARow: Number.POSITIVE_INFINITY, perDay: 1000 };
+  assert.equal(guardState(shop, ROSTER, shopLimits, NOW).tripped, null);
+  assert.equal(inARowLimitOf(shop, ROSTER, shopLimits, NOW), Number.POSITIVE_INFINITY);
 });
 
 test('the in-a-row limit is named first when several hold', () => {
@@ -139,7 +200,8 @@ test('the chart: 24 clock hours, the current one last, per agent', () => {
   assert.deepEqual(hours[5].bySender, { scout: 0, quill: 0 });
 
   const report = guardReport(list, ROSTER, LIMITS, NOW);
-  assert.deepEqual(Object.keys(report), ['limits', 'now', 'tripped', 'hours', 'pausesToday', 'workshop']);
+  assert.deepEqual(Object.keys(report), ['limits', 'inARowLimit', 'now', 'tripped', 'hours', 'pausesToday', 'workshop']);
+  assert.equal(report.inARowLimit, LIMITS.inARow, 'no review in the run: the ordinary cap');
   assert.deepEqual(report.now, { hour: 2, inARow: 1, day: 2 }, 'the day is today in Zurich, not the 24 clock hours of the chart');
   assert.equal(report.tripped, null);
   assert.equal(report.pausesToday, 0);
@@ -235,9 +297,52 @@ for (const [name, make] of stores) {
     const list = await store.recentActivity(since);
     assert.deepEqual(list.map((r) => [r.sender, r.room, r.head === null ? null : 'text']), [['hub', 'main', 'text'], ['scout', 'main', null], ['ana', 'calm', null]]);
     assert.ok(list[0].head?.startsWith('**Welcome to Trialog.**'));
-    assert.equal(list[0].head?.length, 40, 'only the start of the text');
+    assert.equal(list[0].head?.length, 40, 'only the start of the hub text, for its notices');
+    assert.equal(list[1].excerpt, 'one');
+    assert.equal(list[2].excerpt, 'two');
+    assert.ok(list[0].excerpt?.startsWith('**Welcome to Trialog.**'));
+    assert.ok((list[0].excerpt?.length ?? 0) <= ACTIVITY_EXCERPT_CHARS);
     assert.ok(list.every((r, i) => i === 0 || r.id > list[i - 1].id));
     assert.deepEqual(await store.recentActivity(Date.now() + 60_000), [], 'nothing from the future');
+  });
+
+  test(`${name}: a review thread trips at its own cap, and a mention past the opening does not count`, async () => {
+    const store = await make();
+    const limits = { perHour: 100, inARow: 2, perDay: 100 };
+    const ctx = { roster: ROSTER, limits, reviewLimit: 4 };
+    await store.add({ sender: 'ana', recipient: null, text: 'go' });
+    const posted = [];
+    for (const text of ['please review PR 9', 'looking at the diff', 'the test failed', 'merged']) {
+      const m = (await store.add({ sender: 'scout', recipient: null, text }))!;
+      posted.push(await postGuardNotice(store, m, ctx));
+    }
+    assert.deepEqual(posted.slice(0, 3), [null, null, null], 'one «please review PR 9» holds the run to 4');
+    assert.equal(posted[3]?.text, pauseText('in-a-row', { ...limits, inARow: 4 }));
+    assert.equal((await currentGuard(store, ctx)).tripped, 'in-a-row');
+    assert.equal((await currentGuard(store, ctx)).inARow, 4);
+
+    // A human message starts again, and ordinary messages still trip at 2.
+    await store.add({ sender: 'ana', recipient: null, text: 'next' });
+    const hello = (await store.add({ sender: 'scout', recipient: null, text: 'hello' }))!;
+    assert.equal(await postGuardNotice(store, hello, ctx), null);
+    const again = (await store.add({ sender: 'quill', recipient: null, text: 'hello again' }))!;
+    assert.equal((await postGuardNotice(store, again, ctx))?.text, pauseText('in-a-row', limits));
+
+    // The opening is what counts. A review named only after it is an ordinary message.
+    await store.add({ sender: 'ana', recipient: null, text: 'once more' });
+    const hidden = (await store.add({ sender: 'scout', recipient: null, text: `${'x'.repeat(ACTIVITY_EXCERPT_CHARS)} please review PR 9` }))!;
+    assert.equal((await postGuardNotice(store, hidden, { ...ctx, limits: { ...limits, inARow: 1 } }))?.text, pauseText('in-a-row', { ...limits, inARow: 1 }));
+    await store.add({ sender: 'ana', recipient: null, text: 'and again' });
+    const shown = (await store.add({ sender: 'scout', recipient: null, text: `please review PR 9 ${'x'.repeat(ACTIVITY_EXCERPT_CHARS)}` }))!;
+    assert.equal(await postGuardNotice(store, shown, { ...ctx, limits: { ...limits, inARow: 1 } }), null);
+    const rows = await store.recentActivity(Date.now() - DAY_MS);
+    const scout = rows.filter((r) => r.sender === 'scout');
+    assert.equal(scout.at(-1)?.excerpt?.startsWith('please review PR 9'), true);
+    assert.equal(scout.at(-1)?.excerpt?.length, ACTIVITY_EXCERPT_CHARS);
+    assert.equal(scout.at(-2)?.excerpt?.includes('review'), false);
+    const report = guardReport(rows, ROSTER, { ...limits, inARow: 1 }, Date.now(), { room: 'workshop', limits: WORKSHOP_DEFAULTS }, GUARD_TZ, 30);
+    assert.equal(report.inARowLimit, 30);
+    assert.equal(report.tripped, null);
   });
 
   test(`${name}: the hub posts one notice when an agent message trips the guard, and wake-ups are held back`, async () => {
