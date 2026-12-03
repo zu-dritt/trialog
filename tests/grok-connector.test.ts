@@ -27,6 +27,8 @@ import {
 } from '../connectors/grok/decide.ts';
 import { loadConfig, onOff, readHubToken, startupLines } from '../connectors/grok/main.ts';
 import { decideUsage } from '../connectors/grok/usage.ts';
+import { HubClient } from '../connectors/grok/hubclient.ts';
+import { STARTED_LINE, SeatStopGate, stopFrom, stoppedLine, type SeatStop } from '../connectors/grok/seat-stop.ts';
 
 const TOKEN = 'grok-connector-test-token';
 /** The stand-in agent's own hub credential, as agy's hub tool has one. Same participant, another token. */
@@ -256,9 +258,15 @@ describe('decisions', () => {
 
 interface Call { method: string; path: string; body: Record<string, unknown> }
 
-function fakeHub(initial: HubMessage[] = []) {
+/**
+ * `seatStops`: the hub has the stop switch per seat (PR 312): GET /api/seats/stops answers, and while
+ * `seat.stop` is set every write is refused with 423. Without it that route is a 404, as on a hub
+ * that predates the switch.
+ */
+function fakeHub(initial: HubMessage[] = [], opts: { seatStops?: boolean } = {}) {
   const messages: HubMessage[] = initial.map((m) => ({ ...m }));
   const calls: Call[] = [];
+  const seat: { stop: SeatStop | null } = { stop: null };
   const streams = new Map<ServerResponse, string>();
   const opened: { room: string; since: string }[] = [];
 
@@ -313,6 +321,12 @@ function fakeHub(initial: HubMessage[] = []) {
       const json = (data: unknown, status = 200) => {
         res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
       };
+      if (opts.seatStops && seat.stop && req.method !== 'GET') {
+        return json({ error: 'Stopped: the orchestrator stopped the seat "google". Start no new run.', stopped: seat.stop }, 423);
+      }
+      if (opts.seatStops && url.pathname === '/api/seats/stops' && req.method === 'GET') {
+        return json({ me: 'google', stopped: seat.stop, stops: seat.stop ? [seat.stop] : [] });
+      }
       if (url.pathname === '/api/participants') {
         return json({
           me: 'google',
@@ -361,7 +375,7 @@ function fakeHub(initial: HubMessage[] = []) {
       } catch { /* already closed */ }
     }
   };
-  return { server, messages, calls, add, opened, endStreams, bye };
+  return { server, messages, calls, add, opened, endStreams, bye, seat };
 }
 
 const until = async (check: () => boolean, ms = 8000) => {
@@ -393,8 +407,12 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     leaks.length = 0;
   });
 
-  async function start(overrides: Partial<GrokConfig> = {}, opts: { initial?: HubMessage[]; state?: unknown } = {}) {
-    const hub = fakeHub(opts.initial ?? [msg(1, 'david', null, 'already there')]);
+  async function start(
+    overrides: Partial<GrokConfig> = {},
+    opts: { initial?: HubMessage[]; state?: unknown; seatStops?: boolean; stoppedAtStart?: SeatStop } = {},
+  ) {
+    const hub = fakeHub(opts.initial ?? [msg(1, 'david', null, 'already there')], { seatStops: opts.seatStops });
+    if (opts.stoppedAtStart) hub.seat.stop = opts.stoppedAtStart;
     await new Promise<void>((resolve) => hub.server.listen(0, '127.0.0.1', () => resolve()));
     const port = (hub.server.address() as { port: number }).port;
     const dir = mkdtempSync(join(tmpdir(), 'grok-connector-'));
@@ -965,6 +983,153 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     expect(connector.snapshot().runsUsed).toBe(1);
     expect(hub.messages.filter((m) => m.sender === 'google')).toHaveLength(1);
     expect(kinds(logPath).some((e) => e.kind === 'info' && String(e.text).includes('hub has our reply'))).toBe(true);
+  });
+
+  // ── the stop switch per seat (roadmap card rm_8fab33e9f2e4764c, PR 312) ─────────────────────────
+
+  const STOP: SeatStop = { participant: 'google', stopped_by: 'david', stopped_at: '2026-12-03T08:00:00.000Z' };
+  const stopLines = (logPath: string, line: string) => kinds(logPath).filter((e) => e.kind === 'info' && e.text === line);
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('starts no run while its seat is stopped, logs that once, and does not replay the backlog after the start', async () => {
+    const { hub, connector, logPath } = await start({ quietMs: 40, seatStopRecheckMs: 150 }, { seatStops: true });
+    await until(() => connector.snapshot().agentUp);
+    hub.seat.stop = STOP;
+    hub.add({ sender: 'david', recipient: 'google', text: 'one', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().seatStop !== null);
+    hub.add({ sender: 'david', recipient: 'google', text: 'two', room: 'main', reply_to: null });
+    hub.add({ sender: 'grok', recipient: 'google', text: 'three', room: 'main', reply_to: null });
+    hub.add({ sender: 'referee', recipient: 'google', text: 'probe stopped', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().cursors.main === 5);
+    await pause(500);
+    expect(connector.snapshot().runsUsed).toBe(0);
+    expect(connector.snapshot().queued).toBe(0);
+    expect(hub.messages.some((m) => m.sender === 'google')).toBe(false);
+    expect(hub.calls.some((c) => c.method === 'GET' && c.path === '/api/seats/stops')).toBe(true);
+    // One line for the change, not one per message, though the hub was asked again meanwhile.
+    expect(stopLines(logPath, stoppedLine(STOP))).toHaveLength(1);
+    const dropped = kinds(logPath).filter((e) => e.kind === 'dropped').flatMap((e) => e.ids as number[]);
+    expect(dropped.sort()).toEqual([2, 3, 4, 5]);
+    // Once it knows, it tries no writes: no read tick, no pong, no flight or status.
+    const seen = hub.calls.length;
+    await pause(400);
+    expect(hub.calls.slice(seen).filter((c) => c.method !== 'GET')).toEqual([]);
+
+    // Started again: one line, the held-back read tick, and no run for what came meanwhile.
+    hub.seat.stop = null;
+    await until(() => connector.snapshot().seatStop === null);
+    await until(() => hub.calls.some((c) => c.path === '/api/read' && c.body.upTo === 5));
+    await pause(400);
+    expect(connector.snapshot().runsUsed).toBe(0);
+    expect(stopLines(logPath, STARTED_LINE)).toHaveLength(1);
+
+    // A message after the start runs as usual.
+    hub.add({ sender: 'david', recipient: 'google', text: 'after the start', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.reply_to === 6));
+    expect(connector.snapshot().runsUsed).toBe(1);
+    expect(stopLines(logPath, stoppedLine(STOP))).toHaveLength(1);
+  });
+
+  it('counts a 423 from any write as stopped, and then asks the hub only every recheck', async () => {
+    const { hub, connector, logPath } = await start({ quietMs: 40, seatStopRecheckMs: 60_000 }, { seatStops: true, stoppedAtStart: STOP });
+    // The first status write at start is refused with 423: that alone tells the seat it is stopped.
+    await until(() => connector.snapshot().seatStop !== null);
+    expect(connector.snapshot().seatStop).toEqual(STOP);
+    expect(hub.calls.some((c) => c.path === '/api/seats/stops')).toBe(false);
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'hello', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().cursors.main === 2);
+    await pause(400);
+    expect(connector.snapshot().runsUsed).toBe(0);
+    expect(hub.calls.some((c) => c.path === '/api/seats/stops')).toBe(false);
+    expect(stopLines(logPath, stoppedLine(STOP))).toHaveLength(1);
+  });
+
+  it('drops what was queued when it learns of the stop before the run', async () => {
+    const { hub, connector, logPath } = await start({ quietMs: 300, seatStopRecheckMs: 60_000 }, { seatStops: true });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'queued', room: 'main', reply_to: null });
+    await until(() => connector.snapshot().queued === 1);
+    hub.seat.stop = STOP;
+    await until(() => kinds(logPath).some((e) => e.kind === 'dropped'));
+    expect(connector.snapshot().queued).toBe(0);
+    expect(connector.snapshot().runsUsed).toBe(0);
+    hub.seat.stop = null;
+    await pause(300);
+    expect(connector.snapshot().runsUsed).toBe(0);
+  });
+
+  it('runs as before on a hub without the stop switch (404 means not stopped)', async () => {
+    const { hub, connector } = await start({ quietMs: 40 });
+    await until(() => connector.snapshot().agentUp);
+    hub.add({ sender: 'david', recipient: 'google', text: 'hello', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google'));
+    expect(hub.calls.some((c) => c.method === 'GET' && c.path === '/api/seats/stops')).toBe(true);
+    expect(connector.snapshot().seatStop).toBeNull();
+    expect(connector.snapshot().runsUsed).toBe(1);
+  });
+});
+
+describe('the seat stop, by itself', () => {
+  it('reports a change once, and asks again only while stopped and after the recheck time', () => {
+    const gate = new SeatStopGate(1000);
+    const stop: SeatStop = { participant: 'google', stopped_by: 'david', stopped_at: 't' };
+    expect(gate.due(0)).toBe(false);
+    expect(gate.set(null)).toBeNull();
+    expect(gate.set(stop)).toBe('stopped');
+    expect(gate.set(stop)).toBeNull();
+    gate.asked(5000);
+    expect(gate.due(5999)).toBe(false);
+    expect(gate.due(6000)).toBe(true);
+    expect(gate.set(null)).toBe('started');
+    expect(gate.set(null)).toBeNull();
+    expect(gate.due(99_999)).toBe(false);
+  });
+
+  it('reads a stop from the hub and names who stopped it', () => {
+    expect(stopFrom(null)).toBeNull();
+    expect(stopFrom('stopped')).toBeNull();
+    expect(stopFrom({ participant: 'google', stopped_by: 'david', stopped_at: '2026-12-03T08:00:00Z', extra: 1 }))
+      .toEqual({ participant: 'google', stopped_by: 'david', stopped_at: '2026-12-03T08:00:00Z' });
+    expect(stoppedLine({ participant: 'google', stopped_by: 'david', stopped_at: '08:00' })).toBe(
+      'seat stopped by david at 08:00: no runs, and messages are dropped until it is started again',
+    );
+    expect(stoppedLine({ participant: '', stopped_by: '', stopped_at: '' })).toBe(
+      'seat stopped: no runs, and messages are dropped until it is started again',
+    );
+  });
+
+  it('asks GET /api/seats/stops: a stop, null, 404 as not stopped, other failures unknown', async () => {
+    let answer: { status: number; body: unknown } = { status: 200, body: { me: 'google', stopped: null, stops: [] } };
+    const server = createServer((req, res) => {
+      res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const client = new HubClient(`http://127.0.0.1:${(server.address() as { port: number }).port}`, TOKEN);
+      const told: SeatStop[] = [];
+      client.onStopped = (stop) => told.push(stop);
+      expect(await client.ownStop()).toEqual({ known: true, stop: null });
+      const stop: SeatStop = { participant: 'google', stopped_by: 'david', stopped_at: 't' };
+      answer = { status: 200, body: { me: 'google', stopped: stop, stops: [stop] } };
+      expect(await client.ownStop()).toEqual({ known: true, stop });
+      answer = { status: 404, body: { error: 'not found' } };
+      expect(await client.ownStop()).toEqual({ known: true, stop: null });
+      answer = { status: 500, body: { error: 'down' } };
+      expect(await client.ownStop()).toEqual({ known: false, status: 500 });
+      expect(told).toEqual([]);
+      // A write refused with 423 tells the seat, with the hub's stop or an empty one.
+      answer = { status: 423, body: { error: 'Stopped', stopped: stop } };
+      expect((await client.postMessage('hi', {})).status).toBe(423);
+      answer = { status: 423, body: { error: 'Stopped' } };
+      await client.read(3, 'main');
+      // A 423 on a read is not a stop answer.
+      await client.call('GET', '/api/messages');
+      expect(told).toEqual([stop, { participant: '', stopped_by: '', stopped_at: '' }]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
 
