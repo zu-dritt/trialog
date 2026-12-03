@@ -216,6 +216,34 @@ export function versionLine(version: ConsoleVersion | null | undefined): string 
   return version.name ? `<b>${esc(version.name)}</b> · ${esc(subject)} · ${sha}` : `Version: ${sha} · ${esc(subject)}`;
 }
 
+/**
+ * Keeps the newest line in view, also while text streams into a line that is already there.
+ * Scrolling up pauses it and shows the «Newest» button; scrolling back to the end, pressing the
+ * button or coming back to the tab follows again. Only a move up pauses: when the page grows under
+ * the view (a reflow, a window that changes width) it goes to the end again. Plain browser script:
+ * the page carries it as it is, and the tests run this same text.
+ */
+export const FOLLOW_SCRIPT = `function follower(win, doc, button){
+  const SLACK = 80;
+  let following = true;
+  let lastY = 0;
+  const gap = () => doc.documentElement.scrollHeight - win.innerHeight - win.scrollY;
+  const toEnd = () => { win.scrollTo(0, doc.documentElement.scrollHeight); lastY = win.scrollY; };
+  const set = (on) => { following = on; button.hidden = on; };
+  const resume = () => { set(true); toEnd(); };
+  win.addEventListener('scroll', () => {
+    const up = win.scrollY < lastY;
+    if (gap() <= SLACK) set(true);
+    else if (up) set(false);
+    else if (following) toEnd();
+    lastY = win.scrollY;
+  });
+  win.addEventListener('resize', () => { if (following) toEnd(); });
+  doc.addEventListener('visibilitychange', () => { if (!doc.hidden) resume(); });
+  button.addEventListener('click', resume);
+  return { added: () => { if (following) toEnd(); }, following: () => following };
+}`;
+
 /** The page, with the links and the version line filled in. The rest of it is static. */
 export function consolePage(look: ConsoleLook = {}): string {
   const version = versionLine(look.version);
@@ -245,6 +273,8 @@ input{flex:1;min-width:0;font:inherit;padding:6px 10px;border:1px solid ${c.line
 input:focus{outline:none;border-color:${c.accent}}
 form button{margin:0;font-size:14px;padding:6px 14px}
 button.stop{color:${c.bad}}button.stop:hover{border-color:${c.bad}}
+#newest{position:fixed;right:24px;bottom:72px;z-index:1;margin:0;font-size:14px;padding:6px 14px;border-color:${c.accent}}
+#newest[hidden]{display:none}
 </style></head>
 <body>
 <header>
@@ -256,6 +286,7 @@ button.stop{color:${c.bad}}button.stop:hover{border-color:${c.bad}}
   ${version ? `<p class="sub" id="ver">${version}</p>` : ''}
 </header>
 <div id="log"></div>
+<button type="button" id="newest" hidden>↓ Newest</button>
 <form id="f">
   <input id="say" aria-label="Check in" placeholder="Check in (goes to the agent, not the hub; costs a run)" autocomplete="off">
   <button type="submit">Send</button>
@@ -265,10 +296,13 @@ button.stop{color:${c.bad}}button.stop:hover{border-color:${c.bad}}
 const key = new URLSearchParams(location.search).get('k') || '';
 const log = document.getElementById('log');
 let last = null;
+${FOLLOW_SCRIPT}
+const follow = follower(window, document, document.getElementById('newest'));
 function add(e){
   const time = new Date(e.at).toLocaleTimeString('de-CH', { hour12: false });
   if ((e.type === 'text' || e.type === 'thought') && last && last.dataset.type === e.type) {
     last.querySelector('.b').textContent += e.text;
+    follow.added();
     return;
   }
   const row = document.createElement('div');
@@ -283,7 +317,7 @@ function add(e){
   row.append(at, body);
   log.appendChild(row);
   last = row;
-  if (innerHeight + scrollY > document.body.scrollHeight - 240) scrollTo(0, document.body.scrollHeight);
+  follow.added();
 }
 async function live(){
   const res = await fetch('/events', { headers: { 'X-Console-Key': key } });
