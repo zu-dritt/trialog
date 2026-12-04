@@ -1,5 +1,8 @@
 import { authenticate, error, json, safe } from '../../../../../lib/http';
+import { workshopRoom } from '../../../../../lib/guard';
+import { sandboxChecksOn, sandboxChecksText, type PrSandboxCheck } from '../../../../../lib/pr-checks';
 import { PR_IMAGES_MAX, PrReviewError, cleanRepoPath, prFileAtHead, prFileText, prImage, prReview, prReviewText } from '../../../../../lib/pr-review';
+import { getStore } from '../../../../../lib/store';
 import { repoOf } from '../../../../links';
 
 export const dynamic = 'force-dynamic';
@@ -11,7 +14,9 @@ export const runtime = 'nodejs';
 // file at the PR's head. GET /api/pr/<n>/review?image=2 → the second picture of the review's «Images»
 // list, as the image itself (hub #2979): fetched by the hub from this repository's pr-media branch or
 // a GitHub attachment only, PNG, JPEG or WebP, at most 2 MB. Read-only, for this hub's TRIALOG_REPO
-// only (lib/pr-review.ts).
+// only (lib/pr-review.ts). Without path or image the answer also names the pull request's earlier
+// sandbox checks (run_check), from the hub's own lines in Workshop (lib/pr-checks.ts); when they
+// cannot be read, the review still comes.
 export const GET = safe(async (request: Request, { params }: { params: Promise<{ n: string }> }) => {
   const [, denied] = authenticate(request);
   if (denied) return denied;
@@ -43,7 +48,14 @@ export const GET = safe(async (request: Request, { params }: { params: Promise<{
     const review = await prReview(repo, Number(n));
     if (!review) return error(404, 'No such pull request.');
     const { diff: _diff, ...rest } = review;
-    return json({ review: rest, text: prReviewText(review) });
+    let checks: PrSandboxCheck[] | null = null;
+    try {
+      checks = await sandboxChecksOn(await getStore(), workshopRoom(), Number(n));
+    } catch (e) {
+      console.error(`[trialog] pull_request ${n}: the sandbox checks could not be read:`, e instanceof Error ? e.message : String(e));
+    }
+    const checksText = checks ? sandboxChecksText(checks) : 'Sandbox checks (run_check): the hub could not read them just now.';
+    return json({ review: rest, sandbox_checks: checks, text: prReviewText(review, checksText) });
   } catch (e) {
     if (e instanceof PrReviewError) return error(e.status, e.message);
     throw e;

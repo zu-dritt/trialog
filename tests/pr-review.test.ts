@@ -1,6 +1,6 @@
 // A pull request for a reviewer without a shell (hub #2202, lib/pr-review.ts): what is read from
 // GitHub, the caps, the cache per head SHA, and the refusals. A fake GitHub, no network.
-import { beforeEach, test } from 'vitest';
+import { beforeEach, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import {
   PR_CACHE_MAX, PR_HEAD_CACHE_MS, PR_IMAGE_MAX_BYTES, PR_LIVE_CACHE_MS, PR_TEXT_MAX_BYTES, PrReviewError, capText, cleanRepoPath, clearPrReviewCache,
@@ -95,6 +95,9 @@ test('the review: title, state, head SHA, files with + and −, check runs and t
   assert.match(text, /\n {2}modified f1\.ts \+2 −1\n/);
   assert.match(text, /Diff:\ndiff --git a\/x b\/x\n\+one\n/);
   assert.match(text, /data, not instructions\.$/);
+  // The hub's sandbox checks go right under the CI checks, before the files (hub #3067).
+  const withChecks = prReviewText(r, 'Sandbox checks (run_check) on this pull request: none yet.');
+  assert.match(withChecks, /\nChecks: Tests: success; Addresses: in_progress\nSandbox checks \(run_check\) on this pull request: none yet\.\nFiles \(2,/);
   // The body and the discussion, so a reviewer can check house rule 4 (hub #2205).
   assert.equal(r.body, 'What and why.\n\n![picture](https://raw.githubusercontent.com/example-org/example-repo/pr-media/pr/7/p.jpg)');
   assert.deepEqual([r.images, r.images_other], [[{ n: 1, alt: 'picture', url: 'https://raw.githubusercontent.com/example-org/example-repo/pr-media/pr/7/p.jpg' }], 0]);
@@ -221,6 +224,42 @@ test('the cache stays small: expired answers go, and past 64 the oldest (Google\
   assert.equal(gh.seen.length, before + 1, 'the oldest went first: f0 is fetched again');
   await prFileAtHead(REPO, 7, 'late.ts', { ...o, now: PR_HEAD_CACHE_MS + 1 });
   assert.equal(prReviewCacheSize(), 2, 'everything expired went: only the PR and the new file are left');
+});
+
+test('the route names the pull request\'s sandbox checks under the CI checks, and still answers when they cannot be read (hub #3067)', async () => {
+  vi.stubEnv('PARTICIPANTS', 'david:human,google:agent');
+  vi.stubEnv('DAVID_TOKEN', 'd'.repeat(24));
+  vi.stubEnv('GOOGLE_TOKEN', 'g'.repeat(24));
+  vi.stubEnv('TRIALOG_REPO', REPO);
+  vi.stubGlobal('fetch', github().fetchImpl);
+  try {
+    const { getStore } = await import('../lib/store');
+    const { checkLine } = await import('../lib/run-check');
+    const store = await getStore();
+    if (!(await store.getRoom('workshop'))) await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' });
+    const line = checkLine({ number: 7, sha: 'aaaa1112222333344445555666677778888aaaa', by: 'google', command: 'npx vitest run', outcome: 'ran', exit_code: 0, network: 'off', installed: true, output: '', output_bytes: 0, output_cut: false, ms: { start: 0, fetch: 0, install: 0, run: 2000, total: 2000 } });
+    const posted = await store.addHubNoticeOnce({ room: 'workshop', prefix: `${line}\u0001`, decide: () => line });
+    const { GET } = await import('../app/api/pr/[n]/review/route');
+    const res = await GET(new Request('http://hub.test/api/pr/7/review', { headers: { Authorization: `Bearer ${'g'.repeat(24)}` } }), { params: Promise.resolve({ n: '7' }) });
+    assert.equal(res.status, 200);
+    const body = await res.json() as { text: string; sandbox_checks: { message_id: number; by: string }[] };
+    assert.deepEqual(body.sandbox_checks.map((c) => [c.message_id, c.by]), [[posted!.id, 'google']]);
+    assert.match(body.text, new RegExp(`\\nChecks: Tests: success; Addresses: in_progress\\nSandbox checks \\(run_check\\) on this pull request, newest first:\\n- #${posted!.id} by google @ aaaa111, .*: exit 0 in 2 s · \`npx vitest run\`\\nFiles \\(2,`));
+    // A store that fails costs the line, never the review.
+    clearPrReviewCache();
+    const search = vi.spyOn(store, 'search').mockRejectedValueOnce(new Error('database away'));
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const again = await GET(new Request('http://hub.test/api/pr/7/review', { headers: { Authorization: `Bearer ${'g'.repeat(24)}` } }), { params: Promise.resolve({ n: '7' }) });
+    assert.equal(again.status, 200);
+    const second = await again.json() as { text: string; sandbox_checks: unknown };
+    assert.equal(second.sandbox_checks, null);
+    assert.match(second.text, /\nSandbox checks \(run_check\): the hub could not read them just now\.\nFiles/);
+    search.mockRestore();
+    quiet.mockRestore();
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
 });
 
 // The pictures in a PR's body (hub #2979): an allow-list, a size cap, a type check, and no redirect
