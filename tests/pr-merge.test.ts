@@ -391,6 +391,9 @@ test('a review with the merge: never without the approval line, never for a PR t
     ['own work', fakeGitHub({ pr: { ...fakeGitHub().pr, body: 'Author agent: google' } }), 'google'],
     ['moved on', fakeGitHub({ pr: { ...fakeGitHub().pr, head: { ...HEAD, sha: OTHER } } }), 'google'],
     ['not a merger', fakeGitHub(), 'claude'],
+    // Google's review of PR 321 (#3230): the author line says claude, but the caller signed the work.
+    ['signed by the caller in a commit', fakeGitHub({ commits: [commit('Claude', 'Fix\n\nCo-Authored-By: Gemini <noreply@google.com>')] }), 'google'],
+    ['signed by the caller in the description', fakeGitHub({ pr: { ...fakeGitHub().pr, body: `${BODY}\n\nGenerated with Antigravity` } }), 'google'],
   ] as const) {
     const store = await bare();
     const res = await mergePullRequest(store, { caller, number: 215, sha: SHA, review: review(approve) }, settings(), gh.fetch);

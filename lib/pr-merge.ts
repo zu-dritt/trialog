@@ -369,6 +369,11 @@ export async function mergePullRequest(store: Store, req: MergeRequest, settings
   if (author === caller.toLowerCase()) return refuse(403, `PR ${n} names you as its author (${AUTHOR_MARKER} ${author}). A reviewer never merges its own work: another reviewer or the human orchestrator merges it.`);
   const head = String(pr.head?.sha ?? '').toLowerCase();
   if (head !== sha) return refuse(409, `PR ${n} is now at ${short(head) || 'an unknown commit'}, not at ${short(sha)}, which you approved. Review the new commits first.`);
+  // Before any review is posted: work the caller signed itself never gets its approval (Google, hub #3230).
+  const commits = await prCommits(gh, n, Number(pr.commits ?? 0));
+  if ('error' in commits) return commits.error;
+  const signed = signedBy(caller, pr.body, commits);
+  if (signed) return refuse(403, `PR ${n} looks like your own work: ${signed}. The «${AUTHOR_MARKER}» line is declared, not proven, so the hub refuses; another reviewer or the human orchestrator merges it.`);
   if (req.review) {
     if (verdictIn(req.review.text, n, sha) !== true) {
       return refuse(400, `«review» must end its verdicts with the line «Approved PR ${n} @ ${sha}» (the full commit). Nothing was posted.`);
@@ -407,11 +412,6 @@ async function mergeApproved(store: Store, req: MergeRequest, settings: MergeSet
     const shown = touched.slice(0, 5).join(', ') + (touched.length > 5 ? ` and ${touched.length - 5} more` : '');
     return refuse(403, `PR ${n} changes files that stay with Grok and the human orchestrator (${shown}). Ask them to merge it.`);
   }
-
-  const commits = await prCommits(gh, n, Number(pr.commits ?? 0));
-  if ('error' in commits) return commits.error;
-  const signed = signedBy(caller, pr.body, commits);
-  if (signed) return refuse(403, `PR ${n} looks like your own work: ${signed}. The «${AUTHOR_MARKER}» line is declared, not proven, so the hub refuses; another reviewer or the human orchestrator merges it.`);
 
   const runs = await checkRuns(gh, n, sha);
   if ('error' in runs) return runs.error;
