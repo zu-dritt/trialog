@@ -9,6 +9,19 @@
 // a decision card, merging a pull request the seat approved, and run_check: a command on a pull
 // request's head in the hub's cloud sandbox (lib/run-check.ts), never on this machine. Nothing beyond
 // the hub's own tools is ever allowed this way, and a shell on this machine stays refused.
+//
+// Where a seat may look (playground #2963, #2967, #2970): with the seat's place given, a read or a
+// search reaches only the checkout, plus two kinds of file agy itself writes under the seat's home:
+// the hub's tool schemas (~/.gemini/antigravity-cli/mcp/trialog/*.json) and the spill files of large
+// tool answers (~/.gemini/antigravity-cli/brain/*/.system_generated/steps/*/output.txt). Everything
+// else is refused, above all agy's own config (~/.gemini/config/, mcp_config.json), which holds the
+// seat's hub token. The path comes from the request (rawInput, ACP locations), not only its title:
+// every string in them that looks like a path, under any key and at any depth, and it is checked after
+// symlinks are followed. A search that names no path at all is refused. Grok's second read of PR 320.
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
 
 /** The hub's MCP tool names, in the order the server lists them. */
@@ -71,8 +84,171 @@ export interface PermissionRequest {
     kind?: string;
     /** agy's MCP call: ServerName, ToolName, and the tool's arguments. A shell call has neither name. */
     rawInput?: unknown;
+    /** ACP: the files the call touches. */
+    locations?: unknown;
   };
   options?: PermissionOption[];
+}
+
+/** Where a seat runs: its checkout (the agent's working folder) and its user's home. */
+export interface SeatPlace {
+  checkout: string;
+  home: string;
+}
+
+/** The place of a seat whose agent runs in `checkout`, as the user this process runs as. */
+export function seatPlace(checkout: string, home: string = homedir()): SeatPlace {
+  return { checkout, home };
+}
+
+/** Kinds that look at files by path: a read and a search. A fetch is a web address, think has none. */
+const LOOKS_AT_FILES = new Set(['read', 'search']);
+/** Argument names that hold a path, relative ones too: Path, AbsolutePath, FilePath, SearchPath, DirectoryPath, Uri… */
+const PATH_KEY = /path|file|dir|folder|uri|cwd|target|root|location|source|include/i;
+/** Arguments that hold what is searched for, not where: «/api/pr» there is text. */
+const TEXT_KEY = /^(?:query|regex|search_?(?:term|text)|text|content)$/i;
+/** Under any other key, a string is a path when it starts with /, ~ or file:, or climbs up. */
+const LOOKS_LIKE_PATH = /^(?:\/|~|file:)|(?:^|[\\/])\.\.(?:[\\/]|$)/i;
+/** How deep rawInput and locations are read; anything deeper is refused. */
+const MAX_DEPTH = 8;
+/**
+ * In a read's title: a token that is an absolute path, starts with ~ (any ~, so «~seat/…» is caught
+ * and refused), is a file URI in any case, or climbs up. A bare «file:» is a word, not a URI:
+ * «Read file: lib/store.ts» names lib/store.ts (Google's re-read of PR 320, #3195).
+ */
+const TITLE_PATH = /(?:^|[\s"'`(=:,;])((?:file:(?=[^\s"'`),;])|~|\/)[^\s"'`),;]*|[^\s"'`(),;]*\.\.\/[^\s"'`),;]*)/gi;
+
+/**
+ * A secret file by its path, wherever it is: env files, keys, and the seat's own token files. Narrower
+ * than SECRET, which goes by the title: a path such as app/token.tsx is code, not a token.
+ */
+const SECRET_FILE = new RegExp([
+  String.raw`(?:^|/)\.env(?:\.[^/]*)?$`,
+  String.raw`\.(?:pem|p8|p12|key)$`,
+  String.raw`(?:^|/)\.ssh/`,
+  String.raw`(?:^|/)id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?$`,
+  String.raw`(?:^|/)\.(?:npmrc|netrc|git-credentials)$`,
+  String.raw`(?:^|/)\.git/config$`,
+  String.raw`(?:^|/)hub-token$`,
+  String.raw`(?:^|/)\.trialog-tokens(?:/|$)`,
+].join('|'), 'i');
+
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Every path a request names, and whether it was too deep to read whole. In rawInput and ACP locations,
+ * at any depth up to MAX_DEPTH: every string under a path-like key, and every other string that looks
+ * like a path (TEXT_KEY aside); a string holding JSON is read as JSON. For a read, also its title.
+ */
+function namedPaths(req: PermissionRequest, kind: string): { paths: string[]; tooDeep: boolean } {
+  const paths: string[] = [];
+  let tooDeep = false;
+  const walk = (value: unknown, key: string, depth: number): void => {
+    if (depth > MAX_DEPTH) {
+      tooDeep = true;
+      return;
+    }
+    if (typeof value === 'string') {
+      const text = value.trim();
+      if (!text) return;
+      if (/^[[{]/.test(text)) {
+        try {
+          walk(JSON.parse(text), key, depth + 1);
+          return;
+        } catch {
+          /* not JSON: a string like any other */
+        }
+      }
+      if (TEXT_KEY.test(key)) return;
+      if (PATH_KEY.test(key) || LOOKS_LIKE_PATH.test(text)) paths.push(text);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    // A list keeps its key: { Paths: [['/etc/passwd']] } is a list of paths.
+    if (Array.isArray(value)) for (const item of value) walk(item, key, depth + 1);
+    else for (const [inner, item] of Object.entries(value)) walk(item, PATH_KEY.test(key) && !PATH_KEY.test(inner) ? key : inner, depth + 1);
+  };
+  walk(req.toolCall?.rawInput, '', 0);
+  walk(req.toolCall?.locations, 'locations', 0);
+  if (kind === 'read') for (const match of (req.toolCall?.title ?? '').matchAll(TITLE_PATH)) paths.push(match[1]);
+  return { paths, tooDeep };
+}
+
+/**
+ * The path with its symlinks followed, as far as it exists; the part that does not exist yet stays as
+ * written. A symlink committed into the checkout that points out of it is out of it. Throws on anything
+ * but a missing file, which refuses the path.
+ */
+function real(path: string): string {
+  const rest: string[] = [];
+  let head = path;
+  for (;;) {
+    try {
+      return join(realpathSync.native(head), ...rest);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
+    const parent = dirname(head);
+    if (parent === head) throw new Error('no part of the path exists');
+    rest.unshift(basename(head));
+    head = parent;
+  }
+}
+
+/**
+ * A path as the agent would open it: ~ is the home, a relative path starts in the checkout. null when
+ * it cannot be placed for sure, which refuses it: a file: URI (in any case) that is malformed or names
+ * another host, and a ~ other than «~» or «~/» (another user's home, «~seat/…»). Google's review of PR 320.
+ */
+function placed(raw: string, place: SeatPlace): string | null {
+  let path = raw;
+  if (/^file:/i.test(path)) {
+    try {
+      const url = new URL(path);
+      if (url.hostname !== '' && url.hostname.toLowerCase() !== 'localhost') return null;
+      url.hostname = '';
+      path = fileURLToPath(url);
+    } catch {
+      return null;
+    }
+  }
+  if (path.startsWith('~')) {
+    if (path !== '~' && !path.startsWith('~/')) return null;
+    path = place.home + path.slice(1);
+  }
+  return isAbsolute(path) ? resolve(path) : resolve(place.checkout, path);
+}
+
+/** True when a read or search may look at this path: inside the checkout, or one of agy's two files, and no secret file. */
+export function mayLookAt(raw: string, place: SeatPlace): boolean {
+  let path: string | null;
+  try {
+    path = placed(raw, place);
+  } catch {
+    // Fail closed: the worker answers permission requests with no try around it.
+    return false;
+  }
+  if (path === null || SECRET_FILE.test(path)) return false;
+  let target: string;
+  let checkout: string;
+  let agyDir: string;
+  try {
+    // Lexically first, then where the symlinks lead: both must pass.
+    target = real(path);
+    checkout = real(resolve(place.checkout));
+    agyDir = real(resolve(place.home, '.gemini/antigravity-cli'));
+  } catch {
+    return false;
+  }
+  if (SECRET_FILE.test(target)) return false;
+  const inside = (p: string, dir: string) => p === dir || p.startsWith(dir + sep);
+  if (inside(path, resolve(place.checkout)) && inside(target, checkout)) return true;
+  const agyFile = (p: string, dir: string) => {
+    const agy = escapeRe(dir);
+    return new RegExp(`^${agy}/mcp/trialog/[^/]+\\.json$`).test(p)
+      || new RegExp(`^${agy}/brain/[^/]+/\\.system_generated/steps/[^/]+/output\\.txt$`).test(p);
+  };
+  return agyFile(path, resolve(place.home, '.gemini/antigravity-cli')) && agyFile(target, agyDir);
 }
 
 function canonical(matched: string): string | null {
@@ -141,8 +317,9 @@ function pick(options: readonly PermissionOption[], preferred: readonly string[]
  * A hub tool is allowed by its exact name when the kind is empty or `other`.
  * Kind execute is refused, except the hub tools in READ_ONLY_HUB_TOOLS and SEAT_WRITE_HUB_TOOLS.
  * Edit, delete and move are refused. A look never takes allow_always.
+ * With the seat's place, a read or search that names a path outside it (mayLookAt) is refused.
  */
-export function permit(req: PermissionRequest): string | null {
+export function permit(req: PermissionRequest, place?: SeatPlace): string | null {
   const options = req.options ?? [];
   const kind = (req.toolCall?.kind ?? '').trim().toLowerCase();
   const title = req.toolCall?.title ?? '';
@@ -154,6 +331,12 @@ export function permit(req: PermissionRequest): string | null {
   }
   if (LOOK.has(kind)) {
     if (SECRET.test(title)) return reject();
+    if (place && LOOKS_AT_FILES.has(kind)) {
+      const named = namedPaths(req, kind);
+      if (named.tooDeep || named.paths.some((path) => !mayLookAt(path, place))) return reject();
+      // A search that names no folder: where it would look is unknown, so it is refused (Grok, PR 320).
+      if (kind === 'search' && named.paths.length === 0) return reject();
+    }
     return choose(['allow_once']) ?? reject();
   }
   if (kind === '' || kind === 'other') {

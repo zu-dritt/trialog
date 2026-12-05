@@ -1,5 +1,8 @@
 // One permission contract for both seats, and the parent message a reply turn must carry.
-import { describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
 import { promptFor as bridgePrompt } from '../bridge/core.ts';
 import { defaultPolicy } from '../bridge/acp.ts';
 import { permit as grokPermit, promptFor as grokPrompt, type HubMessage } from '../connectors/grok/decide.ts';
@@ -11,10 +14,12 @@ import {
   SEAT_WRITE_HUB_TOOLS,
   hubToolName,
   loadReplyParents,
+  mayLookAt,
   messageByIdPath,
   permit,
   replyParentFromList,
   replySuffix,
+  seatPlace,
   type PermissionRequest,
   type ReplyParent,
 } from '../lib/hub-permit.ts';
@@ -151,6 +156,198 @@ describe('the shared seat contract', () => {
     expect(permit(ask('notes.md', 'read'))).toBe('y');
     expect(hubToolName('trialog/send_message')).toBe('send_message');
     expect(hubToolName('notebook/post')).toBeNull();
+  });
+});
+
+describe('where a seat may look (playground #2963, #2967, #2970)', () => {
+  const place = seatPlace('/Users/seat/trialog-google', '/Users/seat');
+  const read = (title: string, rawInput?: unknown, locations?: unknown, kind = 'read'): PermissionRequest => ({
+    toolCall: { title, kind, ...(rawInput === undefined ? {} : { rawInput }), ...(locations === undefined ? {} : { locations }) },
+    options: once,
+  });
+  const agy = '/Users/seat/.gemini/antigravity-cli';
+
+  it('allows the checkout, by relative or absolute path, from rawInput, ACP locations or the title', () => {
+    expect(permit(read('Read lib/store.ts', { AbsolutePath: '/Users/seat/trialog-google/lib/store.ts' }), place)).toBe('y');
+    expect(permit(read('Read', { Path: 'reviews/3120.diff' }), place)).toBe('y');
+    expect(permit(read('Read', undefined, [{ path: '/Users/seat/trialog-google/app/page.tsx', line: 3 }]), place)).toBe('y');
+    expect(permit(read('/Users/seat/trialog-google/package.json'), place)).toBe('y');
+    expect(permit(read('Search', { SearchPath: '.', Query: 'a/b /api/pr' }, undefined, 'search'), place)).toBe('y');
+    expect(permit(read('notes.md'), place)).toBe('y');
+  });
+
+  it('allows agy\'s two files: the hub\'s tool schemas and the spill files of large answers (Google, #2967)', () => {
+    expect(permit(read('Read', { AbsolutePath: `${agy}/mcp/trialog/run_check.json` }), place)).toBe('y');
+    expect(permit(read('Read', { AbsolutePath: '~/.gemini/antigravity-cli/mcp/trialog/pull_request.json' }), place)).toBe('y');
+    expect(permit(read('Read', { AbsolutePath: `${agy}/brain/5f1c/.system_generated/steps/12/output.txt` }), place)).toBe('y');
+    expect(permit(read(`Read file://${agy}/brain/5f1c/.system_generated/steps/12/output.txt`), place)).toBe('y');
+  });
+
+  it('refuses agy\'s config, the home, other users, climbing out, and anything else outside', () => {
+    for (const path of [
+      '/Users/seat/.gemini/config/mcp_config.json',
+      '~/.gemini/config/mcp_config.json',
+      `${agy}/mcp/other-server/tool.json`,
+      `${agy}/mcp/trialog/../../config/mcp_config.json`,
+      `${agy}/brain/5f1c/.system_generated/steps/12/other.txt`,
+      `${agy}/brain/5f1c/notes.txt`,
+      '/Users/seat/.trialog-tokens/google',
+      '/Users/seat/trialog-google-old/lib/a.ts',
+      '/Users/other/trialog/lib/a.ts',
+      '../.zsh_history',
+      'lib/../../.ssh/config',
+      '/etc/hosts',
+      '~',
+    ]) {
+      expect(mayLookAt(path, place), path).toBe(false);
+      expect(permit(read('Read', { AbsolutePath: path }), place), `rawInput ${path}`).toBe('n');
+      expect(permit(read('Read', undefined, [{ path }]), place), `locations ${path}`).toBe('n');
+      expect(permit(read('Search', { DirectoryPath: path }, undefined, 'search'), place), `search ${path}`).toBe('n');
+    }
+    // By the title alone, and when one of several paths is outside.
+    expect(permit(read('Read /Users/seat/.gemini/config/mcp_config.json'), place)).toBe('n');
+    expect(permit(read('Read ../hub.env'), place)).toBe('n');
+    expect(permit(read('Read', { Paths: ['lib/a.ts', '/etc/passwd'] }), place)).toBe('n');
+    expect(permit(read('Read', { Arguments: { FilePath: '/etc/passwd' } }), place)).toBe('n');
+  });
+
+  it('a file: URI in any case, with a host, or malformed is refused, never thrown (Google\'s review of PR 320, #3188)', () => {
+    for (const path of [
+      'file://localhost/Users/seat/.gemini/config/mcp_config.json',
+      'FILE:///Users/seat/.gemini/config/mcp_config.json',
+      'File:///etc/passwd',
+      'file://evil.example/Users/seat/trialog-google/lib/a.ts',
+      'file:///Users/seat/100%real',
+      'file:///Users/seat/trialog-google/%E0%A4%A',
+      'file:',
+      'file://',
+    ]) {
+      expect(() => mayLookAt(path, place), path).not.toThrow();
+      expect(mayLookAt(path, place), path).toBe(false);
+      expect(permit(read('Read', { AbsolutePath: path }), place), `rawInput ${path}`).toBe('n');
+    }
+    expect(permit(read('Read FILE:///etc/passwd'), place)).toBe('n');
+    // A bare «file:» in a title is a word: the path after it counts (#3195).
+    expect(permit(read('Read file: lib/store.ts', { Path: 'lib/store.ts' }), place)).toBe('y');
+    expect(permit(read('Read File: lib/store.ts'), place)).toBe('y');
+    expect(permit(read('Read file: /etc/passwd'), place)).toBe('n');
+    expect(permit(read('Read file:/etc/passwd'), place)).toBe('n');
+    expect(permit(read('Read file://localhost/etc/passwd'), place)).toBe('n');
+    // The checkout and agy's files by a proper file URI still work, with or without localhost.
+    expect(mayLookAt('file:///Users/seat/trialog-google/lib/a.ts', place)).toBe(true);
+    expect(mayLookAt('FILE://localhost/Users/seat/trialog-google/lib/a.ts', place)).toBe(true);
+    expect(mayLookAt('file:///Users/seat/trialog-google/a%20b.ts', place)).toBe(true);
+    expect(mayLookAt('file:///Users/seat/.gemini/antigravity-cli/mcp/trialog/roadmap.json', place)).toBe(true);
+  });
+
+  it('a ~ other than «~» or «~/» and paths in lists of objects are refused (Google\'s nits on PR 320)', () => {
+    for (const path of ['~seat/.gemini/config/mcp_config.json', '~root/.ssh/id_ed25519', '~seat']) {
+      expect(mayLookAt(path, place), path).toBe(false);
+      expect(permit(read('Read', { Path: path }), place), path).toBe('n');
+    }
+    expect(permit(read('Read ~seat/.gemini/config/mcp_config.json'), place)).toBe('n');
+    expect(permit(read('Read', { files: [{ path: '/etc/passwd' }] }), place)).toBe('n');
+    expect(permit(read('Read', { Arguments: { items: [{ FilePath: 'lib/a.ts' }, { FilePath: '/etc/passwd' }] } }), place)).toBe('n');
+    expect(permit(read('Read', { files: [{ path: 'lib/a.ts' }] }), place)).toBe('y');
+  });
+
+  it('a web fetch and thinking name no file, and without a place (Claude\'s bridge) nothing changes', () => {
+    expect(permit(read('https://example.com/a', undefined, undefined, 'fetch'), place)).toBe('y');
+    expect(permit(read('Thinking', undefined, undefined, 'think'), place)).toBe('y');
+    expect(permit(read('Read', { AbsolutePath: '/etc/hosts' }))).toBe('y');
+    // Secrets by title stay refused either way.
+    expect(permit(read('Read lib/a.ts', { AbsolutePath: '/Users/seat/trialog-google/.env' }), place)).toBe('n');
+    for (const path of ['.env', '.env.local', 'hub-token', 'certs/a.pem', 'AuthKey_X.p8']) expect(permit(read('Read', { Path: path }), place), path).toBe('n');
+    // Code that only has «token» in its name is still code (app/token.tsx, tests/token-form.test.tsx).
+    for (const path of ['app/token.tsx', 'tests/token-form.test.tsx', 'lib/environment.ts']) expect(permit(read('Read', { Path: path }), place), path).toBe('y');
+  });
+});
+
+describe('Grok\'s second read of PR 320 (#3211): any key, any depth, symlinks, a search with no path', () => {
+  const place = seatPlace('/Users/d/repo', '/Users/d');
+  const ask2 = (kind: string, rawInput?: unknown, locations?: unknown, title = 'x'): PermissionRequest => ({
+    toolCall: { title, kind, ...(rawInput === undefined ? {} : { rawInput }), ...(locations === undefined ? {} : { locations }) },
+    options: once,
+  });
+  const config = '/Users/d/.gemini/config/mcp_config.json';
+
+  it('refuses a path under any key, nested or as JSON in a string', () => {
+    for (const rawInput of [
+      { Source: config }, { Root: '/Users/d' }, { Location: config }, { Where: config }, { Input: config }, { from: config },
+      { Pattern: '/Users/d/.gemini/config/*' }, { Include: '/Users/d/.gemini/config/*.json' },
+      { Args: '{"Path":"/etc/passwd"}' }, { Args: '[["/etc/passwd"]]' },
+      { Paths: [['/etc/passwd']] }, { Path: { value: '/etc/passwd' } },
+      { a: { b: { c: { d: { e: '/etc/passwd' } } } } },
+      { Whatever: '~/.gemini/config/mcp_config.json' }, { Whatever: 'lib/../../.zsh_history' }, { Whatever: 'FILE:///etc/passwd' },
+    ]) {
+      expect(permit(ask2('read', rawInput), place), JSON.stringify(rawInput)).toBe('n');
+      expect(permit(ask2('search', { ...rawInput, SearchPath: '.' }), place), `search ${JSON.stringify(rawInput)}`).toBe('n');
+    }
+    expect(permit(ask2('read', undefined, [{ file: { path: config } }]), place)).toBe('n');
+    expect(permit(ask2('read', undefined, [config]), place)).toBe('n');
+  });
+
+  it('fails closed past the depth limit, and keeps text that is searched for', () => {
+    let deep: unknown = 'lib/a.ts';
+    for (let i = 0; i < 12; i += 1) deep = { Path: deep };
+    expect(permit(ask2('read', deep), place)).toBe('n');
+    expect(permit(ask2('read', { a: { b: { Path: 'lib/a.ts' } } }), place)).toBe('y');
+    // What a search looks for is text, not a place: «/api/pr» in Query is fine.
+    expect(permit(ask2('search', { SearchPath: 'app', Query: '/api/pr', Includes: ['*.ts'] }), place)).toBe('y');
+    expect(permit(ask2('search', { SearchPath: 'app', Query: '/etc/passwd' }), place)).toBe('y');
+    expect(permit(ask2('read', { Path: 'lib/a.ts', StartLine: 10, Note: 'see app/page.tsx' }), place)).toBe('y');
+  });
+
+  it('refuses a search that names no folder, but not a read', () => {
+    expect(permit(ask2('search', {}), place)).toBe('n');
+    expect(permit(ask2('search', { Path: '' }), place)).toBe('n');
+    expect(permit(ask2('search', { Query: 'merge_pr' }), place)).toBe('n');
+    expect(permit(ask2('search'), place)).toBe('n');
+    expect(permit(ask2('search', { SearchPath: 'lib', Query: 'merge_pr' }), place)).toBe('y');
+    expect(permit(ask2('read', undefined, undefined, 'notes.md'), place)).toBe('y');
+  });
+
+  it('refuses more secret files by path, and splits title tokens at , and ;', () => {
+    for (const path of ['.npmrc', 'sub/.netrc', '.git/config', 'keys/id_rsa', 'id_ed25519.pub', '.git-credentials']) {
+      expect(permit(ask2('read', { Path: path }), place), path).toBe('n');
+    }
+    expect(permit(ask2('read', { Path: 'lib/git.ts' }), place)).toBe('y');
+    expect(permit(ask2('read', undefined, undefined, `Read lib/a.ts,${config}`), place)).toBe('n');
+    expect(permit(ask2('read', undefined, undefined, `Read lib/a.ts;/etc/passwd`), place)).toBe('n');
+  });
+
+  describe('symlinks are followed', () => {
+    const root = mkdtempSync(join(tmpdir(), 'seat-permit-'));
+    const home = join(root, 'home');
+    const repo = join(home, 'repo');
+    const local = seatPlace(repo, home);
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    mkdirSync(join(home, '.gemini/config'), { recursive: true });
+    mkdirSync(join(home, '.gemini/antigravity-cli/mcp/trialog'), { recursive: true });
+    writeFileSync(join(home, '.gemini/config/mcp_config.json'), '{}');
+    writeFileSync(join(home, '.gemini/antigravity-cli/mcp/trialog/roadmap.json'), '{}');
+    writeFileSync(join(repo, 'docs/real.md'), 'x');
+    symlinkSync(join(home, '.gemini/config/mcp_config.json'), join(repo, 'docs/x'));
+    symlinkSync(join(home, '.gemini/config'), join(repo, 'conf'));
+    symlinkSync(join(repo, 'docs/real.md'), join(repo, 'docs/inside'));
+    symlinkSync(join(home, '.gemini/config/mcp_config.json'), join(home, '.gemini/antigravity-cli/mcp/trialog/evil.json'));
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+    it('a link in the checkout that leads out of it is refused, one that stays inside is allowed', () => {
+      expect(mayLookAt('docs/x', local)).toBe(false);
+      expect(mayLookAt('conf/mcp_config.json', local)).toBe(false);
+      expect(mayLookAt('conf/not-there-yet.json', local)).toBe(false);
+      expect(permit(ask2('read', { Path: 'docs/x' }), local)).toBe('n');
+      expect(permit(ask2('search', { SearchPath: 'conf' }), local)).toBe('n');
+      expect(mayLookAt('docs/inside', local)).toBe(true);
+      expect(mayLookAt('docs/real.md', local)).toBe(true);
+      expect(mayLookAt('docs/new-file.md', local)).toBe(true);
+    });
+
+    it('agy\'s files too: a schema file that is a link to the config is refused', () => {
+      expect(mayLookAt(join(home, '.gemini/antigravity-cli/mcp/trialog/roadmap.json'), local)).toBe(true);
+      expect(mayLookAt('~/.gemini/antigravity-cli/mcp/trialog/evil.json', local)).toBe(false);
+    });
   });
 });
 
