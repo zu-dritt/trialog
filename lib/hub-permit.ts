@@ -15,9 +15,12 @@
 // the hub's tool schemas (~/.gemini/antigravity-cli/mcp/trialog/*.json) and the spill files of large
 // tool answers (~/.gemini/antigravity-cli/brain/*/.system_generated/steps/*/output.txt). Everything
 // else is refused, above all agy's own config (~/.gemini/config/, mcp_config.json), which holds the
-// seat's hub token. The path comes from the request (rawInput, ACP locations), not only its title.
+// seat's hub token. The path comes from the request (rawInput, ACP locations), not only its title:
+// every string in them that looks like a path, under any key and at any depth, and it is checked after
+// symlinks are followed. A search that names no path at all is refused. Grok's second read of PR 320.
+import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MCP_SERVER, MCP_TOOLS } from './mcp.ts';
 
@@ -100,47 +103,96 @@ export function seatPlace(checkout: string, home: string = homedir()): SeatPlace
 
 /** Kinds that look at files by path: a read and a search. A fetch is a web address, think has none. */
 const LOOKS_AT_FILES = new Set(['read', 'search']);
-/** Argument names that hold a path: Path, AbsolutePath, FilePath, SearchPath, DirectoryPath, Uri… */
-const PATH_KEY = /path|file|dir|folder|uri|cwd|target/i;
+/** Argument names that hold a path, relative ones too: Path, AbsolutePath, FilePath, SearchPath, DirectoryPath, Uri… */
+const PATH_KEY = /path|file|dir|folder|uri|cwd|target|root|location|source|include/i;
+/** Arguments that hold what is searched for, not where: «/api/pr» there is text. */
+const TEXT_KEY = /^(?:query|regex|search_?(?:term|text)|text|content)$/i;
+/** Under any other key, a string is a path when it starts with /, ~ or file:, or climbs up. */
+const LOOKS_LIKE_PATH = /^(?:\/|~|file:)|(?:^|[\\/])\.\.(?:[\\/]|$)/i;
+/** How deep rawInput and locations are read; anything deeper is refused. */
+const MAX_DEPTH = 8;
 /**
  * In a read's title: a token that is an absolute path, starts with ~ (any ~, so «~seat/…» is caught
  * and refused), is a file URI in any case, or climbs up. A bare «file:» is a word, not a URI:
  * «Read file: lib/store.ts» names lib/store.ts (Google's re-read of PR 320, #3195).
  */
-const TITLE_PATH = /(?:^|[\s"'`(=:])((?:file:(?=[^\s"'`)])|~|\/)[^\s"'`)]*|[^\s"'`()]*\.\.\/[^\s"'`)]*)/gi;
+const TITLE_PATH = /(?:^|[\s"'`(=:,;])((?:file:(?=[^\s"'`),;])|~|\/)[^\s"'`),;]*|[^\s"'`(),;]*\.\.\/[^\s"'`),;]*)/gi;
 
 /**
  * A secret file by its path, wherever it is: env files, keys, and the seat's own token files. Narrower
  * than SECRET, which goes by the title: a path such as app/token.tsx is code, not a token.
  */
-const SECRET_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$|\.(?:pem|p8|p12|key)$|(?:^|\/)\.ssh\/|(?:^|\/)hub-token$|(?:^|\/)\.trialog-tokens(?:\/|$)/i;
+const SECRET_FILE = new RegExp([
+  String.raw`(?:^|/)\.env(?:\.[^/]*)?$`,
+  String.raw`\.(?:pem|p8|p12|key)$`,
+  String.raw`(?:^|/)\.ssh/`,
+  String.raw`(?:^|/)id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?$`,
+  String.raw`(?:^|/)\.(?:npmrc|netrc|git-credentials)$`,
+  String.raw`(?:^|/)\.git/config$`,
+  String.raw`(?:^|/)hub-token$`,
+  String.raw`(?:^|/)\.trialog-tokens(?:/|$)`,
+].join('|'), 'i');
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** Every path a request names: ACP locations, path-like arguments (two levels deep), and for a read its title. */
-function namedPaths(req: PermissionRequest, kind: string): string[] {
-  const found: string[] = [];
-  const take = (value: unknown) => {
-    if (typeof value === 'string' && value.trim()) found.push(value.trim());
-    else if (Array.isArray(value)) for (const item of value) if (typeof item === 'string' && item.trim()) found.push(item.trim());
-  };
-  const locations = req.toolCall?.locations;
-  if (Array.isArray(locations)) for (const at of locations) if (at && typeof at === 'object') take((at as { path?: unknown }).path);
-  // Objects and lists, four levels deep: { files: [{ path: … }] } counts too (Google's nit on PR 320).
-  const walk = (value: unknown, depth: number) => {
-    if (!value || typeof value !== 'object' || depth > 4) return;
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item, depth + 1);
+/**
+ * Every path a request names, and whether it was too deep to read whole. In rawInput and ACP locations,
+ * at any depth up to MAX_DEPTH: every string under a path-like key, and every other string that looks
+ * like a path (TEXT_KEY aside); a string holding JSON is read as JSON. For a read, also its title.
+ */
+function namedPaths(req: PermissionRequest, kind: string): { paths: string[]; tooDeep: boolean } {
+  const paths: string[] = [];
+  let tooDeep = false;
+  const walk = (value: unknown, key: string, depth: number): void => {
+    if (depth > MAX_DEPTH) {
+      tooDeep = true;
       return;
     }
-    for (const [key, inner] of Object.entries(value)) {
-      if (PATH_KEY.test(key)) take(inner);
-      walk(inner, depth + 1);
+    if (typeof value === 'string') {
+      const text = value.trim();
+      if (!text) return;
+      if (/^[[{]/.test(text)) {
+        try {
+          walk(JSON.parse(text), key, depth + 1);
+          return;
+        } catch {
+          /* not JSON: a string like any other */
+        }
+      }
+      if (TEXT_KEY.test(key)) return;
+      if (PATH_KEY.test(key) || LOOKS_LIKE_PATH.test(text)) paths.push(text);
+      return;
     }
+    if (!value || typeof value !== 'object') return;
+    // A list keeps its key: { Paths: [['/etc/passwd']] } is a list of paths.
+    if (Array.isArray(value)) for (const item of value) walk(item, key, depth + 1);
+    else for (const [inner, item] of Object.entries(value)) walk(item, PATH_KEY.test(key) && !PATH_KEY.test(inner) ? key : inner, depth + 1);
   };
-  walk(req.toolCall?.rawInput, 0);
-  if (kind === 'read') for (const match of (req.toolCall?.title ?? '').matchAll(TITLE_PATH)) found.push(match[1]);
-  return found;
+  walk(req.toolCall?.rawInput, '', 0);
+  walk(req.toolCall?.locations, 'locations', 0);
+  if (kind === 'read') for (const match of (req.toolCall?.title ?? '').matchAll(TITLE_PATH)) paths.push(match[1]);
+  return { paths, tooDeep };
+}
+
+/**
+ * The path with its symlinks followed, as far as it exists; the part that does not exist yet stays as
+ * written. A symlink committed into the checkout that points out of it is out of it. Throws on anything
+ * but a missing file, which refuses the path.
+ */
+function real(path: string): string {
+  const rest: string[] = [];
+  let head = path;
+  for (;;) {
+    try {
+      return join(realpathSync.native(head), ...rest);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
+    const parent = dirname(head);
+    if (parent === head) throw new Error('no part of the path exists');
+    rest.unshift(basename(head));
+    head = parent;
+  }
 }
 
 /**
@@ -177,11 +229,26 @@ export function mayLookAt(raw: string, place: SeatPlace): boolean {
     return false;
   }
   if (path === null || SECRET_FILE.test(path)) return false;
-  const checkout = resolve(place.checkout);
-  if (path === checkout || path.startsWith(checkout + sep)) return true;
-  const agy = escapeRe(resolve(place.home, '.gemini/antigravity-cli'));
-  return new RegExp(`^${agy}/mcp/trialog/[^/]+\\.json$`).test(path)
-    || new RegExp(`^${agy}/brain/[^/]+/\\.system_generated/steps/[^/]+/output\\.txt$`).test(path);
+  let target: string;
+  let checkout: string;
+  let agyDir: string;
+  try {
+    // Lexically first, then where the symlinks lead: both must pass.
+    target = real(path);
+    checkout = real(resolve(place.checkout));
+    agyDir = real(resolve(place.home, '.gemini/antigravity-cli'));
+  } catch {
+    return false;
+  }
+  if (SECRET_FILE.test(target)) return false;
+  const inside = (p: string, dir: string) => p === dir || p.startsWith(dir + sep);
+  if (inside(path, resolve(place.checkout)) && inside(target, checkout)) return true;
+  const agyFile = (p: string, dir: string) => {
+    const agy = escapeRe(dir);
+    return new RegExp(`^${agy}/mcp/trialog/[^/]+\\.json$`).test(p)
+      || new RegExp(`^${agy}/brain/[^/]+/\\.system_generated/steps/[^/]+/output\\.txt$`).test(p);
+  };
+  return agyFile(path, resolve(place.home, '.gemini/antigravity-cli')) && agyFile(target, agyDir);
 }
 
 function canonical(matched: string): string | null {
@@ -264,7 +331,12 @@ export function permit(req: PermissionRequest, place?: SeatPlace): string | null
   }
   if (LOOK.has(kind)) {
     if (SECRET.test(title)) return reject();
-    if (place && LOOKS_AT_FILES.has(kind) && namedPaths(req, kind).some((path) => !mayLookAt(path, place))) return reject();
+    if (place && LOOKS_AT_FILES.has(kind)) {
+      const named = namedPaths(req, kind);
+      if (named.tooDeep || named.paths.some((path) => !mayLookAt(path, place))) return reject();
+      // A search that names no folder: where it would look is unknown, so it is refused (Grok, PR 320).
+      if (kind === 'search' && named.paths.length === 0) return reject();
+    }
     return choose(['allow_once']) ?? reject();
   }
   if (kind === '' || kind === 'other') {
