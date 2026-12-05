@@ -347,6 +347,81 @@ test('the approval: the caller\'s own line in the hub, at that exact commit, the
   assert.equal((await merge(elsewhere, 'google')).status, 403, 'Grok\'s approval is not Google\'s');
 });
 
+for (const [name, make] of stores) {
+  test(`${name}: a review sent with the merge is posted as the caller's message, then the pull request merges, in one call`, async () => {
+    const { store } = await make();
+    await store.createRoom({ id: 'workshop', name: 'Workshop', created_by: 'david' });
+    const ask = await store.add({ sender: 'claude', recipient: 'google', text: 'Please review PR 215.', room: 'workshop' });
+    const gh = fakeGitHub();
+    const text = `Looks right; the close button works.\n\nApproved PR 215 @ ${SHA}`;
+    const res = await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA, review: { text, recipient: 'claude', pinned: false, replyTo: ask!.id } }, settings(), gh.fetch);
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(merges(gh).length, 1);
+    const posted = (await store.list({ limit: 50, room: 'workshop' })).find((m) => m.sender === 'google');
+    assert.ok(posted, 'the review is in Workshop, as google');
+    assert.deepEqual([posted.text, posted.recipient, posted.reply_to], [text, 'claude', ask!.id]);
+    assert.equal(res.data.review_id, posted.id);
+    assert.equal(res.review?.id, posted.id, 'the route wakes and notifies with it');
+    assert.equal(await approvedInHub(store, 'google', 215, SHA), true, 'it is an approval on record');
+  });
+}
+
+test('a review with the merge: never without the approval line, never for a PR the caller may not merge, and it stays when the merge is refused', async () => {
+  const review = (text: string, replyTo: number | null = null) => ({ text, recipient: null, pinned: false, replyTo });
+  const approve = `Approved PR 215 @ ${SHA}`;
+  const ownPosts = async (store: Store) => (await store.list({ limit: 50, room: 'workshop' })).filter((m) => m.sender === 'google');
+
+  for (const [label, text] of [
+    ['no verdict', 'Looks right.'],
+    ['another commit', `Approved PR 215 @ ${OTHER}`],
+    ['another PR', `Approved PR 21 @ ${SHA}`],
+    ['the last verdict asks for changes', `${approve}\nChanges requested PR 215 @ ${SHA}`],
+  ] as const) {
+    const store = await bare();
+    const gh = fakeGitHub();
+    const res = await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA, review: review(text) }, settings(), gh.fetch);
+    assert.equal(res.status, 400, label);
+    assert.match(String(res.data.error), /Nothing was posted/);
+    assert.deepEqual(await ownPosts(store), [], label);
+    assert.equal(merges(gh).length, 0, label);
+  }
+
+  // Refused before the review is posted: the PR is the caller's own, or moved on, or the caller may not merge.
+  for (const [label, gh, caller] of [
+    ['own work', fakeGitHub({ pr: { ...fakeGitHub().pr, body: 'Author agent: google' } }), 'google'],
+    ['moved on', fakeGitHub({ pr: { ...fakeGitHub().pr, head: { ...HEAD, sha: OTHER } } }), 'google'],
+    ['not a merger', fakeGitHub(), 'claude'],
+  ] as const) {
+    const store = await bare();
+    const res = await mergePullRequest(store, { caller, number: 215, sha: SHA, review: review(approve) }, settings(), gh.fetch);
+    assert.equal(res.status >= 400, true, label);
+    assert.equal(res.data.review_id, undefined, label);
+    assert.deepEqual((await store.list({ limit: 50, room: 'workshop' })).filter((m) => m.sender === caller), [], `${label}: nothing posted`);
+  }
+
+  // CI still running: the review is posted and stays an approval; the merge waits.
+  const store = await bare();
+  const pending = fakeGitHub({ checks: [{ name: 'test', status: 'in_progress', conclusion: null }] });
+  const res = await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA, review: review(approve) }, settings(), pending.fetch);
+  assert.equal(res.status, 409);
+  assert.match(String(res.data.error), /Checks still running/);
+  assert.equal(merges(pending).length, 0);
+  assert.equal((await ownPosts(store)).length, 1);
+  assert.equal(res.data.review_id, (await ownPosts(store))[0].id);
+  const later = fakeGitHub();
+  assert.equal((await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), later.fetch)).status, 200, 'a later merge needs no second review');
+
+  // One reply per message: a second review answering the same message is not posted, and nothing merges.
+  const twice = await bare();
+  const ask = await twice.add({ sender: 'claude', recipient: 'google', text: 'Please review PR 215.', room: 'workshop' });
+  await twice.add({ sender: 'google', recipient: 'claude', text: 'On it.', reply_to: ask!.id, replyOnce: true });
+  const gh = fakeGitHub();
+  const again = await mergePullRequest(twice, { caller: 'google', number: 215, sha: SHA, review: review(approve, ask!.id) }, settings(), gh.fetch);
+  assert.equal(again.status, 409);
+  assert.match(String(again.data.error), /The review was not posted: .*already replied.*Nothing was merged/);
+  assert.equal(merges(gh).length, 0);
+});
+
 test('the Workshop line is posted once per pull request', async () => {
   const store = await withWorkshop(createMemoryStore());
   await store.addHubNoticeOnce({ room: 'workshop', prefix: MERGE_LINE_PREFIX, decide: () => mergeLine(21, 'Another', 'google') });
@@ -421,5 +496,32 @@ test('through MCP: no merge token → 503; Claude is refused; Google merges with
   assert.equal(merges(gh).length, 1);
   assert.equal((merges(gh)[0].body as { sha: string }).sha, SHA);
   assert.ok(gh.calls.every((c) => c.auth === `Bearer ${TOKEN}`));
+  vi.unstubAllEnvs();
+});
+
+test('through MCP: Google sends its review with merge_pr, and the hub posts it as Google\'s message before merging', async () => {
+  vi.stubEnv('TRIALOG_REPO', 'zu-dritt/trialog');
+  vi.stubEnv('TRIALOG_GITHUB_MERGE_TOKEN', TOKEN);
+  const pr = { ...fakeGitHub().pr, number: 216 };
+  const gh = fakeGitHub({ pr });
+  vi.stubGlobal('fetch', gh.fetch);
+  const { getStore } = await import('../lib/store');
+  const store = await getStore();
+  const ask = await store.add({ sender: 'claude', recipient: 'google', text: 'Please review PR 216.', room: 'workshop' });
+
+  const loose = await tool('google', { number: 216, sha: SHA, reply_to: ask!.id });
+  assert.equal(loose.content[0].text, '400: "to" and "reply_to" go with a "review".');
+  const empty = await tool('google', { number: 216, sha: SHA, review: '  ' });
+  assert.match(empty.content[0].text, /^400: "review" must be a non-empty string/);
+
+  const text = `Ran the tests in the sandbox: green.\n\nApproved PR 216 @ ${SHA}`;
+  const done = await tool('google', { number: 216, sha: SHA, review: text, to: 'claude', reply_to: ask!.id });
+  assert.equal(done.isError, false, done.content[0].text);
+  assert.equal(done.structuredContent?.merged, true);
+  const posted = (await store.list({ limit: 200, room: 'workshop' })).find((m) => m.sender === 'google' && m.reply_to === ask!.id);
+  assert.ok(posted);
+  assert.deepEqual([posted.text, posted.recipient], [text, 'claude']);
+  assert.equal(done.structuredContent?.review_id, posted.id);
+  assert.equal(merges(gh).length, 1);
   vi.unstubAllEnvs();
 });

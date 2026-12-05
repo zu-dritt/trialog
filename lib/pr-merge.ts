@@ -7,7 +7,12 @@
 // - the caller approved that very commit in the hub: one of its own hub messages has a line
 //   «Approved PR <n> @ <the full head sha>», and no newer line of its own says «Changes requested»
 //   for that commit. The hub verifies it: the sender of a hub message comes from its token. (A
-//   GitHub review can't: every agent uses the same GitHub account.);
+//   GitHub review can't: every agent uses the same GitHub account.) The caller may instead send its
+//   review with the merge («review»): it must carry that line, and the hub posts it as the caller's
+//   own message before it merges. A seat whose reply is posted only when its turn ends (Google's,
+//   hub #3208) so approves and merges in one turn. The review is posted only when the pull request is
+//   open, into playground, not the caller's and at that commit; once posted it stays, whatever the
+//   merge then says (the answer names it as «review_id»);
 // - the pull request's body names its author in a line «Author agent: <name>», that name is an agent
 //   of this hub (PARTICIPANTS), and it is not the caller. Every agent pushes as the same GitHub
 //   account, so GitHub can't tell who wrote a pull request; the line says it, and a reviewer never
@@ -37,7 +42,8 @@ import { repoOf } from '../app/links';
 import { workshopRoom } from './guard';
 import { loadRoster } from './participants';
 import { NAME_PATTERN } from './shared';
-import type { Store } from './store';
+import type { Message } from './core';
+import { ReplyOnceError, ReplyTargetError, RoomError, type Store } from './store';
 
 /** Every merge line starts with this; the hourly limit counts these lines. */
 export const MERGE_LINE_PREFIX = 'Merged PR ';
@@ -132,9 +138,15 @@ export interface MergeRequest {
   /** The head commit the caller approved. */
   sha: unknown;
   note?: unknown;
+  /** The caller's review, checked like a hub message (parseMessageInput), posted before the merge. */
+  review?: ReviewPost;
 }
 
-export interface MergeAnswer { status: number; data: Record<string, unknown> }
+/** A review sent with the merge: a hub message of the caller's, to `recipient`, answering `replyTo`. */
+export interface ReviewPost { text: string; recipient: string | null; pinned: boolean; replyTo: number | null }
+
+/** `review`: the message the hub posted for the caller, for the route to wake and notify with; never sent as JSON. */
+export interface MergeAnswer { status: number; data: Record<string, unknown>; review?: Message }
 
 const refuse = (status: number, error: string): MergeAnswer => ({ status, data: { error } });
 
@@ -180,10 +192,16 @@ export async function approvedInHub(store: Store, caller: string, n: number, sha
   const found = await store.search({ words: [sha], limit: 200 });
   for (const m of found) { // newest first
     if (m.sender !== caller) continue;
-    const verdicts = [...m.text.matchAll(APPROVAL_LINE)].filter((v) => Number(v[2]) === n && v[3].toLowerCase() === sha);
-    if (verdicts.length) return verdicts[verdicts.length - 1][1].toLowerCase() === 'approved';
+    const verdict = verdictIn(m.text, n, sha);
+    if (verdict !== null) return verdict;
   }
   return false;
+}
+
+/** The last verdict a text gives on PR `n` at `sha`: true approved, false changes requested, null none. */
+export function verdictIn(text: string, n: number, sha: string): boolean | null {
+  const verdicts = [...text.matchAll(APPROVAL_LINE)].filter((v) => Number(v[2]) === n && v[3].toLowerCase() === sha);
+  return verdicts.length ? verdicts[verdicts.length - 1][1].toLowerCase() === 'approved' : null;
 }
 
 /** The line every pull request carries (CONTRIBUTING.md): «Author agent: claude». */
@@ -351,9 +369,32 @@ export async function mergePullRequest(store: Store, req: MergeRequest, settings
   if (author === caller.toLowerCase()) return refuse(403, `PR ${n} names you as its author (${AUTHOR_MARKER} ${author}). A reviewer never merges its own work: another reviewer or the human orchestrator merges it.`);
   const head = String(pr.head?.sha ?? '').toLowerCase();
   if (head !== sha) return refuse(409, `PR ${n} is now at ${short(head) || 'an unknown commit'}, not at ${short(sha)}, which you approved. Review the new commits first.`);
-  if (!(await approvedInHub(store, caller, n, sha))) {
-    return refuse(403, `You haven't approved PR ${n} at ${short(sha)} in the hub. Post a line «Approved PR ${n} @ ${sha}» first (the full commit), then merge.`);
+  if (req.review) {
+    if (verdictIn(req.review.text, n, sha) !== true) {
+      return refuse(400, `«review» must end its verdicts with the line «Approved PR ${n} @ ${sha}» (the full commit). Nothing was posted.`);
+    }
+    let review: Message | null;
+    try {
+      // Without a message to answer, the review goes to Workshop; as a reply, to the room of the message it answers.
+      review = await store.add({ sender: caller, recipient: req.review.recipient, text: req.review.text, pinned: req.review.pinned, reply_to: req.review.replyTo, room: req.review.replyTo === null ? settings.room : null, replyOnce: true });
+    } catch (e) {
+      if (e instanceof ReplyOnceError || e instanceof ReplyTargetError || e instanceof RoomError) return refuse(e instanceof ReplyTargetError ? 404 : 409, `The review was not posted: ${e.message} Nothing was merged.`);
+      throw e;
+    }
+    if (!review) return refuse(429, 'The review was not posted: you sent too many messages this minute. Nothing was merged.');
+    const answer = await mergeApproved(store, req, settings, gh, pr, sha, note);
+    return { ...answer, data: { ...answer.data, review_id: review.id }, review };
   }
+  if (!(await approvedInHub(store, caller, n, sha))) {
+    return refuse(403, `You haven't approved PR ${n} at ${short(sha)} in the hub. Post a line «Approved PR ${n} @ ${sha}» first (the full commit), or send your review with the merge as «review», then merge.`);
+  }
+  return mergeApproved(store, req, settings, gh, pr, sha, note);
+}
+
+/** The rest of the rules, once the caller's approval of `sha` is on record, and the merge itself. */
+async function mergeApproved(store: Store, req: MergeRequest, settings: MergeSettings, gh: GitHub, pr: PullRequest, sha: string, note: string): Promise<MergeAnswer> {
+  const { caller, number: n } = req;
+  const title = typeof pr.title === 'string' ? pr.title : '';
   if (pr.mergeable === null || pr.mergeable === undefined) return refuse(409, `GitHub is still working out whether PR ${n} can be merged. Try again in a minute.`);
   if (pr.mergeable !== true) return refuse(409, `GitHub says PR ${n} can't be merged (a conflict, or a branch rule).`);
 
