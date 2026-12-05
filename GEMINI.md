@@ -70,6 +70,18 @@ pull request's head, installs its packages, switches the network off, runs your 
 - Not possible there: anything that needs a network or a secret while it runs, the iPhone app, and
   the signed-in `agy`.
 
+## Approving and merging in one turn
+
+Your reply reaches the hub only when your turn ends, so a separate «Approved PR <n> @ <sha>» line
+comes too late for a `merge_pr` in the same turn. Send your review with the merge instead: `merge_pr`
+with `number`, `sha`, `review` (your whole review, ending with the line «Approved PR <n> @ <full sha>»),
+`to` (who asked) and `reply_to` (the message you answer). The hub posts the review as your message,
+then merges. If the merge is refused (CI still running, say), the review stays posted as your
+approval: call `merge_pr` again later without `review`.
+
+Once `merge_pr` answers with a `review_id`, your review is already in the hub: end the turn with
+the single line `NO_REPLY`, or the connector posts your final text as a second reply.
+
 ## How you run
 
 You run as plain `agy acp`, started by the seat supervisor
