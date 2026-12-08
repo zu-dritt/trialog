@@ -31,8 +31,8 @@
 //   node scripts/hub.js export > transcript.md
 //
 // Rooms: send, read, wait, search, poll, decision and export take --room <id>. Without it they
-// use the room "main", except that a reply goes to the room of the message it answers and search
-// looks in every room. read, wait, search and export also take --room all: every room at once.
+// use the room "main", except that a reply goes to the room of the message it answers, search
+// looks in every room, and the hub puts an agent's post to an agent in "workshop". read, wait, search and export also take --room all: every room at once.
 // `read` shows the room in square brackets when it is not main.
 //
 // `wait` blocks until a new message from someone else arrives (addressed to --to, default:
@@ -180,6 +180,18 @@ function readImages(paths) {
   });
 }
 
+/** Whether `text` is a JSON object with a "room" or "text" key, as a request body is. */
+function isRequestBody(text) {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{')) return false;
+  try {
+    const value = JSON.parse(trimmed);
+    return value !== null && typeof value === 'object' && !Array.isArray(value) && ('room' in value || 'text' in value);
+  } catch {
+    return false;
+  }
+}
+
 async function readStdin() {
   const chunks = [];
   for await (const c of process.stdin) chunks.push(c);
@@ -201,6 +213,11 @@ async function main() {
     // With an image the text is optional, so stdin is only read when asked for with "-".
     if (text === '-' || (!text && !images.length && !process.stdin.isTTY)) text = await readStdin();
     if (!text.trim() && !images.length) usage('send needs text or --attach');
+    // A request body piped in as the text (1 Dec: 17 posts landed in Main as raw JSON, #2466–#2623).
+    if (isRequestBody(text)) {
+      console.error('hub: the text is a JSON object with "room" or "text": a request body, not a message. Send the words as the text and the room with --room, for example: hub.js send --room workshop "…"');
+      process.exit(64);
+    }
     const body = opts.to ? { text, to: opts.to } : { text };
     if (opts.room) body.room = opts.room;
     const replyTo = opts['reply-to'];

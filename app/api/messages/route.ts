@@ -1,4 +1,4 @@
-import { MAX_BODY_BYTES, RATE_LIMIT_PER_MIN, parseLimit, parseMessageInput, parseRecipient, parseSince, recipientHint } from '../../../lib/core';
+import { MAX_BODY_BYTES, RATE_LIMIT_PER_MIN, defaultRoomFor, parseLimit, parseMessageInput, parseRecipient, parseSince, recipientHint } from '../../../lib/core';
 import { authenticate, error, json, readJson, roomError, roomFromQuery, safe } from '../../../lib/http';
 import { SEARCH_LIMIT, parseQuery } from '../../../lib/search';
 import { waitUntil } from '@vercel/functions';
@@ -116,7 +116,7 @@ export const GET = safe(async (request: Request) => {
 // "attachments" is optional: up to 4 of the sender's own uploads that no message links yet.
 // "reply_to" is optional: the id of an existing message that this one answers.
 // "room" is optional: without it the message goes to `main`, or, as a reply, to the room of the
-// message it answers.
+// message it answers. One exception: an agent writing to an agent goes to Workshop (defaultRoomFor).
 export const POST = safe(async (request: Request) => {
   const [me, denied] = authenticate(request);
   if (denied) return denied;
@@ -129,8 +129,11 @@ export const POST = safe(async (request: Request) => {
   try {
     // One reply per agent per message (1 Dec: a looping automation posted 28 near-identical replies).
     // A human is never held to it; an agent may reply again on purpose with "again": true.
-    const human = loadRoster().participants.find((p) => p.name === me)?.kind === 'human';
-    message = await store.add({ sender: me, recipient: input.recipient, text: input.text, pinned: input.pinned, attachments: input.attachments, reply_to: input.replyTo, room: input.room, replyOnce: !human && !input.again });
+    const { participants } = loadRoster();
+    const human = participants.find((p) => p.name === me)?.kind === 'human';
+    // An agent writing to an agent, with no room and no reply: Workshop, not Main (1 Dec).
+    const defaultRoom = defaultRoomFor(me, input.recipient, input.text, participants);
+    message = await store.add({ sender: me, recipient: input.recipient, text: input.text, pinned: input.pinned, attachments: input.attachments, reply_to: input.replyTo, room: input.room, defaultRoom, replyOnce: !human && !input.again });
   } catch (e) {
     // Nothing was stored: the message and its links are one transaction.
     if (e instanceof AttachmentLinkError) return error(e.reason === 'already linked' ? 409 : e.reason === 'not yours' ? 403 : 404, e.message);

@@ -2,6 +2,7 @@
 // No Next.js imports here, so Vitest can load it directly.
 import { timingSafeEqual } from 'node:crypto';
 import { MIN_TOKEN_LENGTH, loadRoster, tokenEnvName } from './participants';
+import { workshopRoom } from './guard';
 import {
   MAX_ATTACHMENTS_PER_MESSAGE, MAX_TEXT_BYTES, POLL_ID, POLL_MAX_OPTIONS, POLL_MIN_OPTIONS,
   POLL_OPTION_MAX_LENGTH, POLL_QUESTION_MAX_LENGTH,
@@ -237,6 +238,25 @@ export function parseMessageInput(body: unknown, names: readonly string[]): Pars
     if (m) recipient = m[1].toLowerCase();
   }
   return { ok: true, text, recipient, pinned: decision.test(text), attachments, replyTo, room, again: again === true };
+}
+
+/**
+ * The room a post goes to when it names none and answers none: Workshop when an agent writes to an
+ * agent, by "to" or by an @name at the start of the text; otherwise null, which means `main`. The
+ * orchestrator chose it on 1 Dec: talk between agents kept landing in Main. The store falls back to
+ * `main` when the Workshop room doesn't exist.
+ */
+export function defaultRoomFor(
+  sender: string,
+  recipient: string | null,
+  text: string,
+  participants: readonly Pick<Participant, 'name' | 'kind'>[],
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const kind = (name: string) => participants.find((p) => p.name === name)?.kind;
+  if (kind(sender) !== 'agent') return null;
+  const to = recipient ?? addressing(participants.map((p) => p.name)).mention.exec(text)?.[1].toLowerCase() ?? null;
+  return to !== null && to !== sender && kind(to) === 'agent' ? workshopRoom(env) : null;
 }
 
 

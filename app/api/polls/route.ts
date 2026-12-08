@@ -1,5 +1,5 @@
 import { waitUntil } from '@vercel/functions';
-import { MAX_BODY_BYTES, RATE_LIMIT_PER_MIN, parsePollInput } from '../../../lib/core';
+import { MAX_BODY_BYTES, RATE_LIMIT_PER_MIN, defaultRoomFor, parsePollInput } from '../../../lib/core';
 import { authenticate, error, json, readJson, roomError, safe } from '../../../lib/http';
 import { loadRoster } from '../../../lib/participants';
 import { RoomError, getStore } from '../../../lib/store';
@@ -30,6 +30,8 @@ export const POST = safe(async (request: Request) => {
       options: input.options,
       recipient: input.recipient,
       room: input.room,
+      // An agent asking an agent, with no room: Workshop, not Main (1 Dec).
+      defaultRoom: defaultRoomFor(me, input.recipient, input.question, loadRoster().participants),
     });
   } catch (e) {
     if (e instanceof RoomError) return roomError(e);
