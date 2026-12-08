@@ -80,16 +80,21 @@ export class HubClient {
     return msgs.length ? msgs[msgs.length - 1].id : 0;
   }
 
-  /** Whether `me` has posted a reply to any message of the batch, in that message's room. */
-  async repliedTo(me: string, batch: readonly HubMessage[]): Promise<boolean> {
+  /**
+   * Whether `me` has posted a reply to any message of the batch, in that message's room. With
+   * `after`, only a reply newer than that message id counts: the newest of the batch, so a note the
+   * connector posted before the turn (the plan quota note, say) does not.
+   */
+  async repliedTo(me: string, batch: readonly HubMessage[], after = 0): Promise<boolean> {
     if (!batch.length) return false;
     const ids = new Set(batch.map((m) => m.id));
-    const since = Math.min(...ids);
+    // Messages after `after` only, which also keeps clear of the page limit after a long pause.
+    const since = Math.max(Math.min(...ids), after);
     for (const room of new Set(batch.map((m) => m.room || 'main'))) {
       const res = await this.call('GET', `/api/messages?since=${since}&room=${encodeURIComponent(room)}`);
       if (res.status !== 200) throw new Error(`messages failed (${res.status})`);
       const msgs = (res.data as { messages?: HubMessage[] }).messages ?? [];
-      if (msgs.some((m) => m.sender === me && m.reply_to !== null && m.reply_to !== undefined && ids.has(m.reply_to))) return true;
+      if (msgs.some((m) => m.sender === me && m.id > after && m.reply_to !== null && m.reply_to !== undefined && ids.has(m.reply_to))) return true;
     }
     return false;
   }

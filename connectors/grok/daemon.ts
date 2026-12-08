@@ -140,6 +140,8 @@ export class GrokConnector {
   private refusedTitle = '';
   /** The hub's send_message tool completed this turn. A granted permission alone does not count. */
   private sentMessage = false;
+  /** The hub's newest message id in the batch's rooms when this turn started: only replies after it are this turn's (PR 322). */
+  private turnStartId = Number.POSITIVE_INFINITY;
   /** The turn timeout fired this turn, and whether the hub has been told. */
   private timedOut = false;
   private timeoutNoted = false;
@@ -471,12 +473,18 @@ export class GrokConnector {
       this.journal.write({ kind: 'turn', ids: batch?.map((m) => m.id) ?? [], run: this.ledger.used, checkIn: !batch });
       await this.publish();
       this.console.pushState();
+      if (batch) this.turnStartId = await this.newestBefore(batch);
       const result = await this.promptOnce(prompt);
       this.journal.write({ kind: 'done', stop: result.stopReason, ids: batch?.map((m) => m.id) ?? [] });
       const reply = batch ? replyOf(result.text) : null;
       const cancelled = this.dropInflight || /cancel/i.test(result.stopReason);
       const empty = !result.text.trim();
-      if (batch && reply) {
+      if (batch && reply && (await this.repliedThisTurn(batch))) {
+        // A hub tool already answered this batch: send_message, or merge_pr with a review that
+        // answers a message of it (PR 321). A second reply would be refused (one reply per message).
+        // A review without reply_to is not seen here: GEMINI.md asks for reply_to and NO_REPLY.
+        this.note('info', 'the turn already replied in the hub, so its final text is not posted');
+      } else if (batch && reply) {
         await this.postReply(batch, reply);
       } else if (batch && empty && this.timedOut) {
         await this.postTimeoutNote(batch);
@@ -558,7 +566,8 @@ export class GrokConnector {
     const reply = replyOf(secondText);
     const cancelled = this.dropInflight || /cancel/i.test(secondStop);
     if (reply) {
-      await this.postReply(batch, reply);
+      if (await this.repliedThisTurn(batch)) this.note('info', 'the follow-up already replied in the hub, so its final text is not posted');
+      else await this.postReply(batch, reply);
       return;
     }
     if (this.timedOut) {
@@ -600,6 +609,35 @@ export class GrokConnector {
       await this.postReply(batch, timeoutNote(this.cfg.turnTimeoutMs));
     } catch (e) {
       this.note('error', `could not say the turn timed out: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * Did a hub tool answer the batch during this turn? send_message completed, or the hub holds a
+   * reply of ours newer than the turn's start: merge_pr with a review posts one (PR 321). A note the
+   * connector posted before the turn (plan quota, budget, runs) is older, so it never counts. A
+   * failed look, now or at the turn's start, counts as no, so the asker still gets the final text.
+   */
+  private async repliedThisTurn(batch: HubMessage[]): Promise<boolean> {
+    if (this.sentMessage) return true;
+    if (!Number.isFinite(this.turnStartId)) return false;
+    try {
+      return await this.hub.repliedTo(this.me, batch, this.turnStartId);
+    } catch (e) {
+      this.note('error', `could not check the hub for a reply: ${(e as Error).message}`);
+      return false;
+    }
+  }
+
+  /** The newest message id in the batch's rooms right now, or infinity when the hub can't say. */
+  private async newestBefore(batch: HubMessage[]): Promise<number> {
+    try {
+      let newest = Math.max(...batch.map((m) => m.id));
+      for (const room of new Set(batch.map((m) => m.room || 'main'))) newest = Math.max(newest, await this.hub.newestId(room));
+      return newest;
+    } catch (e) {
+      this.note('error', `could not read the hub's newest message: ${(e as Error).message}`);
+      return Number.POSITIVE_INFINITY;
     }
   }
 

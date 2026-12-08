@@ -765,6 +765,31 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     expect(reply?.reply_to).toBe(again.id);
   });
 
+  // Google's review of PR 322 (#3265): a note posted before a one-message turn must not count as its reply.
+  it('answers a single message after the plan refresh, although its plan note already replied to it', async () => {
+    const hour = 60 * 60 * 1000;
+    const refreshAt = Date.now() + hour;
+    let table = [usageLine('Five Hour Limit Remaining', 0, refreshAt), usageLine('Weekly Limit Remaining', 40, refreshAt + 6 * 24 * hour)].join('\n');
+    const decision = decideUsage(table, 0, Date.now());
+    if (!decision.parsed || !decision.pause) throw new Error('fixture did not parse');
+    const pauseUntil = decision.pause.until;
+    let shift = 0;
+    const readUsage = async () => ({ code: 0, stdout: table });
+    const { hub, connector } = await start({ quietMs: 40, now: () => Date.now() + shift, readUsage });
+    await until(() => connector.snapshot().agentUp);
+    const asked = hub.add({ sender: 'david', recipient: 'google', text: 'hello', room: 'main', reply_to: null });
+    await until(() => hub.messages.some((m) => m.sender === 'google' && m.text.includes('plan quota')));
+    expect(hub.messages.find((m) => m.sender === 'google')?.reply_to).toBe(asked.id);
+    table = [usageLine('Five Hour Limit Remaining', 87, pauseUntil + 5 * hour), usageLine('Weekly Limit Remaining', 40, pauseUntil + 6 * 24 * hour)].join('\n');
+    shift = pauseUntil - Date.now() + 1000;
+    await until(() => connector.snapshot().runsUsed === 1 && !connector.snapshot().busy);
+    await new Promise((r) => setTimeout(r, 300));
+    const ours = hub.messages.filter((m) => m.sender === 'google');
+    expect(ours).toHaveLength(2);
+    expect(ours[1].text).toMatch(/^Got/);
+    expect(ours[1].reply_to).toBe(asked.id);
+  });
+
   it('does not post the plan note again after a restart while still paused', async () => {
     const hour = 60 * 60 * 1000;
     const refreshAt = Date.now() + hour;
@@ -973,6 +998,21 @@ describe('the connector, against a fake hub and a stand-in agent', () => {
     expect(hub.messages.filter((m) => m.sender === 'google')).toHaveLength(1);
     expect(kinds(logPath).some((e) => e.kind === 'turn' && e.followUp)).toBe(false);
   });
+
+  // PR 321: merge_pr with a review posts the reply itself; the turn's final text must not go out again.
+  for (const mode of ['SENDOK', 'SENDHIDDEN']) {
+    it(`posts no final text when the turn already replied in the hub (${mode} TALK)`, async () => {
+      const { hub, connector, logPath } = await start({ quietMs: 40 });
+      await until(() => connector.snapshot().agentUp);
+      hub.add({ sender: 'david', recipient: 'google', text: `${mode} TALK reply ready`, room: 'main', reply_to: null });
+      await until(() => hub.messages.some((m) => m.sender === 'google' && m.text === 'ready'));
+      await until(() => !connector.snapshot().busy);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(hub.messages.filter((m) => m.sender === 'google').map((m) => m.text)).toEqual(['ready']);
+      expect(connector.snapshot().runsUsed).toBe(1);
+      expect(kinds(logPath).some((e) => e.kind === 'info' && String(e.text).includes('its final text is not posted'))).toBe(true);
+    });
+  }
 
   it('follows up a turn whose send_message was granted but failed', async () => {
     const { hub, connector } = await start({ quietMs: 40 });
