@@ -88,7 +88,8 @@ export class HubClient {
   async repliedTo(me: string, batch: readonly HubMessage[], after = 0): Promise<boolean> {
     if (!batch.length) return false;
     const ids = new Set(batch.map((m) => m.id));
-    const since = Math.min(...ids);
+    // Messages after `after` only, which also keeps clear of the page limit after a long pause.
+    const since = Math.max(Math.min(...ids), after);
     for (const room of new Set(batch.map((m) => m.room || 'main'))) {
       const res = await this.call('GET', `/api/messages?since=${since}&room=${encodeURIComponent(room)}`);
       if (res.status !== 200) throw new Error(`messages failed (${res.status})`);
