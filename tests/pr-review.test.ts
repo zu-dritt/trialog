@@ -12,7 +12,7 @@ const REPO = 'example-org/example-repo';
 const API = `https://api.github.com/repos/${REPO}`;
 
 /** A fake GitHub: answers by URL and Accept header, and counts what was asked. */
-function github(over: { sha?: string; diff?: string; files?: number; file?: Buffer | null; status?: number; reply?: () => Response; body?: string; comments?: unknown[]; reviews?: unknown[]; lines?: unknown[]; runs?: unknown[]; annotations?: (id: number) => Response } = {}) {
+function github(over: { sha?: string; diff?: string; files?: number; file?: Buffer | null; status?: number; reply?: () => Response; body?: string; comments?: unknown[]; reviews?: unknown[]; lines?: unknown[]; runs?: unknown[]; annotations?: (id: number) => Response; checkRuns?: number; actions?: { status: number; runs?: unknown[]; jobs?: unknown[] } } = {}) {
   const seen: string[] = [];
   const state = { sha: over.sha ?? 'aaaa111', diff: over.diff ?? 'diff --git a/x b/x\n+one\n', files: over.files ?? 2 };
   const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
@@ -34,6 +34,11 @@ function github(over: { sha?: string; diff?: string; files?: number; file?: Buff
       const all = Array.from({ length: state.files }, (_, i) => ({ filename: `f${i}.ts`, status: 'modified', additions: 2, deletions: 1 }));
       return Response.json(all.slice((page - 1) * 100, page * 100));
     }
+    if (url.startsWith(`${API}/commits/${state.sha}/check-runs`) && over.checkRuns) return Response.json({ message: 'Resource not accessible by personal access token' }, { status: over.checkRuns });
+    if (url.startsWith(`${API}/actions/runs?head_sha=${state.sha}&`) && over.actions) {
+      return over.actions.status === 200 ? Response.json({ total_count: over.actions.runs?.length ?? 0, workflow_runs: over.actions.runs ?? [] }) : Response.json({ message: 'Resource not accessible by personal access token' }, { status: over.actions.status });
+    }
+    if (/\/actions\/runs\/\d+\/jobs\?/.test(url) && over.actions) return Response.json({ total_count: over.actions.jobs?.length ?? 0, jobs: over.actions.jobs ?? [] });
     if (url.startsWith(`${API}/commits/${state.sha}/check-runs`)) {
       return Response.json({ check_runs: over.runs ?? [{ name: 'Tests', status: 'completed', conclusion: 'success' }, { name: 'Addresses', status: 'in_progress', conclusion: null }] });
     }
@@ -73,6 +78,40 @@ test('the review says what each check said: a failed test with its assertion, a 
   const text = prReviewText(r);
   assert.match(text, /\nChecks: Tests, build and type check: failure; Commit addresses: success; Other: success; No id: success\n {2}Tests, build and type check said:\n {4}failure tests\/a\.test\.ts:55 · tests\/a\.test\.ts > closes the card\n {6}AssertionError: expected 1 to be 2\n {8}at tests\/a\.test\.ts:55\n {4}notice \.github:1 · Tests\n {6}146 files, 1501 passed, 1 failed\n {4}failure tests\/b\.test\.ts\n/);
   assert.match(text, /\n {6}\(cut at 2000 characters\)\n {2}Other: its notes could not be read\nFiles \(/);
+});
+
+test('check runs refused (a fine-grained token): the checks come from the Actions jobs, and the review says check notes are not available', async () => {
+  const gh = github({ checkRuns: 403, actions: { status: 200, runs: [{ id: 101, name: 'CI', status: 'completed', conclusion: 'failure' }], jobs: [
+    { name: 'Tests, build and type check', status: 'completed', conclusion: 'failure', html_url: 'https://github.com/x/actions/runs/101/job/1' },
+    { name: 'Commit addresses', status: 'completed', conclusion: 'success', html_url: 'https://github.com/x/actions/runs/101/job/2' },
+  ] } });
+  const r = await prReview(REPO, 7, { fetchImpl: gh.fetchImpl, now: 0, headers: {} });
+  assert.ok(r);
+  assert.equal(r.checks_from, 'actions');
+  assert.deepEqual(r.checks, [
+    { name: 'Tests, build and type check', status: 'completed', conclusion: 'failure', notes: [], notes_cut: false },
+    { name: 'Commit addresses', status: 'completed', conclusion: 'success', notes: [], notes_cut: false },
+  ]);
+  assert.ok(!gh.seen.some((u) => u.includes('/annotations')), 'no notes are asked for: the token can\'t read them');
+  assert.match(prReviewText(r), /\nChecks: Tests, build and type check: failure; Commit addresses: success\n {2}\(read from the Actions jobs: this repository's token can't read check runs, so check notes are not available for this repository\)\nFiles \(/);
+});
+
+test('checks that can\'t be read at all leave the review readable, with the reason', async () => {
+  const gh = github({ checkRuns: 403, actions: { status: 403 } });
+  const r = await prReview(REPO, 7, { fetchImpl: gh.fetchImpl, now: 0, headers: {} });
+  assert.ok(r);
+  assert.deepEqual([r.checks, r.checks_from], [[], null]);
+  assert.match(r.checks_unread ?? '', /^the check runs: GitHub answered 403: .*; the Actions runs: GitHub answered 403/);
+  assert.match(prReviewText(r), /\nChecks: could not be read \(the check runs: GitHub answered 403: Resource not accessible by personal access token; the Actions runs: GitHub answered 403: Resource not accessible by personal access token\)\nFiles \(/);
+});
+
+test('check runs that can be read: from the check runs, and the Actions runs are never asked', async () => {
+  const gh = github();
+  const r = await prReview(REPO, 7, { fetchImpl: gh.fetchImpl, now: 0, headers: {} });
+  assert.equal(r?.checks_from, 'check-runs');
+  assert.equal(r?.checks_unread, undefined);
+  assert.ok(!gh.seen.some((u) => u.includes('/actions/')));
+  assert.doesNotMatch(prReviewText(r!), /Actions jobs/);
 });
 
 test('the hourly limit while reading a check\'s notes still stops the review', async () => {
@@ -152,7 +191,7 @@ test('the cache: files and diff per head SHA; the PR and its checks only briefly
   await prReview(REPO, 7, { ...o, now: PR_LIVE_CACHE_MS - 1 });
   assert.equal(gh.seen.length, first, 'nothing asked again within 30 seconds');
   await prReview(REPO, 7, { ...o, now: PR_LIVE_CACHE_MS + 1 });
-  assert.deepEqual(gh.seen.slice(first).sort(), ['/commits/aaaa111/check-runs?per_page=100', '/issues/7/comments?per_page=100', '/pulls/7', '/pulls/7/comments?per_page=100', '/pulls/7/reviews?per_page=100'], 'the same head: only the PR, the checks and the discussion again');
+  assert.deepEqual(gh.seen.slice(first).sort(), ['/commits/aaaa111/check-runs?per_page=100&page=1', '/issues/7/comments?per_page=100', '/pulls/7', '/pulls/7/comments?per_page=100', '/pulls/7/reviews?per_page=100'], 'the same head: only the PR, the checks and the discussion again');
   gh.state.sha = 'bbbb222';
   gh.state.diff = 'diff --git a/y b/y\n';
   const fresh = await prReview(REPO, 7, { ...o, now: 2 * PR_LIVE_CACHE_MS + 2 });

@@ -20,6 +20,7 @@
 // it off, CI_WATCH=on turns it on elsewhere. Nothing new is stored, no secret is needed.
 import { waitUntil } from '@vercel/functions';
 import { repoOf } from '../app/links';
+import { commitChecks } from './commit-checks';
 import { inRepo, parseEvent, postEvent, type CiFailedEvent } from './events';
 import { workshopRoom } from './guard';
 import { githubHeaders, streakBase } from './streak';
@@ -63,11 +64,18 @@ export async function openPulls(repo: string, base: string, fetchImpl: typeof fe
     .map((r) => ({ number: r.number as number, sha: r.head!.sha as string }));
 }
 
-/** A commit's check runs; null when some are still running, or none have started yet (a fresh push). */
+/**
+ * A commit's checks; null when some are still running, or none have started yet (a fresh push). The
+ * check runs, or the commit's Actions jobs when the token may not read check runs (lib/commit-checks.ts).
+ */
 async function finishedRuns(repo: string, sha: string, fetchImpl: typeof fetch, headers: Record<string, string>): Promise<Run[] | null> {
-  const body = (await getJson(`https://api.github.com/repos/${repo}/commits/${sha}/check-runs?per_page=100`, fetchImpl, headers)) as { check_runs?: unknown };
-  const runs = (Array.isArray(body?.check_runs) ? body.check_runs : []) as Partial<Run>[];
-  const clean = runs.filter((r): r is Run => typeof r.name === 'string' && typeof r.status === 'string' && typeof r.html_url === 'string');
+  const read = await commitChecks(async (path) => {
+    const res = await fetchImpl(`https://api.github.com/repos/${repo}${path}`, { headers, cache: 'no-store' });
+    if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) throw new Error(`GitHub's hourly limit is reached (${res.status})`);
+    return { status: res.status, data: await res.json().catch(() => null) };
+  }, sha);
+  if (read.from === null) throw new Error(`the checks of ${sha.slice(0, 7)} could not be read: ${read.why}`);
+  const clean = read.checks.flatMap((r): Run[] => (r.url ? [{ name: r.name, status: r.status, conclusion: r.conclusion, html_url: r.url }] : []));
   // No runs yet is not «all finished»: right after a push GitHub lists none, and remembering that
   // would hide the checks that start a moment later.
   return clean.length === 0 || clean.some((r) => r.status !== 'completed') ? null : clean;
