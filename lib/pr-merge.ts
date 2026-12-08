@@ -39,6 +39,7 @@
 // write on this repository). Without it the route answers 503; it never falls back to another token.
 // The token is never logged and never put into an answer.
 import { repoOf } from '../app/links';
+import { commitChecks } from './commit-checks';
 import { workshopRoom } from './guard';
 import { loadRoster } from './participants';
 import { NAME_PATTERN } from './shared';
@@ -54,7 +55,6 @@ const TITLE_MAX = 200;
 const SHA = /^[0-9a-f]{40}$/;
 /** The most files the hub reads to check a pull request (GitHub lists at most 3000). */
 const MAX_FILE_PAGES = 30;
-const MAX_CHECK_PAGES = 10;
 const GITHUB_TIMEOUT_MS = 15_000;
 
 /**
@@ -96,6 +96,8 @@ export const PROTECTED_PATHS: readonly { test: (path: string) => boolean; label:
   { label: 'lib/participants.ts', test: (p) => p === 'lib/participants.ts' },
   { label: 'app/links.ts', test: (p) => p === 'app/links.ts' },
   { label: 'lib/pr-merge.ts', test: (p) => p === 'lib/pr-merge.ts' },
+  // How the merge gate reads a commit's checks (check runs, or the Actions jobs when those are refused).
+  { label: 'lib/commit-checks.ts', test: (p) => p === 'lib/commit-checks.ts' },
   { label: 'app/api/pr/[n]/merge/', test: (p) => p.startsWith('app/api/pr/[n]/merge/') },
   // The merge_pr tool, and the route that sends it to the merge route.
   { label: 'lib/mcp.ts', test: (p) => p === 'lib/mcp.ts' },
@@ -247,7 +249,8 @@ export function mergeCommit(n: number, title: string, caller: string, note: stri
   };
 }
 
-type GitHub = (method: 'GET' | 'PUT', path: string, body?: unknown) => Promise<{ status: number; data: unknown }>;
+/** `limited`: GitHub's hourly limit (a 403 with no requests left), never a refusal to read around. */
+type GitHub = (method: 'GET' | 'PUT', path: string, body?: unknown) => Promise<{ status: number; data: unknown; limited: boolean }>;
 
 function github(token: string, repo: string, fetchImpl: typeof fetch): GitHub {
   return async (method, path, body) => {
@@ -264,7 +267,8 @@ function github(token: string, repo: string, fetchImpl: typeof fetch): GitHub {
       cache: 'no-store',
       signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     });
-    return { status: res.status, data: await res.json().catch(() => null) };
+    const limited = res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0';
+    return { status: res.status, data: await res.json().catch(() => null), limited };
   };
 }
 
@@ -313,20 +317,15 @@ async function prCommits(gh: GitHub, n: number, expected: number): Promise<PrCom
   return commits;
 }
 
-/** The latest check runs on `sha`, or an answer that refuses. */
+/**
+ * The latest checks on `sha`, or an answer that refuses. The check runs; when the token may not read
+ * those (a fine-grained token, lib/commit-checks.ts), the commit's Actions jobs. Neither readable:
+ * the hub refuses and says why; «could not read» is never green.
+ */
 async function checkRuns(gh: GitHub, n: number, sha: string): Promise<{ name: string; status: string; conclusion: string | null }[] | { error: MergeAnswer }> {
-  const runs: { name: string; status: string; conclusion: string | null }[] = [];
-  for (let page = 1; page <= MAX_CHECK_PAGES; page++) {
-    const res = await gh('GET', `/commits/${sha}/check-runs?per_page=100&page=${page}`);
-    const list = (res.data as { check_runs?: unknown } | null)?.check_runs;
-    if (res.status !== 200 || !Array.isArray(list)) return { error: refuse(502, `The hub could not read the checks of PR ${n}: ${githubSays(res)}.`) };
-    for (const r of list as { name?: unknown; status?: unknown; conclusion?: unknown }[]) {
-      runs.push({ name: String(r.name ?? 'a check'), status: String(r.status ?? ''), conclusion: typeof r.conclusion === 'string' ? r.conclusion : null });
-    }
-    const total = Number((res.data as { total_count?: unknown }).total_count ?? 0);
-    if (list.length < 100 || runs.length >= total) break;
-  }
-  return runs;
+  const read = await commitChecks((path) => gh('GET', path), sha);
+  if (read.from === null) return { error: refuse(502, `The hub could not read the checks of PR ${n}: ${read.why}. It merges only on green checks it can read.`) };
+  return read.checks.map(({ name, status, conclusion }) => ({ name, status, conclusion }));
 }
 
 /**

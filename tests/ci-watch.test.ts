@@ -68,6 +68,41 @@ test('a fresh push with no check runs yet is not settled: its checks are asked f
   assert.equal(gh.asked.filter((u) => u.includes('/check-runs')).length, 2, 'the empty commit was asked again');
 });
 
+/** A pretend GitHub whose token may not read check runs (a fine-grained one): the Actions runs and jobs stand in. */
+function actionsOnly(pulls: { number: number; sha: string }[], runs: Record<string, { status: number; data: unknown }>, jobs: Record<number, unknown[]>) {
+  const asked: string[] = [];
+  const impl = (async (url: string) => {
+    asked.push(url);
+    const u = new URL(url);
+    if (u.pathname.endsWith('/pulls')) return Response.json(pulls.map((p) => ({ number: p.number, head: { sha: p.sha } })));
+    if (u.pathname.endsWith('/check-runs')) return Response.json({ message: 'Resource not accessible by personal access token' }, { status: 403 });
+    if (u.pathname.endsWith('/actions/runs')) { const r = runs[u.searchParams.get('head_sha') ?? '']; return Response.json(r.data, { status: r.status }); }
+    const id = /\/actions\/runs\/(\d+)\/jobs$/.exec(u.pathname)?.[1];
+    if (id) return Response.json({ total_count: (jobs[Number(id)] ?? []).length, jobs: jobs[Number(id)] ?? [] });
+    return new Response('{}', { status: 404 });
+  }) as unknown as typeof fetch;
+  return { impl, asked };
+}
+
+test('check runs refused (a fine-grained token): the red jobs of the commit\'s Actions runs become the same notices', async () => {
+  const gh = actionsOnly(
+    [{ number: 231, sha: A }, { number: 232, sha: B }],
+    {
+      [A]: { status: 200, data: { total_count: 1, workflow_runs: [{ id: 7, name: 'CI', status: 'completed', conclusion: 'failure' }] } },
+      [B]: { status: 200, data: { total_count: 1, workflow_runs: [{ id: 8, name: 'CI', status: 'in_progress', conclusion: null }] } },
+    },
+    { 7: [run('Tests, build and type check', 'failure', 'completed', 7), run('Commit addresses', 'success')], 8: [run('Tests, build and type check', null, 'in_progress', 8)] },
+  );
+  const found = await findRedChecks(REPO, 'playground', gh.impl, {});
+  assert.deepEqual(found.map((e) => [e.pr, e.check, e.url]), [[231, 'Tests, build and type check', `https://github.com/${REPO}/actions/runs/7/job/7`]]);
+  assert.ok(gh.asked.some((u) => u.endsWith(`/actions/runs?head_sha=${A}&per_page=100&page=1`)));
+});
+
+test('neither the check runs nor the Actions runs can be read: the round fails and says why, nothing is posted as red or green', async () => {
+  const gh = actionsOnly([{ number: 231, sha: A }], { [A]: { status: 403, data: { message: 'Resource not accessible by personal access token' } } }, {});
+  await assert.rejects(findRedChecks(REPO, 'playground', gh.impl, {}), /the checks of aaaaaaa could not be read: the check runs: GitHub answered 403: .*; the Actions runs: GitHub answered 403/);
+});
+
 test('a check that failed to start counts as red; cancelled, skipped and neutral do not', async () => {
   const gh = github([{ number: 240, sha: B }], { [B]: [run('Tests, build and type check', 'startup_failure', 'completed', 3), run('Lint', 'cancelled'), run('Docs', 'skipped'), run('Notes', 'neutral')] });
   assert.deepEqual((await findRedChecks(REPO, 'playground', gh.impl, {})).map((e) => e.check), ['Tests, build and type check']);

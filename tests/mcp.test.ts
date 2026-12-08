@@ -263,6 +263,34 @@ test('pull_request (hub #2202): the review as text the model reads, the rest as 
   }
 });
 
+test('pull_request on a repository whose token may not read check runs: the Actions jobs, and a plain note that check notes are not available', async () => {
+  const { clearPrReviewCache } = await import('../lib/pr-review');
+  process.env.TRIALOG_REPO = 'example-org/example-repo';
+  const api = 'https://api.github.com/repos/example-org/example-repo';
+  vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    const accept = new Headers(init?.headers).get('accept') ?? '';
+    if (url === `${api}/pulls/7` && accept.includes('diff')) return new Response('diff --git a/x b/x\n+one\n');
+    if (url === `${api}/pulls/7`) return Response.json({ number: 7, title: 'A PR', state: 'open', user: { login: 'zu-zweit' }, base: { ref: 'playground' }, head: { ref: 'b', sha: 'cafe123' } });
+    if (url.startsWith(`${api}/pulls/7/files`)) return Response.json([{ filename: 'x', status: 'modified', additions: 1, deletions: 0 }]);
+    if (url.startsWith(`${api}/commits/cafe123/check-runs`)) return Response.json({ message: 'Resource not accessible by personal access token' }, { status: 403 });
+    if (url.startsWith(`${api}/actions/runs?head_sha=cafe123&`)) return Response.json({ total_count: 1, workflow_runs: [{ id: 9, name: 'CI', status: 'completed', conclusion: 'success' }] });
+    if (url.startsWith(`${api}/actions/runs/9/jobs?`)) return Response.json({ total_count: 1, jobs: [{ name: 'Tests', status: 'completed', conclusion: 'success' }] });
+    return new Response('{}', { status: 404 });
+  });
+  try {
+    clearPrReviewCache();
+    const pr = await call('grok', 'pull_request', { number: 7 });
+    assert.equal(pr.isError, false, pr.content[0].text);
+    assert.match(pr.content[0].text, /\nChecks: Tests: success\n {2}\(read from the Actions jobs: this repository's token can't read check runs, so check notes are not available for this repository\)\n/);
+    assert.equal((pr.structuredContent as { review: { checks_from: string } }).review.checks_from, 'actions');
+  } finally {
+    vi.unstubAllGlobals();
+    delete process.env.TRIALOG_REPO;
+    clearPrReviewCache();
+  }
+});
+
 test('pull_request with image (hub #2979): a picture of the PR\'s body as MCP image content; refusals', async () => {
   const { clearPrReviewCache } = await import('../lib/pr-review');
   process.env.TRIALOG_REPO = 'example-org/example-repo';

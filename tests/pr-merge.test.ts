@@ -27,6 +27,10 @@ interface FakeGitHub {
   checks: { name: string; status: string; conclusion: string | null }[];
   commits: { commit: { author: { name: string }; committer: { name: string }; message: string } }[];
   merge: { status: number; body: unknown };
+  /** When set, the check runs answer this (a fine-grained token: 403); «limited» marks GitHub's hourly limit. */
+  checkRuns?: { status: number; limited?: boolean };
+  /** The commit's Actions runs and each one's jobs; `status` other than 200 refuses them. */
+  actions?: { status?: number; runs: { id: number; name: string; status: string; conclusion: string | null }[]; jobs: Record<number, { name: string; status: string; conclusion: string | null }[]> };
   calls: { method: string; url: string; body: unknown; auth: string | null }[];
 }
 
@@ -51,6 +55,19 @@ function fakeGitHub(over: Partial<FakeGitHub> = {}): FakeGitHub & { fetch: typeo
     if (method === 'GET' && /^\/pulls\/\d+$/.test(path)) return gh.pr ? answer(200, gh.pr) : answer(404, { message: 'Not Found' });
     if (method === 'GET' && /^\/pulls\/\d+\/commits\?/.test(path)) return answer(200, gh.commits.slice((page - 1) * 100, page * 100));
     if (method === 'GET' && /^\/pulls\/\d+\/files\?/.test(path)) return answer(200, gh.files.slice((page - 1) * 100, page * 100));
+    if (method === 'GET' && /^\/commits\/[0-9a-f]{40}\/check-runs\?/.test(path) && gh.checkRuns) {
+      const res = answer(gh.checkRuns.status, { message: gh.checkRuns.limited ? 'API rate limit exceeded' : 'Resource not accessible by personal access token' });
+      if (gh.checkRuns.limited) res.headers.set('x-ratelimit-remaining', '0');
+      return res;
+    }
+    if (method === 'GET' && /^\/actions\/runs\?head_sha=[0-9a-f]{40}&/.test(path) && gh.actions) {
+      return (gh.actions.status ?? 200) === 200 ? answer(200, { total_count: gh.actions.runs.length, workflow_runs: gh.actions.runs }) : answer(gh.actions.status!, { message: 'Resource not accessible by personal access token' });
+    }
+    const jobsOf = /^\/actions\/runs\/(\d+)\/jobs\?/.exec(path);
+    if (method === 'GET' && jobsOf && gh.actions) {
+      const jobs = gh.actions.jobs[Number(jobsOf[1])] ?? [];
+      return answer(200, { total_count: jobs.length, jobs });
+    }
     if (method === 'GET' && /^\/commits\/[0-9a-f]{40}\/check-runs\?/.test(path)) return answer(200, { total_count: gh.checks.length, check_runs: gh.checks.slice((page - 1) * 100, page * 100) });
     if (method === 'PUT' && /^\/pulls\/\d+\/merge$/.test(path)) return answer(gh.merge.status, gh.merge.body);
     return answer(404, { message: `unexpected ${method} ${path}` });
@@ -92,7 +109,7 @@ test('the settings: google by default, the merge token alone, the repository and
 
 test('protected paths: the database, CI, deploy scripts, the bridge, the permit, and the merge route and tool', () => {
   for (const path of ['lib/http.ts', 'lib/participants.ts', 'app/links.ts', 'lib/store.ts', 'lib/shared.ts', 'Lib/Store.ts', 'bridge/core.ts', 'lib/extra.sql', 'docs/seed.sql', 'drizzle.config.ts', 'drizzle/0001.sql', 'lib/schema.ts', 'migrations/024_x.sql', 'Migrations/024.sql', 'schema.sql', '.github/workflows/ci.yml', 'scripts/playground-deploy.sh', 'scripts/sub/deploy.ts',
-    'lib/hub-permit.ts', 'lib/pr-merge.ts', 'app/api/pr/[n]/merge/route.ts', 'lib/mcp.ts', 'app/api/mcp/route.ts', './schema.sql',
+    'lib/hub-permit.ts', 'lib/pr-merge.ts', 'lib/commit-checks.ts', 'app/api/pr/[n]/merge/route.ts', 'lib/mcp.ts', 'app/api/mcp/route.ts', './schema.sql',
     'lib/run-check.ts', 'Lib/Run-Check-Vercel.ts', 'app/api/pr/[n]/check/route.ts']) {
     assert.notEqual(protectedBy(path), null, path);
   }
@@ -302,6 +319,41 @@ test('the checks are read on the approved commit, and the files of a long PR acr
   assert.equal((await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), gh.fetch)).status, 200);
   assert.equal(gh.calls.filter((c) => c.url.includes('/files?')).length, 2);
   assert.ok(gh.calls.some((c) => c.url.includes(`/commits/${SHA}/check-runs`)));
+});
+
+test('a token that may not read check runs (a fine-grained one): the gate reads the Actions jobs, and stays strict', async () => {
+  const refused = { checkRuns: { status: 403 } };
+  const green = { runs: [{ id: 101, name: 'CI', status: 'completed', conclusion: 'success' }, { id: 102, name: 'Addresses', status: 'completed', conclusion: 'success' }], jobs: {
+    101: [{ name: 'Tests, build and type check', status: 'completed', conclusion: 'success' }],
+    102: [{ name: 'Commit addresses', status: 'completed', conclusion: 'success' }],
+  } };
+  const merge = async (github: Partial<FakeGitHub>) => {
+    const store = await withWorkshop(createMemoryStore());
+    const gh = fakeGitHub(github);
+    return { res: await mergePullRequest(store, { caller: 'google', number: 215, sha: SHA }, settings(), gh.fetch), gh };
+  };
+
+  const ok = await merge({ ...refused, actions: green });
+  assert.equal(ok.res.status, 200, JSON.stringify(ok.res.data));
+  assert.equal(merges(ok.gh).length, 1);
+  assert.ok(ok.gh.calls.some((c) => c.url.includes(`/actions/runs?head_sha=${SHA}&`)), 'the Actions runs of the approved commit');
+  assert.ok(ok.gh.calls.some((c) => c.url.includes('/actions/runs/102/jobs?')));
+
+  const cases: [string, Partial<FakeGitHub>, number, RegExp][] = [
+    ['a red job', { ...refused, actions: { ...green, jobs: { ...green.jobs, 101: [{ name: 'Tests, build and type check', status: 'completed', conclusion: 'failure' }] } } }, 409, /Checks not green on PR 215: Tests, build and type check \(failure\)/],
+    ['a job still running', { ...refused, actions: { ...green, jobs: { ...green.jobs, 102: [{ name: 'Commit addresses', status: 'in_progress', conclusion: null }] } } }, 409, /Checks still running on PR 215: Commit addresses/],
+    ['a run with no jobs yet', { ...refused, actions: { runs: [...green.runs, { id: 103, name: 'Late', status: 'queued', conclusion: null }], jobs: green.jobs } }, 409, /Checks still running on PR 215: Late/],
+    ['no Actions runs', { ...refused, actions: { runs: [], jobs: {} } }, 409, /has no checks on a1b2c3d/],
+    ['neither can be read', { ...refused, actions: { ...green, status: 403 } }, 502, /could not read the checks of PR 215: the check runs: GitHub answered 403: Resource not accessible by personal access token; the Actions runs: GitHub answered 403: .*It merges only on green checks it can read\./],
+    ['the hourly limit is not read around', { checkRuns: { status: 403, limited: true }, actions: green }, 502, /could not read the checks of PR 215: the check runs: GitHub answered 403: API rate limit exceeded\. It merges only/],
+  ];
+  for (const [label, github, status, text] of cases) {
+    const { res, gh } = await merge(github);
+    assert.equal(res.status, status, `${label}: ${JSON.stringify(res.data)}`);
+    assert.match(String(res.data.error), text, label);
+    assert.equal(merges(gh).length, 0, `${label}: no merge`);
+    if (label.startsWith('the hourly limit')) assert.ok(!gh.calls.some((c) => c.url.includes('/actions/')), 'no Actions runs asked on the limit');
+  }
 });
 
 const flat = (c: ReturnType<typeof commit>) => ({ author: c.commit.author.name, committer: c.commit.committer.name, message: c.commit.message });
