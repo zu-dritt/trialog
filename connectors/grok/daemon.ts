@@ -476,7 +476,11 @@ export class GrokConnector {
       const reply = batch ? replyOf(result.text) : null;
       const cancelled = this.dropInflight || /cancel/i.test(result.stopReason);
       const empty = !result.text.trim();
-      if (batch && reply) {
+      if (batch && reply && (await this.repliedThisTurn(batch))) {
+        // A hub tool already answered this batch: send_message, or merge_pr with a review (PR 321).
+        // A second reply would be refused (one reply per message) or, without reply_to, doubled.
+        this.note('info', 'the turn already replied in the hub, so its final text is not posted');
+      } else if (batch && reply) {
         await this.postReply(batch, reply);
       } else if (batch && empty && this.timedOut) {
         await this.postTimeoutNote(batch);
@@ -600,6 +604,21 @@ export class GrokConnector {
       await this.postReply(batch, timeoutNote(this.cfg.turnTimeoutMs));
     } catch (e) {
       this.note('error', `could not say the turn timed out: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * Did a hub tool answer the batch during this turn? send_message completed, or the hub holds a
+   * reply of ours newer than every message of the batch: merge_pr with a review posts one (PR 321).
+   * A failed look counts as no, so the asker still gets the final text.
+   */
+  private async repliedThisTurn(batch: HubMessage[]): Promise<boolean> {
+    if (this.sentMessage) return true;
+    try {
+      return await this.hub.repliedTo(this.me, batch, Math.max(...batch.map((m) => m.id)));
+    } catch (e) {
+      this.note('error', `could not check the hub for a reply: ${(e as Error).message}`);
+      return false;
     }
   }
 

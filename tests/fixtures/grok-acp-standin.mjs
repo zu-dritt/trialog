@@ -5,7 +5,7 @@
 // with a tool_call_update that carries only the id and status, as real ACP does. SENDFAIL is granted
 // send_message but the call fails and nothing is posted. SENDHIDDEN posts under a tool title the
 // connector does not know (`notebook/post`, not a hub tool). All three end the turn with no text; with HANG as well, they post and
-// then never end the turn.
+// then never end the turn; with TALK as well, they end it with a final text («Merged, all done.»).
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
@@ -118,6 +118,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
         note('hang');
         return;
       }
+      if (text.includes('TALK')) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Merged, all done.' } });
       if (inflight === null) return;
       const id = inflight;
       inflight = null;
